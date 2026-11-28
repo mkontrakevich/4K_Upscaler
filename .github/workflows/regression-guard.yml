@@ -27,7 +27,7 @@ jobs:
         run: |
           python -m py_compile v8_safe_appearance.py
           python -m py_compile cloudflare_bridge.py
-          python -m py_compile cloud_processor_service.py
+          python -m py_compile cloud_processor_service.py portrait_source_lock.py
           python -m py_compile web_review_server.py
           python -m py_compile safe_local_upscale.py
 
@@ -104,6 +104,7 @@ jobs:
 
       - name: Existing V8 fidelity offline checks
         run: |
+          python tests/portrait-source-lock.py
           python canvas_integrity_self_test.py
           python material_identity_self_test.py
           python source_sky_recovery_self_test.py
