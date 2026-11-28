@@ -1334,6 +1334,7 @@ function portraitLockActive(){
 }
 function renderLocks(){
   const portrait=portraitLockActive();
+  if(portrait){locks.camera="hard";locks.faces_identity="hard";}
   const toggle=$("portrait-lock-toggle");toggle.checked=portrait;toggle.disabled=!currentSourceItem()||Boolean(currentSourceItem()?.editorialImport);
   const items=visibleLockItems();
   $("lock-list").innerHTML=items.map(item=>{
@@ -1343,6 +1344,7 @@ function renderLocks(){
     const hint=rec?(item.hint+" · "+rec.reason):item.hint;
     return '<div class="lock-row"><div class="lock-name"><strong>'+escapeHtml(item.name)+badge+'</strong><small title="'+escapeHtml(rec?.reason||"")+'">'+escapeHtml(hint)+'</small></div><div class="segmented" data-lock="'+escapeHtml(item.id)+'">'+["hard","soft","free"].map(level=>'<button type="button" data-level="'+level+'" class="'+(locks[item.id]===level?"active":"")+'">'+level.toUpperCase()+'</button>').join("")+'</div></div>';
   }).join("");
+  if(portrait)$("lock-list").querySelectorAll('[data-lock="camera"] button,[data-lock="faces_identity"] button').forEach(btn=>{btn.disabled=true;});
   document.querySelectorAll(".segmented button").forEach(btn=>btn.addEventListener("click",()=>{
     const id=btn.closest(".segmented").dataset.lock;locks[id]=btn.dataset.level;manualLockIds.add(id);
     localStorage.setItem("mg4k.lockProfile",JSON.stringify(locks));
@@ -1717,7 +1719,7 @@ function renderJobState(state){
     clearInterval(jobPollTimer);jobPollTimer=null;
     $("action-process").disabled=false;$("mobile-process").disabled=false;
     if(state.can_resume_credit){
-      $("action-process").textContent="Продолжить";$("mobile-process").textContent="Продолжить";
+      $("action-process").textContent=portraitLockActive()?"Восстановить":"Продолжить";$("mobile-process").textContent="Продолжить";
       setReviewActions();
       setStatus(state.diagnostic_summary||(state.diagnostic_code==="PROVIDER_CREDITS_EXHAUSTED"?"Недостаточно кредитов":"Проверка баланса недоступна"),"warn");
       return state;
