@@ -208,3 +208,18 @@ test("portrait lock routes complete source to non-generative processor and requi
  assert.doesNotMatch(route,/run_pipeline|generate_image|openrouter/);
  assert.ok(processor.includes('if job.get("mode") == "portrait_lock":'));
 });
+
+ test("unified workspace preserves approval, provenance and explicit paid launch",()=>{
+ const ui=readFileSync("site/unified-workflow.js","utf8");
+ const editorial=readFileSync("src/editorial_jobs.js","utf8");
+ assert.ok(main.includes('id="unified-tech-frame"'));
+ assert.ok(main.includes('!currentSourceItem()?.editorialImport||!sceneAnalysis||sceneAnalysisBusy'));
+ assert.ok(ui.includes('event.origin!==location.origin||event.source!==frame.contentWindow'));
+ assert.ok(ui.includes('data.stage!=="MG4K_MASTER_IMPORTED"'));
+ assert.ok(ui.includes('window.MG4KImportEditorial(file,{jobId:id,token})'));
+ assert.ok(ui.includes('frame.src="/editorial-photo.html?embedded=1"'));
+ assert.doesNotMatch(ui,/prepareJob\(|\/api\/jobs[^/]/);
+ assert.ok(tech.includes('if(decision==="APPROVED"&&document.documentElement.classList.contains("mg4k-embedded"))'));
+ assert.ok(worker.includes('PORTRAIT_TECH_GEOMETRY_HOLD'));
+ assert.ok(editorial.includes('technical_geometry_unchanged:a.q.qa_checks?.GEOMETRY_UNCHANGED==="PASS"'));
+ });
