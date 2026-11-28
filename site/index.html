@@ -273,7 +273,7 @@ body{overflow-x:hidden}
 </style>
 </head>
 <body>
-<div class="shell">
+<div class="shell" id="mg4k-shell">
   <header class="topbar">
     <div class="brand">
       <div class="mark">MG</div>
@@ -297,6 +297,7 @@ body{overflow-x:hidden}
     <a class="workflow-step" href="#actions-panel"><b>5</b><span><strong>FINAL</strong><small>human approval · RESULT</small></span></a>
   </nav>
 
+  <section id="unified-tech" hidden aria-label="Техническая подготовка"><iframe id="unified-tech-frame" title="TECH MASTER" style="border:0;width:100%;height:calc(100dvh - 165px);min-height:420px;display:block"></iframe></section>
   <section class="status-strip">
     <div class="status-message"><i class="dot" id="status-dot"></i><span id="status-text">Подключение к временной облачной сессии…</span></div>
     <div class="current-file">Текущий файл: <strong id="current-file">—</strong></div>
@@ -1249,6 +1250,7 @@ function applySceneAnalysis(data,{fromCache=false}={}){
   // These are the desktop V8.8.1 consistency locks: AI may surface them, but
   // only the operator may relax them from HARD.
   const immutableCore=new Set(["camera","geometry","architecture","textures","vegetation","people_vehicles"]);
+  if(currentSourceItem()?.editorialImport)for(const id of ["composition","facade_details","text_signage","interior","furniture"])immutableCore.add(id);
   for(const item of lockCatalog){
     const suggestion=recommended.get(item.id)?.recommended_level||null;
     if(immutableCore.has(item.id)){
@@ -1310,14 +1312,16 @@ async function analyzeCurrentSource(force=false){
     const data=await response.json().catch(()=>({}));
     if(!response.ok)throw new Error(data.error||"scene_analysis_failed");
     item.sceneAnalysis=data;
+    if(currentSourceItem()!==item)return;
     applySceneAnalysis(data);
     setStatus("AI-анализ готов: показаны только настройки, относящиеся к текущему изображению.","ok");
   }catch(error){
+    if(currentSourceItem()!==item)return;
     sceneAnalysis=null;showAllLocks=false;
     renderSceneAnalysis();renderLocks();
     if(promptMode==="sync")syncPromptFromLocks(true);
     log("warn","AI-анализ SOURCE недоступен: "+(error?.message||error)+". Использован базовый LOCK.");
-    setStatus("AI-анализ не выполнен. Доступен базовый LOCK-профиль; генерацию можно продолжить.","warn");
+    setStatus(window.MG4KUnifiedActive?"AI-анализ недоступен. Повторите анализ перед запуском.":"AI-анализ не выполнен. Доступен базовый LOCK-профиль; генерацию можно продолжить.","warn");
   }finally{
     sceneAnalysisBusy=false;renderSceneAnalysis();
     if(!currentJob){$("action-process").disabled=previousProcessDisabled;$("mobile-process").disabled=previousProcessDisabled}
@@ -1326,7 +1330,8 @@ async function analyzeCurrentSource(force=false){
 
 function portraitLockActive(){
   const item=currentSourceItem();
-  if(!item||item.editorialImport)return false;
+  if(!item)return false;
+  if(window.MG4KUnifiedActive)return /portrait|портрет/i.test(String(sceneAnalysis?.scene_type||""))||(sceneAnalysis?.relevant_locks||[]).some(x=>x.id==="faces_identity"&&Number(x.confidence||0)>=0.65)||manualLockIds.has("faces_identity")&&locks.faces_identity==="hard";
   if(typeof item.portraitLockOverride==="boolean")return item.portraitLockOverride;
   return /portrait|портрет/i.test(String(sceneAnalysis?.scene_type||""))||
     (sceneAnalysis?.relevant_locks||[]).some(x=>x.id==="faces_identity"&&Number(x.confidence||0)>=0.65)||
@@ -1335,7 +1340,7 @@ function portraitLockActive(){
 function renderLocks(){
   const portrait=portraitLockActive();
   if(portrait){locks.camera="hard";locks.faces_identity="hard";}
-  const toggle=$("portrait-lock-toggle");toggle.checked=portrait;toggle.disabled=!currentSourceItem()||Boolean(currentSourceItem()?.editorialImport);
+  const toggle=$("portrait-lock-toggle");toggle.checked=portrait;toggle.disabled=!currentSourceItem();
   const items=visibleLockItems();
   $("lock-list").innerHTML=items.map(item=>{
     const rec=sceneRecommendation(item.id);
@@ -1395,6 +1400,7 @@ function persistSessionHistory(){
     sceneAnalysis:item.sceneAnalysis||null,
     manualLockIds:Array.isArray(item.manualLockIds)?item.manualLockIds:[],
     portraitLockOverride:typeof item.portraitLockOverride==="boolean"?item.portraitLockOverride:null,
+    editorialImport:item.editorialImport||null,
     source:item.source||"Системный файловый менеджер",
     resolution:item.resolution||null,
     name:item.file?.name||item.job?.filename||"source-image",
@@ -1447,9 +1453,9 @@ async function selectSource(index){
     updateRecoveryActions(null);
   }
 }
-function addSourceFile(file,source="Системный файловый менеджер"){
+function addSourceFile(file,source="Системный файловый менеджер",editorialImport=null){
   if(!file||(!String(file.type||"").startsWith("image/")&&!/\.(heic|heif)$/i.test(file.name))){toast("Выберите файл изображения.");return}
-  const item={file,source,objectUrl:URL.createObjectURL(file),job:null,lastState:null,locks:Object.fromEntries(lockCatalog.map(x=>[x.id,x.level])),prompt:"",promptMode:"sync",promptPresetId:"builtin-source-profile",additions:"",activeCustomLockIds:[],sceneAnalysis:null,manualLockIds:[],resolution:null};
+  const item={file,source,editorialImport,objectUrl:URL.createObjectURL(file),job:null,lastState:null,locks:Object.fromEntries(lockCatalog.map(x=>[x.id,x.level])),prompt:"",promptMode:"sync",promptPresetId:"builtin-source-profile",additions:"",activeCustomLockIds:[],sceneAnalysis:null,manualLockIds:[],resolution:null};
   sourceItems.push(item);
   $("upload-plus").classList.add("hidden");
   selectSource(sourceItems.length-1);
@@ -1457,7 +1463,9 @@ function addSourceFile(file,source="Системный файловый мене
 window.MG4KImportEditorial=(file,meta)=>{
  if(!file||file.type!=="image/jpeg"||!/^[0-9a-f-]{36}$/i.test(meta?.jobId||"")||
    !/^[a-f0-9]{64}$/i.test(meta?.token||""))throw Error("invalid_editorial_import");
- addSourceFile(file,"Editorial Photo · QA-approved Tech Master");
+ const existing=sourceItems.findIndex(x=>x.editorialImport?.jobId===meta.jobId);
+ if(existing>=0){selectSource(existing);return;}
+ addSourceFile(file,"QA-approved Tech Master",{jobId:meta.jobId,token:meta.token});
  const item=currentSourceItem();
  if(!item)throw Error("mg4k_import_queue_missing");
  item.editorialImport={jobId:meta.jobId,token:meta.token};
@@ -1470,7 +1478,7 @@ window.MG4KImportEditorial=(file,meta)=>{
  log("info","Editorial import "+meta.jobId+": approved master + server-locked scene profile");
 };
 let sourcePickerIntent="add";
-function openPicker(intent="add"){sourcePickerIntent=intent;$("file-input").value="";$("file-input").click()}
+function openPicker(intent="add"){if(window.MG4KUnifiedActive){window.MG4KShowTech?.();return;}sourcePickerIntent=intent;$("file-input").value="";$("file-input").click()}
 $("upload-plus").addEventListener("click",()=>openPicker("add"));
 $("action-add").addEventListener("click",()=>openPicker("add"));
 $("action-replace-source").addEventListener("click",()=>openPicker("replace"));
@@ -1482,7 +1490,7 @@ $("file-input").addEventListener("change",async e=>{
 const stage=$("source-stage");
 ["dragenter","dragover"].forEach(t=>stage.addEventListener(t,e=>{e.preventDefault();stage.style.outline="1px solid #16c5f4"}));
 ["dragleave","drop"].forEach(t=>stage.addEventListener(t,e=>{e.preventDefault();stage.style.outline=""}));
-stage.addEventListener("drop",e=>addSourceFile(e.dataTransfer?.files?.[0],"Drag & Drop"));
+stage.addEventListener("drop",e=>{if(window.MG4KUnifiedActive){toast("Загрузите оригинал в SOURCE / TECH.");window.MG4KShowTech?.();return;}addSourceFile(e.dataTransfer?.files?.[0],"Drag & Drop")});
 $("action-prev").addEventListener("click",()=>selectSource(currentSourceIndex-1));
 $("action-next").addEventListener("click",()=>selectSource(currentSourceIndex+1));
 $("scene-analyze").addEventListener("click",()=>analyzeCurrentSource(true));
@@ -1574,6 +1582,7 @@ async function restoreSessionHistory(){
         source:saved.source||"История 10 минут",
         objectUrl:URL.createObjectURL(file),
         job:saved.job,
+        editorialImport:saved.editorialImport||null,
         portraitLockOverride:typeof saved.portraitLockOverride==="boolean"?saved.portraitLockOverride:undefined,
         lastState:state,
         locks:{...(saved.locks||locks)},
@@ -2179,6 +2188,7 @@ async function resumeCreditJob(job){
   finally{creditResumeBusy=false;}
 }
 async function prepareJob(forceNew=false){
+  if(window.MG4KUnifiedActive&&(!currentSourceItem()?.editorialImport||!sceneAnalysis||sceneAnalysisBusy)){setStatus("Сначала утвердите TECH MASTER и завершите AI-анализ.","warn");return;}
   const portrait=portraitLockActive();
   if(currentJob&&latestJobState?.can_resume_credit&&!portrait){await resumeCreditJob(currentJob);return;}
   if(!currentFile){toast("Сначала добавьте исходник.");return}
@@ -2220,7 +2230,7 @@ async function prepareJob(forceNew=false){
     if(billingPermit)headers["X-MG4K-Entitlement"]=billingPermit;
     const r=await fetchNetworkRetry("/api/jobs",{method:"POST",headers,body:form},3);
     const d=await r.json().catch(()=>({}));
-    if(!r.ok)throw new Error(d.error||"upload_failed");
+    if(!r.ok)throw new Error(d.message||d.error||"upload_failed");
     currentJob={id:d.id,token:d.token};billing.pendingReservationId=null;
     if(item){item.pendingJobRequestId=null;item.job=currentJob;item.lastState={id:d.id,status:d.status,stage:d.stage,progress:d.progress,filename:currentFile?.name,content_type:currentFile?.type,bytes:currentFile?.size}}
     persistSessionHistory();
@@ -2625,10 +2635,13 @@ async function initCloudUi(){
     setStatus("Не удалось открыть облачную сессию. Обновите страницу.","err");
   }
 }
-initCloudUi();
+window.MG4KUiReady=initCloudUi();
+window.MG4KGetCurrentSource=()=>currentSourceItem()?.editorialImport?.jobId||null;
 window.addEventListener("pagehide",()=>persistSessionHistory());
 window.addEventListener("pageshow",e=>{if(e.persisted)restoreSessionHistory()});
 </script>
 <script src="/editorial-import.js" defer></script>
+<script src="/unified-workflow.js" defer></script>
+<style>#mg4k-shell.unified-tech-active > :not(.topbar):not(.workflow-nav):not(#unified-tech){display:none!important} #unified-tech[hidden]{display:none!important} .mg4k-unified .mode-switch,.mg4k-unified #portrait-lock-control{display:none!important} .mg4k-unified.unified-tech-active .top-actions a{display:none!important}</style>
 </body>
 </html>
