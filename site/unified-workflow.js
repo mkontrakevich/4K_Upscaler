@@ -11,7 +11,7 @@ const section=document.getElementById("unified-tech");
 const frame=document.getElementById("unified-tech-frame");
 const nav=shell.querySelector(".workflow-nav");
 const status=document.createElement("span");
-status.setAttribute("role","status");
+status.id="unified-status";status.setAttribute("role","status");
 status.style.cssText="font-size:12px;color:#b6cddd;padding:8px 12px";
 nav.after(status);
 const KEY="mg4k.unified.stage.v1";
