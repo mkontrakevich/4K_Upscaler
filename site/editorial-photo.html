@@ -155,7 +155,7 @@
 #intake-comparison figure{margin:0}
 </style><link rel="stylesheet" href="/editorial-compare.css"></head><body>
 <header><div class="brand">MG <span>4K</span> / TECH MASTER</div><nav><a href="/">MG4K GENERATIVE</a></nav></header>
-<script>if(window.parent!==window&&new URLSearchParams(location.search).get("embedded")==="1")document.documentElement.classList.add("mg4k-embedded");</script><style>.mg4k-embedded body>header{display:none!important}.mg4k-embedded body{padding-top:0}</style>
+<style>.mg4k-embedded body>header{display:none!important}.mg4k-embedded body{padding-top:0}</style>
 <nav class="workflow-nav" aria-label="Пайплайн RAW — четыре шага">
   <div class="workflow-step active" data-raw-stage="1" data-stage-state="current"><b>1</b><span><strong>ЗАГРУЗКА</strong><small>оригинал и превью</small></span></div>
   <div class="workflow-step" data-raw-stage="2" data-stage-state="pending"><b>2</b><span><strong>КОРРЕКЦИЯ</strong><small>автоанализ по кнопке</small></span></div>
@@ -1130,6 +1130,7 @@ async function intakeHandoff(){
  }catch(err){e("intake-message").textContent=String(err)}finally{await intakeStatus().catch(()=>{})}
 }
 
+if(window.parent!==window&&new URLSearchParams(location.search).get("embedded")==="1")document.documentElement.classList.add("mg4k-embedded");
 const e=id=>document.getElementById(id);
 if(document.documentElement.classList.contains("mg4k-embedded"))document.addEventListener("click",event=>{
   const link=event.target.closest("#intake-import-link");if(!link||!intakeId)return;
