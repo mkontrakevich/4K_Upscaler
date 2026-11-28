@@ -8,8 +8,6 @@ export async function providerCreditPreflight(env, fetcher=fetch) {
   const exhausted=(reason,endpoint)=>fail("PROVIDER_CREDITS_EXHAUSTED","Недостаточно кредитов",reason,endpoint,402);
   if(!Number.isFinite(minimum)||minimum<=0)return unavailable("Некорректный резерв кредитов","invalid_minimum");
   if(!key)return unavailable("Ключ генерации не настроен","generation_key_missing","key");
-  if(!management)return unavailable("Ключ проверки баланса не настроен","management_key_missing","credits");
-  if(key===management)return unavailable("Для баланса нужен отдельный Management Key","management_key_matches_generation_key","credits");
   const get=async(path,token)=>{
     const controller=new AbortController();
     const timer=setTimeout(()=>controller.abort(),8000);
@@ -31,12 +29,19 @@ export async function providerCreditPreflight(env, fetcher=fetch) {
     finally{clearTimeout(timer);}
   };
   const kr=await get("key",key);
-  if(!kr.ok)return kr;
-  const k=kr.data;
-  if(k.is_free_tier===true)return exhausted("free_tier","key");
-  if(k.limit_remaining!==null&&(typeof k.limit_remaining!=="number"||!Number.isFinite(k.limit_remaining)))
-    return unavailable("OpenRouter не вернул лимит ключа","invalid_key_limit","key");
-  if(k.limit_remaining!==null&&k.limit_remaining<minimum)return exhausted("key_limit","key");
+  let keyWarning=null;
+  if(!kr.ok){
+    if(!creditAllowsGeneration(kr))return kr;
+    keyWarning=kr;
+  }else{
+    const k=kr.data;
+    if(k.is_free_tier===true)return exhausted("free_tier","key");
+    if(k.limit_remaining!==null&&(typeof k.limit_remaining!=="number"||!Number.isFinite(k.limit_remaining)))
+      keyWarning=unavailable("OpenRouter не вернул лимит ключа","invalid_key_limit","key");
+    else if(k.limit_remaining!==null&&k.limit_remaining<minimum)return exhausted("key_limit","key");
+  }
+  if(!management)return unavailable("Ключ проверки баланса не настроен","management_key_missing","credits");
+  if(key===management)return unavailable("Для баланса нужен отдельный Management Key","management_key_matches_generation_key","credits");
   const cr=await get("credits",management);
   if(!cr.ok)return cr;
   const c=cr.data;
@@ -44,7 +49,16 @@ export async function providerCreditPreflight(env, fetcher=fetch) {
     !Number.isFinite(c.total_credits)||!Number.isFinite(c.total_usage))
     return unavailable("OpenRouter не вернул баланс","invalid_account_balance","credits");
   if(c.total_credits-c.total_usage<minimum)return exhausted("account_balance","credits");
-  return {ok:true,minimum_usd:minimum,account_checked:true,key_checked:true};
+  return keyWarning||{ok:true,minimum_usd:minimum,account_checked:true,key_checked:true};
+}
+
+// A failed optional read-only check is not evidence of insufficient funds.
+// Confirmed insufficient funds or an invalid generation credential remain hard stops.
+export function creditAllowsGeneration(credit){
+  if(credit?.ok===true)return true;
+  return credit?.code==="PROVIDER_CREDIT_CHECK_UNAVAILABLE"&&
+    credit.reason!=="generation_key_missing"&&credit.reason!=="invalid_minimum"&&
+    !(credit.endpoint==="key"&&[401,403].includes(credit.http_status));
 }
 
 // Only resume a confirmed billing refusal/preflight HOLD; never a timeout,
