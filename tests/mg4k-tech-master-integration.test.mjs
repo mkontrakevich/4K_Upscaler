@@ -137,7 +137,9 @@ test("credit resume is restricted to refused requests without paid artifacts",()
  assert.equal(canResumeCreditJob({...job,result_key:"result"}),false);
  assert.equal(canResumeCreditJob({...job,diagnostic_code:"PROVIDER_TIMEOUT"}),false);
  assert.equal(canResumeCreditJob({...job,status:"processing"}),false);
- assert.ok(worker.indexOf("const credit=await providerCreditPreflight(env)")<worker.indexOf("const container = await ensureCloudProcessor(env, origin);",worker.indexOf("async function dispatchJobToContainer")));
+ const dispatch=worker.slice(worker.indexOf("async function dispatchJobToContainer"),worker.indexOf("async function syncJobFromContainer"));
+ assert.ok(dispatch.includes("portrait?{ok:true}:await providerCreditPreflight(env)"));
+ assert.ok(dispatch.indexOf("creditAllowsGeneration(credit)")<dispatch.indexOf("ensureCloudProcessor(env"));
  assert.ok(worker.includes('onlyIf:new Headers({"If-None-Match":"*"})'));
  assert.ok(worker.includes('resumed_from_job_id:parent.id'));
  assert.ok(main.includes('/resume-credit'));
@@ -189,4 +191,19 @@ test("unknown optional balance allows one explicit attempt; confirmed exhaustion
  assert.ok(worker.includes("if(!creditAllowsGeneration(credit))"));
  assert.ok(worker.includes("allow_generation:creditAllowsGeneration(credit)"));
  assert.ok(main.includes("Баланс не проверен · можно продолжить"));
+});
+
+test("portrait lock routes complete source to non-generative processor and requires matching proof",()=>{
+ assert.ok(main.includes('id="portrait-lock-toggle"'));
+ assert.ok(main.includes('form.append("mode",portrait?"portrait_lock":"generative")'));
+ assert.ok(worker.includes('requirePortrait && health.portrait_lock_version!==1'));
+ assert.ok(worker.includes('portraitProofValid(job.validation,job.source_sha256,job.result_checksum_sha256)'));
+ assert.ok(worker.includes('portraitProofValid(validation,job.source_sha256,checksum)'));
+ const processor=readFileSync("cloud_processor_service.py","utf8");
+ const start=processor.indexOf("def _process_portrait_job"),end=processor.indexOf("def _process_job",start);
+ const route=processor.slice(start,end);
+ assert.ok(route.includes("portrait_master(source_path, candidate)"));
+ assert.ok(route.includes("_wait_for_decision(job_id)"));
+ assert.doesNotMatch(route,/run_pipeline|generate_image|openrouter/);
+ assert.ok(processor.includes('if job.get("mode") == "portrait_lock":'));
 });
