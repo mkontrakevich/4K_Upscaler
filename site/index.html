@@ -1643,7 +1643,9 @@ function showResult(state,mode="review"){
 }
 function renderJobState(state){
   if(!state)return null;
+  const previousCreditWarning=latestJobState?.credit_check_warning;
   latestJobState=state;
+  if(state.credit_check_warning&&state.credit_check_warning!==previousCreditWarning)log("warn","Баланс не проверен: "+state.credit_check_warning+" · разрешена одна подтверждённая попытка");
   rememberCurrentItem(state);
   updateRecoveryActions(state);
   const p=Number(state.progress||0),stage=state.stage||state.status||"queued";
@@ -1732,7 +1734,7 @@ function renderJobState(state){
   if(state.result_sync_warning && stage==="result_sync_retry"){
     setStatus("RESULT сформирован. Повторяю синхронизацию в R2 ("+(state.result_sync_attempts||0)+"/5): "+state.result_sync_warning,"warn");
   }else{
-    setStatus("Задача "+state.id.slice(0,8)+" · "+stage+" · "+p+"%");
+    setStatus("Задача "+state.id.slice(0,8)+" · "+stage+" · "+p+"%"+(state.credit_check_warning?" · баланс не проверен":""));
   }
   return state;
 }
@@ -1827,7 +1829,11 @@ async function refreshCurrentJob(){
       const credit=await response.json().catch(()=>({}));
       if(currentJob!==job)return;
       if(response.ok&&credit.ok===true)setStatus("Кредиты доступны · можно продолжить","ok",true);
-      else{
+      else if(response.ok&&credit.allow_generation===true){
+        setStatus("Баланс не проверен · можно продолжить","warn",true);
+        const detail=[credit.endpoint,credit.reason,credit.http_status].filter(Boolean).join(" · ");
+        if(detail)log("warn","Диагностика кредитов: "+detail);
+      }else{
         const detail=[credit.endpoint,credit.reason,credit.http_status].filter(Boolean).join(" · ");
         setStatus(credit.summary||credit.error||"Проверка кредитов недоступна","warn",true);
         if(detail)log("warn","Диагностика кредитов: "+detail);
