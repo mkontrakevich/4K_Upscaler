@@ -417,7 +417,7 @@ function isArchiveImageKey(key) {
 
 function portraitProofValid(validation,sourceHash,resultHash){
   const p=validation?.portrait_lock;
-  return validation?.passed===true&&validation?.decision==="PORTRAIT_SOURCE_LOCK_PASS"&&p?.version===1&&p.no_crop===true&&p.no_geometry_warp===true&&p.no_generative_pixels===true&&p.no_colorization===true&&p.human_visual_qa_required===true&&/^[a-f0-9]{64}$/.test(String(sourceHash||""))&&/^[a-f0-9]{64}$/.test(String(resultHash||""))&&p.source_sha256===sourceHash&&p.result_sha256===resultHash&&Object.values(validation.checks||{}).length>=6&&Object.values(validation.checks||{}).every(x=>x===true);
+  return validation?.passed===true&&validation?.decision==="PORTRAIT_SOURCE_LOCK_PASS"&&p?.version===1&&p.no_crop===true&&p.no_geometry_warp===true&&p.no_generative_pixels===true&&p.no_colorization===true&&p.human_visual_qa_required===true&&/^[a-f0-9]{64}$/.test(String(sourceHash||""))&&/^[a-f0-9]{64}$/.test(String(resultHash||""))&&p.source_sha256===sourceHash&&p.result_sha256===resultHash&&["full_frame_dimensions","aspect_preserved","pixel_mode_preserved","source_color_profile_preserved","lossless_png","bounded_detail_delta"].every(name=>validation.checks?.[name]===true)&&Object.values(validation.checks||{}).every(x=>x===true);
 }
 
 function sanitizeProviderCostSummary(value) {
@@ -706,8 +706,10 @@ async function recoverSessionResultFromR2(env, job) {
   const candidate = objects[0];
   const head = await env.TEMP_BUFFER_R7.head(candidate.key);
   if (!head) return job;
+  if(job.mode==="portrait_lock"&&!portraitProofValid(job.validation,job.source_sha256,head.customMetadata?.sha256))return job;
 
   job.result_key = candidate.key;
+  if(job.mode==="portrait_lock")job.result_checksum_sha256=head.customMetadata.sha256;
   job.result_bytes = Number(candidate.size || head.size || 0);
   job.result_content_type = head.httpMetadata?.contentType || job.result_content_type || "application/octet-stream";
   job.result_persist_source = "r2_prefix_recovery";
@@ -749,6 +751,7 @@ async function persistArchiveAccessManifest(env, job) {
     filename: job.filename || null,
     mode:job.mode||null,
     portrait_validation:job.mode==="portrait_lock"&&job.validation?.passed===true?job.validation:null,
+    portrait_approved:job.mode==="portrait_lock"&&job.decision==="approve"&&job.status==="done",
     source_sha256:job.source_sha256||null,
     updated_at: now(),
   }), {
@@ -782,7 +785,8 @@ async function recoverArchivedJobForAccess(env, jobId, token) {
   const latest = finalKeys[0] || resultKeys[0] || donorKeys[0] || (manifest.mode==="portrait_lock"?null:imageObjects[0]?.key) || null;
   if (!latest) return null;
   const head = await env.TEMP_BUFFER_R7.head(latest);
-  const status = finalKeys.length ? "done" : "review";
+  if(manifest.mode==="portrait_lock"&&!portraitProofValid(manifest.portrait_validation,manifest.source_sha256,head?.customMetadata?.sha256))return null;
+  const status = finalKeys.length || (manifest.mode==="portrait_lock"&&manifest.portrait_approved===true) ? "done" : "review";
   const job = {
     id: jobId,
     session_id: manifest.session_id || null,
@@ -1073,6 +1077,7 @@ function applyContainerState(job, state) {
 }
 
 async function storeContainerResult(env, container, job) {
+  if(job.mode==="portrait_lock")throw new Error("portrait_result_requires_verified_push");
   const response = await container.fetch(new Request(`http://container/jobs/${job.id}/result`));
   if (!response.ok) {
     let detail = "";
