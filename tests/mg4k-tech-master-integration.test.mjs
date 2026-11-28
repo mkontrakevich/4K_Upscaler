@@ -112,7 +112,7 @@ test("TECH MASTER UI accepts RAW but keeps explicit human QA",()=>{
 });
 
 
-import { providerCreditPreflight, canResumeCreditJob } from "../src/provider_credit_guard.js";
+import { providerCreditPreflight, canResumeCreditJob, creditAllowsGeneration } from "../src/provider_credit_guard.js";
 test("credit preflight is read-only and fail-closed for missing account/key budget",async()=>{
  const env={OPENROUTER_API_KEY:"test-key",OPENROUTER_MANAGEMENT_KEY:"test-management"};
  let calls=[];
@@ -160,7 +160,7 @@ test("preflight preserves exact endpoint and HTTP reason without leaking key or 
    assert.equal(result.reason,"upstream_http");
    assert.ok(!JSON.stringify(result).includes("secret-"));
  }
- const bad=await providerCreditPreflight(env,async()=>new Response("not JSON"));
+ const bad=await providerCreditPreflight(env,async url=>url.endsWith("/key")?new Response("not JSON"):new Response(JSON.stringify({data:{total_credits:5,total_usage:1}})));
  assert.equal(bad.reason,"invalid_json");
  assert.equal(bad.endpoint,"key");
  const duplicated=await providerCreditPreflight({...env,OPENROUTER_MANAGEMENT_KEY:env.OPENROUTER_API_KEY},async()=>{throw Error("must not fetch")});
@@ -174,4 +174,19 @@ test("preflight preserves exact endpoint and HTTP reason without leaking key or 
  assert.ok(checkRoute.includes("providerCreditPreflight(env)"));
  assert.doesNotMatch(checkRoute,/dispatchJobToContainer|writeJob\(|ensureCloudProcessor/);
  assert.ok(main.includes('/credit-check'));
+});
+
+test("unknown optional balance allows one explicit attempt; confirmed exhaustion and generation-key denial block",async()=>{
+ const env={OPENROUTER_API_KEY:"gen",OPENROUTER_MANAGEMENT_KEY:"management"};
+ const mock=(keyRemaining,creditStatus,balance=5)=>async url=>url.endsWith("/key")?new Response(JSON.stringify({data:{limit_remaining:keyRemaining,is_free_tier:false}})):new Response(JSON.stringify({data:{total_credits:5,total_usage:5-balance}}),{status:creditStatus});
+ for(const status of [401,403,429,500])assert.equal(creditAllowsGeneration(await providerCreditPreflight(env,mock(null,status))),true);
+ assert.equal(creditAllowsGeneration(await providerCreditPreflight({OPENROUTER_API_KEY:"gen"},mock(.1,200))),false);
+ assert.equal(creditAllowsGeneration(await providerCreditPreflight({OPENROUTER_API_KEY:"gen"},mock(null,200))),true);
+ assert.equal(creditAllowsGeneration(await providerCreditPreflight(env,mock(null,200,.1))),false);
+ assert.equal(creditAllowsGeneration(await providerCreditPreflight(env,async()=>new Response("",{status:401}))),false);
+ assert.equal(creditAllowsGeneration(await providerCreditPreflight(env,async()=>{throw Error("network")})),true);
+ assert.equal(creditAllowsGeneration(await providerCreditPreflight({},mock(null,200))),false);
+ assert.ok(worker.includes("if(!creditAllowsGeneration(credit))"));
+ assert.ok(worker.includes("allow_generation:creditAllowsGeneration(credit)"));
+ assert.ok(main.includes("Баланс не проверен · можно продолжить"));
 });
