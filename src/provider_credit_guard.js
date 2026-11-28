@@ -57,7 +57,7 @@ export async function providerCreditPreflight(env, fetcher=fetch) {
 export function creditAllowsGeneration(credit){
   if(credit?.ok===true)return true;
   return credit?.code==="PROVIDER_CREDIT_CHECK_UNAVAILABLE"&&
-    credit.reason!=="generation_key_missing"&&credit.reason!=="invalid_minimum"&&
+    credit.reason!=="generation_key_missing"&&credit.reason!=="invalid_minimum"&&credit.http_status!==402&&
     !(credit.endpoint==="key"&&[401,403].includes(credit.http_status));
 }
 
