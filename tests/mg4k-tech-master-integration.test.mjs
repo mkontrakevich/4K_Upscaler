@@ -147,3 +147,31 @@ test("credit resume is restricted to refused requests without paid artifacts",()
  assert.ok(py.includes('/api/processor/credit-check'));
  assert.ok(processor.includes('PAID_REPLACEMENT_REQUIRES_EXPLICIT_OPERATOR_ACTION'));
 });
+
+
+test("preflight preserves exact endpoint and HTTP reason without leaking key or provider body",async()=>{
+ const env={OPENROUTER_API_KEY:"secret-generation",OPENROUTER_MANAGEMENT_KEY:"secret-management"};
+ const keyOk=()=>new Response(JSON.stringify({data:{limit_remaining:null,is_free_tier:false}}));
+ for(const status of [401,403,429,500]){
+   const result=await providerCreditPreflight(env,async url=>url.endsWith("/key")?keyOk():new Response("secret-provider-response",{status}));
+   assert.equal(result.code,"PROVIDER_CREDIT_CHECK_UNAVAILABLE");
+   assert.equal(result.endpoint,"credits");
+   assert.equal(result.http_status,status);
+   assert.equal(result.reason,"upstream_http");
+   assert.ok(!JSON.stringify(result).includes("secret-"));
+ }
+ const bad=await providerCreditPreflight(env,async()=>new Response("not JSON"));
+ assert.equal(bad.reason,"invalid_json");
+ assert.equal(bad.endpoint,"key");
+ const duplicated=await providerCreditPreflight({...env,OPENROUTER_MANAGEMENT_KEY:env.OPENROUTER_API_KEY},async()=>{throw Error("must not fetch")});
+ assert.equal(duplicated.reason,"management_key_matches_generation_key");
+ const network=await providerCreditPreflight(env,async()=>{throw Error("secret-network-detail")});
+ assert.equal(network.reason,"network_error");
+ assert.ok(!JSON.stringify(network).includes("secret-"));
+ const checkRoute=worker.slice(worker.indexOf("const creditCheckMatch"),worker.indexOf("const creditResumeMatch"));
+ assert.ok(checkRoute.includes('method==="GET"'));
+ assert.ok(checkRoute.includes("authorizeJob(request,url,job)"));
+ assert.ok(checkRoute.includes("providerCreditPreflight(env)"));
+ assert.doesNotMatch(checkRoute,/dispatchJobToContainer|writeJob\(|ensureCloudProcessor/);
+ assert.ok(main.includes('/credit-check'));
+});
