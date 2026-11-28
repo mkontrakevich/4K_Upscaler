@@ -1570,7 +1570,7 @@ async function handleApi(request, env, ctx, url) {
     let editorialLineage=null;
     const editorialJobId=String(request.headers.get("x-editorial-job-id")||"");
     if(editorialJobId){
-      if(mode!=="generative"||type!=="image/jpeg")
+      if(!["generative","portrait_lock"].includes(mode)||type!=="image/jpeg")
         return json({error:"editorial_import_mode_or_type_invalid"},409);
       try{
         editorialLineage=await verifyEditorialArtisticInput(
@@ -1580,9 +1580,12 @@ async function handleApi(request, env, ctx, url) {
         return json({error:"editorial_import_contract_failed",
           reason:String(error?.message||error).slice(0,180)},409);
       }
+      if(mode==="portrait_lock"&&(editorialLineage.technical_geometry!=="IDENTITY_NO_CORRECTION"||!editorialLineage.technical_geometry_unchanged))
+        return json({error:"PORTRAIT_TECH_GEOMETRY_HOLD",message:"TECH изменил геометрию кадра. Для защищённого портрета нужен мастер без пространственной коррекции."},409);
       locks={...locks,...editorialLineage.locks};
+      if(mode==="portrait_lock")locks={...locks,camera:"hard",faces_identity:"hard"};
       const constraint="MG4K EDITORIAL IMPORT: Preserve exact approved architecture, camera/perspective, composition, materials, text/signage, identity and scene geometry. No HDR, fabricated architectural detail, invented sky, added fixtures or changed objects. User hard locks are mandatory.";
-      promptOverride=(promptOverride+"\\n\\n"+constraint).slice(0,30000);
+      if(mode==="generative")promptOverride=(promptOverride+"\\n\\n"+constraint).slice(0,30000);
     }
     await env.TEMP_BUFFER_R7.put(sourceKey, sourceBytes, {
       httpMetadata: { contentType: type },
