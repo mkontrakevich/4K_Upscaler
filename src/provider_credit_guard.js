@@ -1,31 +1,50 @@
-// Read-only provider preflight. Never expose provider credentials or account totals.
+// Read-only provider preflight. Do not return keys, account totals, raw provider bodies or URLs.
 export async function providerCreditPreflight(env, fetcher=fetch) {
   const minimum=Number(env.MG4K_MIN_PROVIDER_CREDITS_USD||"0.50");
   const key=String(env.OPENROUTER_API_KEY||"").trim();
   const management=String(env.OPENROUTER_MANAGEMENT_KEY||"").trim();
-  const fail=(code,summary)=>({ok:false,code,summary});
-  if(!Number.isFinite(minimum)||minimum<=0||!key)return fail("PROVIDER_CREDIT_CHECK_UNAVAILABLE","Проверка кредитов недоступна");
+  const fail=(code,summary,reason,endpoint=null,http_status=null)=>({ok:false,code,summary,reason,endpoint,http_status});
+  const unavailable=(summary,reason,endpoint=null,http_status=null)=>fail("PROVIDER_CREDIT_CHECK_UNAVAILABLE",summary,reason,endpoint,http_status);
+  const exhausted=(reason,endpoint)=>fail("PROVIDER_CREDITS_EXHAUSTED","Недостаточно кредитов",reason,endpoint,402);
+  if(!Number.isFinite(minimum)||minimum<=0)return unavailable("Некорректный резерв кредитов","invalid_minimum");
+  if(!key)return unavailable("Ключ генерации не настроен","generation_key_missing","key");
+  if(!management)return unavailable("Ключ проверки баланса не настроен","management_key_missing","credits");
+  if(key===management)return unavailable("Для баланса нужен отдельный Management Key","management_key_matches_generation_key","credits");
   const get=async(path,token)=>{
-    const r=await fetcher("https://openrouter.ai/api/v1/"+path,{headers:{Authorization:"Bearer "+token},signal:AbortSignal.timeout(8000)});
-    if(!r.ok)throw Error("provider_credit_check_"+r.status);
-    const body=await r.json();
-    if(!body?.data||typeof body.data!=="object")throw Error("provider_credit_check_invalid");
-    return body.data;
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),8000);
+    try{
+      const r=await fetcher("https://openrouter.ai/api/v1/"+path,{method:"GET",headers:{Authorization:"Bearer "+token},signal:controller.signal});
+      if(!r.ok){
+        const status=Number(r.status);
+        const summary=path==="credits"&&[401,403].includes(status)?
+          "Нет доступа к балансу OpenRouter ("+status+")":
+          path==="key"&&[401,403].includes(status)?
+          "Ключ генерации не авторизован ("+status+")":
+          "Ошибка проверки кредитов ("+status+")";
+        return unavailable(summary,"upstream_http",path,status);
+      }
+      let body;try{body=await r.json();}catch{return unavailable("Некорректный ответ OpenRouter","invalid_json",path);}
+      if(!body?.data||typeof body.data!=="object")return unavailable("Некорректный ответ OpenRouter","invalid_schema",path);
+      return {ok:true,data:body.data};
+    }catch{return unavailable("Нет связи с OpenRouter",controller.signal.aborted?"timeout":"network_error",path);}
+    finally{clearTimeout(timer);}
   };
-  try {
-    const k=await get("key",key);
-    if(k.is_free_tier===true)return fail("PROVIDER_CREDITS_EXHAUSTED","Недостаточно кредитов");
-    if(k.limit_remaining!==null && (typeof k.limit_remaining!=="number"||!Number.isFinite(k.limit_remaining)))
-      return fail("PROVIDER_CREDIT_CHECK_UNAVAILABLE","Проверка лимита недоступна");
-    if(k.limit_remaining!==null&&k.limit_remaining<minimum)return fail("PROVIDER_CREDITS_EXHAUSTED","Недостаточно кредитов");
-    if(!management)return fail("PROVIDER_CREDIT_CHECK_UNAVAILABLE","Проверка баланса недоступна");
-    const c=await get("credits",management);
-    if(typeof c.total_credits!=="number"||typeof c.total_usage!=="number"||
-      !Number.isFinite(c.total_credits)||!Number.isFinite(c.total_usage))
-      return fail("PROVIDER_CREDIT_CHECK_UNAVAILABLE","Проверка баланса недоступна");
-    if(c.total_credits-c.total_usage<minimum)return fail("PROVIDER_CREDITS_EXHAUSTED","Недостаточно кредитов");
-    return {ok:true,minimum_usd:minimum,account_checked:true,key_checked:true};
-  }catch{return fail("PROVIDER_CREDIT_CHECK_UNAVAILABLE","Проверка кредитов недоступна");}
+  const kr=await get("key",key);
+  if(!kr.ok)return kr;
+  const k=kr.data;
+  if(k.is_free_tier===true)return exhausted("free_tier","key");
+  if(k.limit_remaining!==null&&(typeof k.limit_remaining!=="number"||!Number.isFinite(k.limit_remaining)))
+    return unavailable("OpenRouter не вернул лимит ключа","invalid_key_limit","key");
+  if(k.limit_remaining!==null&&k.limit_remaining<minimum)return exhausted("key_limit","key");
+  const cr=await get("credits",management);
+  if(!cr.ok)return cr;
+  const c=cr.data;
+  if(typeof c.total_credits!=="number"||typeof c.total_usage!=="number"||
+    !Number.isFinite(c.total_credits)||!Number.isFinite(c.total_usage))
+    return unavailable("OpenRouter не вернул баланс","invalid_account_balance","credits");
+  if(c.total_credits-c.total_usage<minimum)return exhausted("account_balance","credits");
+  return {ok:true,minimum_usd:minimum,account_checked:true,key_checked:true};
 }
 
 // Only resume a confirmed billing refusal/preflight HOLD; never a timeout,
