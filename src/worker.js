@@ -629,6 +629,8 @@ function publicJob(job) {
     diagnostic_action: job.diagnostic_action || null,
     diagnostic_retryable: job.diagnostic_retryable ?? null,
     diagnostic_http_status: job.diagnostic_http_status ?? null,
+    credit_check_reason:job.credit_check_reason||null,
+    credit_check_endpoint:job.credit_check_endpoint||null,
     diagnostic_provider_model: job.diagnostic_provider_model || null,
     diagnostic_routing_step: job.diagnostic_routing_step || null,
   };
@@ -1128,7 +1130,9 @@ async function dispatchJobToContainer(env, job, origin) {
     job.status="failed";job.stage="provider_credit_hold";job.progress=0;
     job.error=credit.summary;job.diagnostic_code=credit.code;
     job.diagnostic_summary=credit.summary;job.diagnostic_layer="provider_billing";
-    job.diagnostic_http_status=credit.code==="PROVIDER_CREDITS_EXHAUSTED"?402:null;
+    job.diagnostic_http_status=credit.http_status??null;
+    job.credit_check_reason=credit.reason||null;job.credit_check_endpoint=credit.endpoint||null;
+    job.diagnostic_action=credit.endpoint==="credits"&&[401,403].includes(credit.http_status)?"Проверьте Management Key уровня аккаунта/организации.":"Обновите статус для повторной бесплатной проверки.";
     job.diagnostic_retryable=false;job.provider_request_count=0;job.provider_cost_usd=0;
     job.provider_cost_complete=true;job.container_dispatched=false;
     await writeJob(env,job);
@@ -1687,6 +1691,17 @@ async function handleApi(request, env, ctx, url) {
     return json(publicJob(job));
   }
 
+  const creditCheckMatch=path.match(/^\/api\/jobs\/([0-9a-f-]+)\/credit-check$/i);
+  if(creditCheckMatch&&method==="GET"){
+    const job=await readJob(env,creditCheckMatch[1]);
+    if(!job)return json({error:"job_not_found"},404);
+    if(!await authorizeJob(request,url,job))return json({error:"forbidden"},403);
+    if(!canResumeCreditJob(job))return json({error:"credit_check_not_applicable"},409);
+    // Read-only check: no dispatch, queue changes, job mutation, or paid call.
+    const credit=await providerCreditPreflight(env);
+    return json(credit,credit.ok?200:credit.code==="PROVIDER_CREDITS_EXHAUSTED"?402:503);
+  }
+
   const creditResumeMatch=path.match(/^\/api\/jobs\/([0-9a-f-]+)\/resume-credit$/i);
   if(creditResumeMatch&&method==="POST"){
     const parent=await readJob(env,creditResumeMatch[1]);
@@ -1704,7 +1719,7 @@ async function handleApi(request, env, ctx, url) {
     const existing=await readJob(env,id);
     if(existing?.resumed_from_job_id===parent.id)return json({...publicJob(existing),token:accessToken,idempotent:true});
     const credit=await providerCreditPreflight(env);
-    if(!credit.ok)return json({error:credit.code,message:credit.summary},credit.code==="PROVIDER_CREDITS_EXHAUSTED"?402:503);
+    if(!credit.ok)return json({error:credit.code,message:credit.summary,reason:credit.reason,endpoint:credit.endpoint,http_status:credit.http_status},credit.code==="PROVIDER_CREDITS_EXHAUSTED"?402:503);
     // Inspect durable archive as well as transient state, in case the Container
     // was retired after producing an artifact. Never resume an accepted donor.
     const archived=await listAllObjects(env,`archive/jobs/${parent.id}/`);
