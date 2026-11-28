@@ -1058,36 +1058,52 @@ def generate_image(key: str, reference: Path, trace_name: str, seed: int) -> tup
         payload["provider"]["allow_fallbacks"],
     )
     if os.environ.get("MG4K_SINGLE_PAID_ATTEMPT") == "1":
-        # Recheck the exact generation credential, then query the Worker budget
-        # gate using processor authentication. Management credentials stay in Worker.
+        # Recheck immediately before the explicitly authorized single paid POST.
+        # An unavailable read-only balance endpoint is advisory, not a refusal.
+        minimum = float(os.environ.get("MG4K_MIN_PROVIDER_CREDITS_USD", "0.50"))
+        if not math.isfinite(minimum) or minimum <= 0:
+            raise RuntimeError("Invalid provider credit safety reserve")
+        key_status = None
         try:
-            minimum = float(os.environ.get("MG4K_MIN_PROVIDER_CREDITS_USD", "0.50"))
-            if not math.isfinite(minimum) or minimum <= 0:
-                raise ValueError("configuration")
             res = requests.get("https://openrouter.ai/api/v1/key",
                                headers={"Authorization": "Bearer " + key}, timeout=8)
-            if res.status_code != 200:
-                raise ValueError("key endpoint")
-            k = res.json()["data"]
-            remaining = k["limit_remaining"]
-            if remaining is not None and (not isinstance(remaining, (int,float)) or not math.isfinite(remaining)):
-                raise ValueError("key limit")
-            sufficient = not k.get("is_free_tier") and (remaining is None or remaining >= minimum)
-            if sufficient:
-                worker_url = os.environ.get("MG4K_CLOUD_URL", "").rstrip("/")
-                token = os.environ.get("MG4K_PROCESSOR_TOKEN", "").strip()
-                if not worker_url or not token:
-                    raise ValueError("worker authorization")
-                check = requests.get(worker_url + "/api/processor/credit-check",
-                                     headers={"Authorization": "Bearer " + token}, timeout=25)
-                if check.status_code == 402:
-                    sufficient = False
-                elif check.status_code != 200 or check.json().get("ok") is not True:
-                    raise ValueError("worker budget endpoint")
+            key_status = res.status_code
+            if key_status == 200:
+                k = res.json()["data"]
+                remaining = k["limit_remaining"]
+                if k.get("is_free_tier") is True or (
+                    isinstance(remaining, (int, float)) and math.isfinite(remaining) and remaining < minimum
+                ):
+                    key_status = 402
+            elif key_status not in (401, 402, 403):
+                logging.warning("CREDIT CHECK WARNING | generation key status unavailable")
         except Exception:
-            raise RuntimeError("PROVIDER_CREDIT_CHECK_UNAVAILABLE: read-only budget verification failed") from None
-        if not sufficient:
+            logging.warning("CREDIT CHECK WARNING | generation key check unavailable")
+        if key_status == 402:
             raise RuntimeError("HTTP 402: insufficient credits before generation; no paid request made")
+        if key_status in (401, 403):
+            raise RuntimeError(f"HTTP {key_status}: generation key not authorized; no paid request made")
+        check_status = None
+        check_body = {}
+        try:
+            worker_url = os.environ.get("MG4K_CLOUD_URL", "").rstrip("/")
+            token = os.environ.get("MG4K_PROCESSOR_TOKEN", "").strip()
+            if not worker_url or not token:
+                raise ValueError("worker authorization")
+            check = requests.get(worker_url + "/api/processor/credit-check",
+                                 headers={"Authorization": "Bearer " + token}, timeout=25)
+            check_status = check.status_code
+            check_body = check.json()
+        except Exception:
+            logging.warning("CREDIT CHECK WARNING | Worker balance check unavailable")
+        if check_status == 402:
+            raise RuntimeError("HTTP 402: insufficient credits before generation; no paid request made")
+        if isinstance(check_body, dict) and check_body.get("allow_generation") is False:
+            if check_body.get("endpoint") == "key" and check_body.get("http_status") in (401, 403):
+                raise RuntimeError("HTTP %s: generation key not authorized; no paid request made" % check_body["http_status"])
+            raise RuntimeError("PROVIDER_CREDIT_CHECK_UNAVAILABLE: generation explicitly blocked by Worker")
+        if check_status != 200 or not isinstance(check_body, dict) or check_body.get("ok") is not True:
+            logging.warning("CREDIT CHECK WARNING | balance not verified; one explicit paid attempt only")
     body = _post_json("https://openrouter.ai/api/v1/images", key, payload, trace_name, int(CFG["generation_timeout_seconds"]))
     provider_model = body.get("model")
     if provider_model and str(provider_model) != str(CFG["model"]):

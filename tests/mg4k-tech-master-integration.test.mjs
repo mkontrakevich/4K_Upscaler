@@ -112,7 +112,7 @@ test("TECH MASTER UI accepts RAW but keeps explicit human QA",()=>{
 });
 
 
-import { providerCreditPreflight, canResumeCreditJob } from "../src/provider_credit_guard.js";
+import { providerCreditPreflight, canResumeCreditJob, creditAllowsGeneration } from "../src/provider_credit_guard.js";
 test("credit preflight is read-only and fail-closed for missing account/key budget",async()=>{
  const env={OPENROUTER_API_KEY:"test-key",OPENROUTER_MANAGEMENT_KEY:"test-management"};
  let calls=[];
@@ -146,4 +146,47 @@ test("credit resume is restricted to refused requests without paid artifacts",()
  assert.ok(py.includes('max_retries = 1 if os.environ.get("MG4K_SINGLE_PAID_ATTEMPT")'));
  assert.ok(py.includes('/api/processor/credit-check'));
  assert.ok(processor.includes('PAID_REPLACEMENT_REQUIRES_EXPLICIT_OPERATOR_ACTION'));
+});
+
+
+test("preflight preserves exact endpoint and HTTP reason without leaking key or provider body",async()=>{
+ const env={OPENROUTER_API_KEY:"secret-generation",OPENROUTER_MANAGEMENT_KEY:"secret-management"};
+ const keyOk=()=>new Response(JSON.stringify({data:{limit_remaining:null,is_free_tier:false}}));
+ for(const status of [401,403,429,500]){
+   const result=await providerCreditPreflight(env,async url=>url.endsWith("/key")?keyOk():new Response("secret-provider-response",{status}));
+   assert.equal(result.code,"PROVIDER_CREDIT_CHECK_UNAVAILABLE");
+   assert.equal(result.endpoint,"credits");
+   assert.equal(result.http_status,status);
+   assert.equal(result.reason,"upstream_http");
+   assert.ok(!JSON.stringify(result).includes("secret-"));
+ }
+ const bad=await providerCreditPreflight(env,async url=>url.endsWith("/key")?new Response("not JSON"):new Response(JSON.stringify({data:{total_credits:5,total_usage:1}})));
+ assert.equal(bad.reason,"invalid_json");
+ assert.equal(bad.endpoint,"key");
+ const duplicated=await providerCreditPreflight({...env,OPENROUTER_MANAGEMENT_KEY:env.OPENROUTER_API_KEY},async()=>{throw Error("must not fetch")});
+ assert.equal(duplicated.reason,"management_key_matches_generation_key");
+ const network=await providerCreditPreflight(env,async()=>{throw Error("secret-network-detail")});
+ assert.equal(network.reason,"network_error");
+ assert.ok(!JSON.stringify(network).includes("secret-"));
+ const checkRoute=worker.slice(worker.indexOf("const creditCheckMatch"),worker.indexOf("const creditResumeMatch"));
+ assert.ok(checkRoute.includes('method==="GET"'));
+ assert.ok(checkRoute.includes("authorizeJob(request,url,job)"));
+ assert.ok(checkRoute.includes("providerCreditPreflight(env)"));
+ assert.doesNotMatch(checkRoute,/dispatchJobToContainer|writeJob\(|ensureCloudProcessor/);
+ assert.ok(main.includes('/credit-check'));
+});
+
+test("unknown optional balance allows one explicit attempt; confirmed exhaustion and generation-key denial block",async()=>{
+ const env={OPENROUTER_API_KEY:"gen",OPENROUTER_MANAGEMENT_KEY:"management"};
+ const mock=(keyRemaining,creditStatus,balance=5)=>async url=>url.endsWith("/key")?new Response(JSON.stringify({data:{limit_remaining:keyRemaining,is_free_tier:false}})):new Response(JSON.stringify({data:{total_credits:5,total_usage:5-balance}}),{status:creditStatus});
+ for(const status of [401,403,429,500])assert.equal(creditAllowsGeneration(await providerCreditPreflight(env,mock(null,status))),true);
+ assert.equal(creditAllowsGeneration(await providerCreditPreflight({OPENROUTER_API_KEY:"gen"},mock(.1,200))),false);
+ assert.equal(creditAllowsGeneration(await providerCreditPreflight({OPENROUTER_API_KEY:"gen"},mock(null,200))),true);
+ assert.equal(creditAllowsGeneration(await providerCreditPreflight(env,mock(null,200,.1))),false);
+ assert.equal(creditAllowsGeneration(await providerCreditPreflight(env,async()=>new Response("",{status:401}))),false);
+ assert.equal(creditAllowsGeneration(await providerCreditPreflight(env,async()=>{throw Error("network")})),true);
+ assert.equal(creditAllowsGeneration(await providerCreditPreflight({},mock(null,200))),false);
+ assert.ok(worker.includes("if(!creditAllowsGeneration(credit))"));
+ assert.ok(worker.includes("allow_generation:creditAllowsGeneration(credit)"));
+ assert.ok(main.includes("Баланс не проверен · можно продолжить"));
 });
