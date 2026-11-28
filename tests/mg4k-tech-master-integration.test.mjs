@@ -196,6 +196,7 @@ test("unknown optional balance allows one explicit attempt; confirmed exhaustion
 test("portrait lock routes complete source to non-generative processor and requires matching proof",()=>{
  assert.ok(main.includes('id="portrait-lock-toggle"'));
  assert.ok(main.includes('form.append("mode",portrait?"portrait_lock":"generative")'));
+ assert.ok(main.includes('if(portrait)form.append("prompt","");else form.append("prompt",currentPrompt)'));
  assert.ok(worker.includes('requirePortrait && health.portrait_lock_version!==1'));
  assert.ok(worker.includes('portraitProofValid(job.validation,job.source_sha256,job.result_checksum_sha256)'));
  assert.ok(worker.includes('portraitProofValid(validation,job.source_sha256,checksum)'));
