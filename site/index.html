@@ -649,7 +649,7 @@ let promptMode="sync";
 let currentPrompt="";
 const BILLING_SESSION_KEY="mg4k.billingSession.v1";
 const billing={config:null,gatewayConfig:null,sessionToken:localStorage.getItem(BILLING_SESSION_KEY)||"",account:null,lastRefresh:0,pendingReservationId:null,receiptEmail:sessionStorage.getItem("mg4k.billingReceiptEmail")||""};
-const STUDIO_PATH=location.pathname==="/studio"||new URLSearchParams(location.search).get("unified")==="1";
+const STUDIO_PATH=/^\/studio\/?$/.test(location.pathname)||new URLSearchParams(location.search).get("unified")==="1";
 const HISTORY_KEY=STUDIO_PATH?"mg4k.studio.history.v1":"mg4k.sessionHistory.v1";
 const HISTORY_TTL_MS=10*60*1000;
 
@@ -2642,7 +2642,7 @@ async function initCloudUi(){
 }
 window.MG4KUiReady=initCloudUi();
 window.MG4KGetCurrentSource=()=>currentSourceItem()?.editorialImport?.jobId||null;
-window.MG4KGetStudioState=()=>({busy:sceneAnalysisBusy,ready:!!sceneAnalysis,scene:sceneAnalysis?.scene_type||null,portrait:portraitLockActive(),job:latestJobState});
+window.MG4KGetStudioState=()=>({busy:sceneAnalysisBusy,ready:!!sceneAnalysis,scene:sceneAnalysis?.scene_type||null,portrait:portraitLockActive(),job:currentJob?latestJobState:null});
 window.addEventListener("pagehide",()=>persistSessionHistory());
 window.addEventListener("pageshow",e=>{if(e.persisted)restoreSessionHistory()});
 </script>
