@@ -223,3 +223,18 @@ test("portrait lock routes complete source to non-generative processor and requi
  assert.ok(worker.includes('PORTRAIT_TECH_GEOMETRY_HOLD'));
  assert.ok(editorial.includes('technical_geometry_unchanged:a.q.qa_checks?.GEOMETRY_UNCHANGED==="PASS"'));
  });
+
+ test("Studio trial isolates navigation and displays six live stages",()=>{
+ const ui=readFileSync("site/unified-workflow.js","utf8");
+ const css=readFileSync("site/studio.css","utf8");
+ assert.ok(worker.includes('url.pathname==="/studio"'));
+ assert.ok(main.includes('href="/studio"'));
+ assert.ok(tech.includes('href="/studio"'));
+ assert.ok(main.includes('mg4k.studio.history.v1'));
+ assert.ok(tech.includes('mg4k-studio-editorial-last-job-v1'));
+ assert.ok(ui.includes('["SOURCE","TECH","AI LOCK","MG4K","REVIEW","FINAL"]'));
+ assert.ok(ui.includes('MG4K_TECH_STATE'));
+ assert.ok(ui.includes('mg4k-studio-job'));
+ assert.ok(ui.includes('collapse(shell.querySelector(".log-panel"),"Журнал обработки")'));
+ assert.ok(css.includes(".mg4k-embedded main>h1"));
+ });
