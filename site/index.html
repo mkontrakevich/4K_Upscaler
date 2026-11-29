@@ -285,6 +285,7 @@ body{overflow-x:hidden}
     </div>
     <div class="top-actions">
       <a href="/editorial-photo.html" style="color:#b6eaff;padding:10px 14px;border:1px solid #28516b;border-radius:4px;white-space:nowrap;font-size:13px;text-decoration:none">TECH MASTER / RAW</a>
+      <a href="/studio" class="studio-tab" style="color:#b6eaff;padding:10px 14px;border:1px solid #28516b;border-radius:4px;text-decoration:none;white-space:nowrap">MG4K Studio</a>
       <button id="billing-chip" class="billing-chip" type="button" hidden>Кредиты: <strong id="billing-chip-balance">—</strong></button>
       <div class="version">CORE 8.8.1 R4 · CLOUD UI R10.3</div>
     </div>
@@ -648,7 +649,8 @@ let promptMode="sync";
 let currentPrompt="";
 const BILLING_SESSION_KEY="mg4k.billingSession.v1";
 const billing={config:null,gatewayConfig:null,sessionToken:localStorage.getItem(BILLING_SESSION_KEY)||"",account:null,lastRefresh:0,pendingReservationId:null,receiptEmail:sessionStorage.getItem("mg4k.billingReceiptEmail")||""};
-const HISTORY_KEY="mg4k.sessionHistory.v1";
+const STUDIO_PATH=location.pathname==="/studio"||new URLSearchParams(location.search).get("unified")==="1";
+const HISTORY_KEY=STUDIO_PATH?"mg4k.studio.history.v1":"mg4k.sessionHistory.v1";
 const HISTORY_TTL_MS=10*60*1000;
 
 function log(level,text){
@@ -798,6 +800,7 @@ function humanSize(bytes){if(!bytes)return"0 B";const u=["B","KB","MB","GB"];let
 function setProgress(n,label){n=Math.max(0,Math.min(100,Number(n||0)));$("progress-bar").style.width=n+"%";$("progress-label").textContent=label||n+"%"}
 function setStatus(text,level="info",forceLog=false){
   $("status-text").textContent=text;
+  if(STUDIO_PATH)window.dispatchEvent(new CustomEvent("mg4k-studio-status",{detail:{text,level}}));
   const signature=level+"|"+text;
   if(forceLog||signature!==lastStatusSignature){
     log(level,text);
@@ -1219,6 +1222,7 @@ function sceneRecommendation(id){
   return (sceneAnalysis?.relevant_locks||[]).find(item=>item.id===id)||null;
 }
 function renderSceneAnalysis(){
+  if(STUDIO_PATH)window.dispatchEvent(new CustomEvent("mg4k-studio-analysis",{detail:{busy:sceneAnalysisBusy,ready:!!sceneAnalysis,scene:sceneAnalysis?.scene_type||null,portrait:portraitLockActive()}}));
   const type=$("scene-analysis-type"),summary=$("scene-analysis-summary"),cost=$("scene-analysis-cost");
   if(!type||!summary||!cost)return;
   $("scene-analyze").disabled=!currentFile||sceneAnalysisBusy;
@@ -1330,8 +1334,8 @@ async function analyzeCurrentSource(force=false){
 
 function portraitLockActive(){
   const item=currentSourceItem();
-  if(!item)return false;
-  if(window.MG4KUnifiedActive)return /portrait|портрет/i.test(String(sceneAnalysis?.scene_type||""))||(sceneAnalysis?.relevant_locks||[]).some(x=>x.id==="faces_identity"&&Number(x.confidence||0)>=0.65)||manualLockIds.has("faces_identity")&&locks.faces_identity==="hard";
+  if(!item||!STUDIO_PATH)return false;
+  if(STUDIO_PATH)return /portrait|портрет/i.test(String(sceneAnalysis?.scene_type||""))||(sceneAnalysis?.relevant_locks||[]).some(x=>x.id==="faces_identity"&&Number(x.confidence||0)>=0.65)||manualLockIds.has("faces_identity")&&locks.faces_identity==="hard";
   if(typeof item.portraitLockOverride==="boolean")return item.portraitLockOverride;
   return /portrait|портрет/i.test(String(sceneAnalysis?.scene_type||""))||
     (sceneAnalysis?.relevant_locks||[]).some(x=>x.id==="faces_identity"&&Number(x.confidence||0)>=0.65)||
@@ -1679,6 +1683,7 @@ function renderJobState(state){
   rememberCurrentItem(state);
   updateRecoveryActions(state);
   const p=Number(state.progress||0),stage=state.stage||state.status||"queued";
+  if(STUDIO_PATH)window.dispatchEvent(new CustomEvent("mg4k-studio-job",{detail:{status:state.status,stage,progress:p,resultAvailable:!!state.result_available,passed:state.validation?.passed,blocked:!!(state.validation?.mandatory_failures||[]).length||String(state.validation?.decision||"").startsWith("REJECTED")}}));
   setProgress(p,p+"%");
   if(state.validation)renderValidation(state);
   updateQueueNavigation();
@@ -2637,11 +2642,13 @@ async function initCloudUi(){
 }
 window.MG4KUiReady=initCloudUi();
 window.MG4KGetCurrentSource=()=>currentSourceItem()?.editorialImport?.jobId||null;
+window.MG4KGetStudioState=()=>({busy:sceneAnalysisBusy,ready:!!sceneAnalysis,scene:sceneAnalysis?.scene_type||null,portrait:portraitLockActive(),job:latestJobState});
 window.addEventListener("pagehide",()=>persistSessionHistory());
 window.addEventListener("pageshow",e=>{if(e.persisted)restoreSessionHistory()});
 </script>
 <script src="/editorial-import.js" defer></script>
 <script src="/unified-workflow.js" defer></script>
-<style>#mg4k-shell.unified-tech-active > :not(.topbar):not(.workflow-nav):not(#unified-tech):not(#unified-status){display:none!important} #unified-tech[hidden]{display:none!important} .mg4k-unified .mode-switch,.mg4k-unified #portrait-lock-control{display:none!important} .mg4k-unified.unified-tech-active .top-actions a{display:none!important}</style>
+<link rel="stylesheet" href="/studio.css">
+<style>#mg4k-shell.unified-tech-active > :not(.topbar):not(.workflow-nav):not(#unified-tech):not(#unified-status){display:none!important} #unified-tech[hidden]{display:none!important} .mg4k-unified .mode-switch,.mg4k-unified #portrait-lock-control{display:none!important} #portrait-lock-control{display:none!important}</style>
 </body>
 </html>
