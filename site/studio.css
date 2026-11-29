@@ -1,0 +1,27 @@
+/* Scoped only to Studio and the embedded TECH workspace. */
+.mg4k-unified .topbar{position:sticky;top:0;z-index:31;background:#0b1520}
+.mg4k-unified .top-actions{flex-wrap:wrap;gap:6px}
+.mg4k-unified .top-actions a{font-size:12px!important;padding:7px 10px!important}
+.mg4k-unified .studio-tab[aria-current="page"]{border-color:#71c9e6!important;color:#fff!important}
+.mg4k-unified .version,.mg4k-unified .brand-copy span,.mg4k-unified .mode-switch{display:none!important}
+.mg4k-unified .workflow-nav{position:sticky;top:64px;z-index:30;background:#0b1520;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;padding:8px 0}
+.mg4k-unified .workflow-step{font:inherit;font-size:12px;min-width:0;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:5px;padding:8px 3px;white-space:nowrap;cursor:pointer}
+.mg4k-unified .workflow-step:disabled{opacity:.55;cursor:default}
+.mg4k-unified .workflow-step.active{opacity:1;border-color:#76d4ef;background:#142f40}
+.mg4k-unified .workflow-step.ready{opacity:1}
+.mg4k-unified .workflow-step b{margin:0}
+#unified-status{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:44px;padding:8px 12px;background:#0b1722;border-bottom:1px solid #263d4c;color:#e5edf5}
+#studio-guide{flex:1 1 240px;font-size:14px;font-weight:600}
+#studio-scene{border:1px solid #496375;border-radius:4px;padding:4px 8px;color:#bed3e0;font-size:12px}
+#studio-detail{font-size:12px;color:#cfdae5;flex:1 1 100%;overflow-wrap:anywhere}
+#studio-progress{width:min(180px,40vw);height:5px;accent-color:#74d4f0}
+#studio-percent{font-size:12px;font-variant-numeric:tabular-nums}
+#unified-status [hidden]{display:none!important}
+.mg4k-unified .status-strip .status-message,.mg4k-unified .status-strip .progress-box,.mg4k-unified .scene-analysis-copy,.mg4k-unified .scene-analysis-cost,.mg4k-unified .lock-panel .section-head span,.mg4k-unified .log-panel .section-head strong,.mg4k-unified .log-tools>span{display:none!important}
+.mg4k-unified .studio-disclosure{border:1px solid #263c4b;border-radius:5px;margin:6px 0;padding:8px 12px}
+.mg4k-unified .studio-disclosure>summary{cursor:pointer;color:#becbd5;font-size:13px;font-weight:500}
+.mg4k-unified #unified-tech-frame{height:calc(100dvh - 200px)!important;min-height:420px}
+body:has(#mg4k-shell.unified-tech-active)>.mobile-bar{display:none!important}
+.mg4k-embedded body>header,.mg4k-embedded body>nav,.mg4k-embedded main>.eyebrow,.mg4k-embedded main>h1,.mg4k-embedded .next-step-panel,.mg4k-embedded .source-help,.mg4k-embedded .source-entry-panel>.eyebrow,.mg4k-embedded .qa-eyebrow,.mg4k-embedded .qa-head>span,.mg4k-embedded #intake-live-stage,.mg4k-embedded #intake-progress,.mg4k-embedded #intake-process-notice{display:none!important}
+.mg4k-embedded main{padding-top:8px}
+@media(max-width:700px){.mg4k-unified .topbar{position:relative}.mg4k-unified .workflow-nav{top:0}.mg4k-unified .workflow-step{font-size:10px;gap:2px}.mg4k-unified #unified-tech-frame{height:calc(100dvh - 205px)!important;min-height:380px}.mg4k-unified .top-actions a{font-size:10px!important;padding:5px 7px!important}}
