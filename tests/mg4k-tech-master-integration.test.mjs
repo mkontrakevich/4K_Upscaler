@@ -137,7 +137,9 @@ test("credit resume is restricted to refused requests without paid artifacts",()
  assert.equal(canResumeCreditJob({...job,result_key:"result"}),false);
  assert.equal(canResumeCreditJob({...job,diagnostic_code:"PROVIDER_TIMEOUT"}),false);
  assert.equal(canResumeCreditJob({...job,status:"processing"}),false);
- assert.ok(worker.indexOf("const credit=await providerCreditPreflight(env)")<worker.indexOf("const container = await ensureCloudProcessor(env, origin);",worker.indexOf("async function dispatchJobToContainer")));
+ const dispatch=worker.slice(worker.indexOf("async function dispatchJobToContainer"),worker.indexOf("async function syncJobFromContainer"));
+ assert.ok(dispatch.includes("portrait?{ok:true}:await providerCreditPreflight(env)"));
+ assert.ok(dispatch.indexOf("creditAllowsGeneration(credit)")<dispatch.indexOf("ensureCloudProcessor(env"));
  assert.ok(worker.includes('onlyIf:new Headers({"If-None-Match":"*"})'));
  assert.ok(worker.includes('resumed_from_job_id:parent.id'));
  assert.ok(main.includes('/resume-credit'));
@@ -190,3 +192,49 @@ test("unknown optional balance allows one explicit attempt; confirmed exhaustion
  assert.ok(worker.includes("allow_generation:creditAllowsGeneration(credit)"));
  assert.ok(main.includes("Баланс не проверен · можно продолжить"));
 });
+
+test("portrait lock routes complete source to non-generative processor and requires matching proof",()=>{
+ assert.ok(main.includes('id="portrait-lock-toggle"'));
+ assert.ok(main.includes('form.append("mode",portrait?"portrait_lock":"generative")'));
+ assert.ok(main.includes('if(portrait)form.append("prompt","");else form.append("prompt",currentPrompt)'));
+ assert.ok(worker.includes('requirePortrait && health.portrait_lock_version!==1'));
+ assert.ok(worker.includes('portraitProofValid(job.validation,job.source_sha256,job.result_checksum_sha256)'));
+ assert.ok(worker.includes('portraitProofValid(validation,job.source_sha256,checksum)'));
+ const processor=readFileSync("cloud_processor_service.py","utf8");
+ const start=processor.indexOf("def _process_portrait_job"),end=processor.indexOf("def _process_job",start);
+ const route=processor.slice(start,end);
+ assert.ok(route.includes("portrait_master(source_path, candidate)"));
+ assert.ok(route.includes("_wait_for_decision(job_id)"));
+ assert.doesNotMatch(route,/run_pipeline|generate_image|openrouter/);
+ assert.ok(processor.includes('if job.get("mode") == "portrait_lock":'));
+});
+
+ test("unified workspace preserves approval, provenance and explicit paid launch",()=>{
+ const ui=readFileSync("site/unified-workflow.js","utf8");
+ const editorial=readFileSync("src/editorial_jobs.js","utf8");
+ assert.ok(main.includes('id="unified-tech-frame"'));
+ assert.ok(main.includes('!currentSourceItem()?.editorialImport||!sceneAnalysis||sceneAnalysisBusy'));
+ assert.ok(ui.includes('event.origin!==location.origin||event.source!==frame.contentWindow'));
+ assert.ok(ui.includes('data.stage!=="MG4K_MASTER_IMPORTED"'));
+ assert.ok(ui.includes('window.MG4KImportEditorial(file,{jobId:id,token})'));
+ assert.ok(ui.includes('frame.src="/editorial-photo.html?embedded=1"'));
+ assert.doesNotMatch(ui,/prepareJob\(|\/api\/jobs[^/]/);
+ assert.ok(tech.includes('if(decision==="APPROVED"&&document.documentElement.classList.contains("mg4k-embedded"))'));
+ assert.ok(worker.includes('PORTRAIT_TECH_GEOMETRY_HOLD'));
+ assert.ok(editorial.includes('technical_geometry_unchanged:a.q.qa_checks?.GEOMETRY_UNCHANGED==="PASS"'));
+ });
+
+ test("Studio trial isolates navigation and displays six live stages",()=>{
+ const ui=readFileSync("site/unified-workflow.js","utf8");
+ const css=readFileSync("site/studio.css","utf8");
+ assert.ok(worker.includes('url.pathname==="/studio"'));
+ assert.ok(main.includes('href="/studio"'));
+ assert.ok(tech.includes('href="/studio"'));
+ assert.ok(main.includes('mg4k.studio.history.v1'));
+ assert.ok(tech.includes('mg4k-studio-editorial-last-job-v1'));
+ assert.ok(ui.includes('["SOURCE","TECH","AI LOCK","MG4K","REVIEW","FINAL"]'));
+ assert.ok(ui.includes('MG4K_TECH_STATE'));
+ assert.ok(ui.includes('mg4k-studio-job'));
+ assert.ok(ui.includes('collapse(shell.querySelector(".log-panel"),"Журнал обработки")'));
+ assert.ok(css.includes(".mg4k-embedded main>h1"));
+ });

@@ -9,6 +9,8 @@ on:
       - 'VERSION.json'
       - 'v8_safe_appearance.py'
       - 'cloud_processor_service.py'
+      - 'portrait_source_lock.py'
+      - 'tests/portrait-source-lock.py'
       - 'editorial_tech_service.py'
       - 'scripts/editorial_raster_technical_master.py'
       - 'scripts/editorial_cloud_smoke.py'
@@ -62,7 +64,7 @@ jobs:
       - name: Python syntax guard
         run: |
           python -m py_compile v8_safe_appearance.py
-          python -m py_compile cloud_processor_service.py
+          python -m py_compile cloud_processor_service.py portrait_source_lock.py
           python -m py_compile editorial_tech_service.py scripts/editorial_raster_technical_master.py scripts/editorial_cloud_smoke.py
           python -m py_compile cloudflare_bridge.py
 

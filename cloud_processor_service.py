@@ -17,6 +17,7 @@ from typing import Any
 
 import cloudflare_bridge as bridge
 import editorial_tech_service
+from portrait_source_lock import portrait_master
 
 
 STARTED_AT = time.time()
@@ -129,7 +130,11 @@ def _classify_failure(error_text: str | None, diagnostic_excerpt: str | None = N
         "routing_step": routing_step,
     }
 
-    if "this model is not available in your region" in lowered or "geo restrictions" in lowered:
+    if "portrait_" in lowered:
+        result.update({"code":"PORTRAIT_LOCK_HOLD","layer":"portrait_source_lock",
+                       "summary":"Портрет не прошёл техническую проверку",
+                       "action":"Проверьте исходный файл. Генерация не запускалась.", "retryable":False})
+    elif "this model is not available in your region" in lowered or "geo restrictions" in lowered:
         result.update({
             "code": "PROVIDER_REGION_BLOCKED",
             "layer": "openrouter_routing",
@@ -307,6 +312,32 @@ def _persist_candidate_to_worker(
     )
 
 
+def _process_portrait_job(job_id: str, source_path: Path, job_dir: Path) -> None:
+    """Dedicated zero-generation path; never enters donor pipeline."""
+    cost = {"cost_usd": 0.0, "request_count": 0, "complete": True, "provider": "local"}
+    _set_state(job_id, status="processing", stage="portrait_waiting", progress=13,
+               provider_cost_usd=0.0, provider_request_count=0,
+               provider_cost_complete=True, provider_cost_provider="local")
+    with _PROCESSING_LOCK:
+        _set_state(job_id, stage="portrait_source_restore", progress=25)
+        candidate = job_dir / "portrait" / "PORTRAIT_LOCK_4K.png"
+        validation = portrait_master(source_path, candidate)
+        _set_state(job_id, stage="portrait_source_qa", progress=80, validation=validation)
+    _persist_candidate_to_worker(job_id, candidate, validation, "review", 88, cost_summary=cost)
+    _set_state(job_id, status="review", stage="awaiting_approval", progress=90,
+               result_path=str(candidate), result_persisted=True, validation=validation, error=None)
+    decision = _wait_for_decision(job_id)
+    if decision != "approve":
+        _set_state(job_id, status="skipped" if decision=="skip" else "failed",
+                   stage="skipped_by_user" if decision=="skip" else "rejected",
+                   progress=100, error=None if decision=="skip" else "rejected_by_user")
+        return
+    # Worker approval refers to exactly the persisted bytes, never reprocess them.
+    _persist_candidate_to_worker(job_id, candidate, validation, "done", 99, cost_summary=cost)
+    _set_state(job_id, status="done", stage="final", progress=100, validation=validation,
+               result_path=str(candidate), result_persisted=True, error=None)
+
+
 def _process_job(job_id: str) -> None:
     job_dir = JOBS_ROOT / job_id
     source_dir = job_dir / "source"
@@ -319,6 +350,10 @@ def _process_job(job_id: str) -> None:
         source_path = Path(str(job.get("source_path") or ""))
         if not source_path.is_file():
             raise RuntimeError(f"Container source is missing: {source_path}")
+
+        if job.get("mode") == "portrait_lock":
+            _process_portrait_job(job_id, source_path, job_dir)
+            return
 
         env = bridge.pipeline_env(source_dir, job)
 
@@ -577,6 +612,7 @@ class ProcessorHandler(BaseHTTPRequestHandler):
                 "version": "8.8.1-result-persist-r11b",
                 "build_id": CONTAINER_BUILD_ID,
                 "uptime_seconds": int(time.time() - STARTED_AT),
+                "portrait_lock_version": 1,
                 "ephemeral_jobs": True,
                 "persistent_user_database": False,
                 "transport": "worker-push-runner-watchdog",
@@ -655,6 +691,10 @@ class ProcessorHandler(BaseHTTPRequestHandler):
                     self._json(413, {"error": "prompt_too_long", "max_chars": 30000})
                     return
 
+            mode = self.headers.get("x-mg4k-mode") or "generative"
+            if mode not in {"generative", "portrait_lock"}:
+                self._json(400, {"error": "unsupported_processing_mode"})
+                return
             safe_name = Path(filename).name or "source.jpg"
             job_dir = JOBS_ROOT / job_id
             source_dir = job_dir / "source"
@@ -678,7 +718,7 @@ class ProcessorHandler(BaseHTTPRequestHandler):
                     "filename": safe_name,
                     "locks": locks,
                     "prompt_override": prompt_override or None,
-                    "mode": self.headers.get("x-mg4k-mode") or "generative",
+                    "mode": mode,
                     "source_path": str(source_path),
                     "status": "queued",
                     "stage": "container_job_received",

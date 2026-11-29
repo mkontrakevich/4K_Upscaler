@@ -445,7 +445,8 @@ export async function verifyEditorialArtisticInput(env,id,bearer,bytes){
    throw Error("editorial_import_master_hash_HOLD");
  return {locks:{...a.imported.mg4k_locks},job_id:id,project:job.project,
     approved_master_sha256:a.q.master_sha256,original_source_sha256:job.source_sha256,
-    approved_proxy_sha256:a.q.preview_sha256,qa_approved_at:a.d.at};
+    approved_proxy_sha256:a.q.preview_sha256,qa_approved_at:a.d.at,
+    technical_geometry:a.q.geometry||null,technical_geometry_unchanged:a.q.qa_checks?.GEOMETRY_UNCHANGED==="PASS"};
 }
 
 export async function editorialJobApi(request,env,url,authorizeSession) {
