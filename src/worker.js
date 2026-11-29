@@ -2278,6 +2278,10 @@ export default {
         }, 500);
       }
     }
+    if(url.pathname==="/studio"||url.pathname==="/studio/"){
+      const page=new URL(request.url);page.pathname="/";page.search="";
+      return env.ASSETS.fetch(new Request(page,request));
+    }
     return env.ASSETS.fetch(request);
   },
 
