@@ -1855,7 +1855,7 @@ async function releaseReviewForRegeneration(){
     return false;
   }
 }
-function confirmPaidGeneration(){return window.confirm("Запустить Nano Banana Pro? Будет выполнен платный API-запрос. LOCK-профиль будет применён к DONOR prompt.")}
+function confirmPaidGeneration(){return window.confirm("Запустить Nano Banana Pro? Будет выполнен платный API-запрос. Проверьте: если на фото есть надписи, включите Текст / HARD для пиксельной защиты.")}
 
 async function refreshCurrentJob(){
   if(!currentJob){toast("Нет активного задания для обновления.");return}
@@ -2230,7 +2230,7 @@ async function prepareJob(forceNew=false){
   setStatus("Передаю исходник и LOCK-профиль во временную очередь Cloudflare…");
 
   if(!currentPrompt.trim())syncPromptFromLocks(true);
-  const form=new FormData();form.append("file",currentFile,currentFile.name);form.append("locks",JSON.stringify(locks));form.append("mode",text?"text_lock":portrait?"portrait_lock":"generative");if(protectedSource)form.append("prompt","");else form.append("prompt",currentPrompt);
+  const form=new FormData();form.append("file",currentFile,currentFile.name);form.append("locks",JSON.stringify(locks));form.append("mode",text?"text_lock":portrait?"portrait_lock":"generative");form.append("text_lock_policy","strict-v1");if(protectedSource)form.append("prompt","");else form.append("prompt",currentPrompt);
   const item=currentSourceItem();
   if(item&&!item.pendingJobRequestId)item.pendingJobRequestId=crypto.randomUUID();
   const requestId=item?.pendingJobRequestId||crypto.randomUUID();
