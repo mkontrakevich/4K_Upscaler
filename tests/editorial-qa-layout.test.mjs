@@ -74,3 +74,29 @@ test("auto geometry summary is compact, truthful, and old jobs are not silently 
   assert.ok(html.includes('Автоанализ геометрии ещё не выполнялся'));
   assert.ok(html.indexOf('id="intake-auto-geometry-status"')<html.indexOf('id="intake-source-verification"'));
 });
+
+test("Yandex thumbnail gallery preserves original identity and labels unambiguous RAW/JPEG pairs",()=>{
+ const source=readFileSync("src/editorial_photo.js","utf8");
+ assert.ok(source.includes('preview_size:"M",preview_crop:"false"'));
+ assert.ok(source.includes('_embedded.items.preview'));
+ const functions=source.slice(source.indexOf("function safeYandexPreview("),source.indexOf("async function object("));
+ const {safeYandexPreview,withYandexPreviews}=new Script(functions+"\n;({safeYandexPreview,withYandexPreviews})").runInNewContext({URL,RAW_EXTENSIONS:new Set(["arw"])});
+ const preview="https://downloader.disk.yandex.ru/preview/example";
+ assert.equal(safeYandexPreview(preview),preview);
+ assert.equal(safeYandexPreview("https://yandex.ru.example.org/preview"),null);
+ assert.equal(safeYandexPreview("javascript:alert(1)"),null);
+ const raw={type:"file",ext:"arw",path:"/folder/DSC09810.ARW",name:"DSC09810.ARW",sha256:"a".repeat(64),preview_url:null};
+ const jpg={type:"file",ext:"jpg",path:"/folder/DSC09810.JPG",preview_url:preview};
+ const other={...jpg,path:"/other/DSC09810.JPG"};
+ const pairs=withYandexPreviews([raw,jpg,other]);
+ assert.equal(pairs[0].paired_preview_url,preview);
+ assert.equal(pairs[0].path,raw.path);
+ assert.equal(pairs[0].sha256,raw.sha256);
+ assert.equal(withYandexPreviews([raw,other])[0].paired_preview_url,null);
+ assert.equal(withYandexPreviews([raw,jpg,{...jpg,ext:"jpeg",path:"/folder/DSC09810.jpeg",preview_url:null}])[0].paired_preview_url,null);
+ assert.ok(html.includes('img.loading="lazy"'));
+ assert.ok(html.includes('Парный JPG'));
+ assert.ok(html.includes('object-fit:contain'));
+ assert.ok(html.includes('path:yandexSelected.path'));
+ assert.ok(html.includes('Превью недоступно'));
+});
