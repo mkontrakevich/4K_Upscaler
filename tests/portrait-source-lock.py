@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 import portrait_source_lock as p
 
 def run():
@@ -44,6 +44,25 @@ def run():
         try: p.portrait_master(source,out)
         except ValueError as e: assert "PORTRAIT_UNSUPPORTED_PIXEL_MODE" in str(e)
         else: raise AssertionError("Unsupported mode did not HOLD")
-    print("PORTRAIT_LOCK full-frame synthetic regression: PASS")
+        # Text and numerals are exact source-derived pixels, not inferred glyphs.
+        for mode,size in [("RGB",(245,143)),("L",(143,245)),("RGBA",(420,460))]:
+            image=Image.new(mode,size,255 if mode=="L" else (234,219,181,255) if mode=="RGBA" else (234,219,181))
+            draw=ImageDraw.Draw(image)
+            draw.text((10,12),"MARINS 0123456789 / A-B",fill=0 if mode=="L" else (22,48,70,255) if mode=="RGBA" else (22,48,70))
+            draw.rectangle((8,40,73,55),outline=0 if mode=="L" else (22,48,70,255) if mode=="RGBA" else (22,48,70))
+            image.save(source)
+            original=source.read_bytes()
+            report=p.text_master(source,out)
+            assert report["decision"]=="TEXT_SOURCE_LOCK_PASS"
+            assert all(report["checks"].values())
+            assert source.read_bytes()==original
+            proof=report["text_lock"]
+            assert proof["source_sha256"]==hashlib.sha256(original).hexdigest()
+            assert proof["result_sha256"]==hashlib.sha256(out.read_bytes()).hexdigest()
+            with Image.open(out) as result:
+                expected=image.resize(result.size,Image.Resampling.BICUBIC)
+                assert np.array_equal(np.asarray(result),np.asarray(expected))
+                assert max(result.size)>=384 and result.mode==mode
+    print("PORTRAIT and TEXT LOCK full-frame synthetic regression: PASS")
 
 if __name__=="__main__": run()
