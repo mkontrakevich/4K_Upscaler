@@ -33,7 +33,7 @@ function validYandexPublicLink(value){
   }catch{return null}
 }
 async function yandexPublicResource(publicLink,path=""){
-  const qs=new URLSearchParams({public_key:publicLink,limit:"200",fields:"name,type,path,size,mime,file,modified,sha256,md5,_embedded.items.name,_embedded.items.type,_embedded.items.path,_embedded.items.size,_embedded.items.mime,_embedded.items.file,_embedded.items.modified,_embedded.items.sha256,_embedded.items.md5"});
+  const qs=new URLSearchParams({public_key:publicLink,limit:"200",preview_size:"M",preview_crop:"false",fields:"name,type,path,size,mime,file,modified,sha256,md5,preview,_embedded.items.name,_embedded.items.type,_embedded.items.path,_embedded.items.size,_embedded.items.mime,_embedded.items.file,_embedded.items.modified,_embedded.items.sha256,_embedded.items.md5,_embedded.items.preview"});
   if(path)qs.set("path",path);
   const res=await fetch("https://cloud-api.yandex.net/v1/disk/public/resources?"+qs.toString(),{
     headers:{"user-agent":"MG4K-TECH-MASTER/1.0"}
@@ -41,6 +41,29 @@ async function yandexPublicResource(publicLink,path=""){
   const data=await res.json().catch(()=>({}));
   if(!res.ok)throw Error("YANDEX_PUBLIC_LINK_"+res.status+":"+String(data?.message||data?.error||"not_available").slice(0,160));
   return data;
+}
+function safeYandexPreview(value){
+  if(typeof value!=="string"||value.length>8192)return null;
+  try{
+    const u=new URL(value),host=u.hostname.toLowerCase();
+    if(u.protocol!=="https:"||u.username||u.password||u.port)return null;
+    if(!["yandex.ru","yandex.net","yandex.com","yastatic.net"].some(d=>host===d||host.endsWith("."+d)))return null;
+    return u.href;
+  }catch{return null}
+}
+function withYandexPreviews(items){
+  // A matching JPEG is only a navigation aid, never the RAW source.
+  const key=x=>x.path.replace(/\.[^.\/]+$/,"").toLowerCase();
+  const jpgs=new Map();
+  for(const item of items){
+    if(item.type!=="file"||!["jpg","jpeg"].includes(item.ext)||!item.preview_url)continue;
+    const k=key(item);jpgs.set(k,[...(jpgs.get(k)||[]),item]);
+  }
+  return items.map(item=>{
+    if(item.type!=="file"||!RAW_EXTENSIONS.has(item.ext))return item;
+    const matches=jpgs.get(key(item))||[];
+    return {...item,paired_preview_url:matches.length===1?matches[0].preview_url:null};
+  });
 }
 function yandexItem(item){
   const type=String(item?.type||"");
@@ -50,6 +73,7 @@ function yandexItem(item){
   return {
     type,name,path,ext,size:Number(item?.size||0)||null,
     modified:item?.modified||null,
+    preview_url:type==="file"?safeYandexPreview(item?.preview):null,
     sha256:/^[a-f0-9]{64}$/i.test(String(item?.sha256||""))?String(item.sha256).toLowerCase():null,
     md5:/^[a-f0-9]{32}$/i.test(String(item?.md5||""))?String(item.md5).toLowerCase():null,
     supported:type==="dir"||(type==="file"&&SUPPORTED_SOURCE_EXTENSIONS.has(ext))
@@ -222,7 +246,7 @@ export async function editorialApi(request,env,url,authorizeSession){
   const items=(resource?._embedded?.items||[]).map(yandexItem)
     .filter(x=>x.type==="dir"||x.supported)
     .sort((a,b)=>(a.type===b.type?String(a.name).localeCompare(String(b.name),"ru"):(a.type==="dir"?-1:1)));
-  return j({ok:true,kind:"dir",current_path:String(resource.path||requestedPath||""),name:String(resource.name||"Папка"),items});
+  return j({ok:true,kind:"dir",current_path:String(resource.path||requestedPath||""),name:String(resource.name||"Папка"),items:withYandexPreviews(items)});
  }
 
  if(path==="/api/editorial/yandex/import"&&method==="POST"){
