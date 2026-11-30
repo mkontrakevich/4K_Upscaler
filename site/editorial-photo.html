@@ -382,6 +382,7 @@
           <label><input type="checkbox" value="materials"> Материалы и фактуры</label>
           <label><input type="checkbox" value="other"> Другое</label>
         </div>
+        <p id="intake-rework-hint" class="muted" role="status">Выберите геометрию отдельно либо свет и цвет. Остальные замечания требуют отдельной проверки.</p>
         <label for="intake-rework-note">Что исправить</label>
         <textarea id="intake-rework-note" rows="3" maxlength="2000" placeholder="Замечание" style="width:100%"></textarea>
         <div class="flex">
@@ -524,7 +525,10 @@ async function loadComparison(data){
     headers:{...sessionHeaders(),"x-editorial-job-token":jobToken(data.job_id)},
     cache:"no-store"
    });
+   if(!response.ok&&name==="previous"){e("compare-previous").closest("figure").hidden=true;continue;}
    if(!response.ok)throw Error("Сравнение версий недоступно: "+kind+" HTTP "+response.status);
+   if(intakeId!==data.job_id)return;
+   if(name==="previous")e("compare-previous").closest("figure").hidden=false;
    const objectURL=URL.createObjectURL(await response.blob());
    comparisonUrls.push(objectURL);
    e("compare-"+name).src=objectURL;e("compare-"+name+"-link").href=objectURL;
@@ -617,6 +621,7 @@ function updateIntakeActions(){
  const data=intakeState||{};
  for(const [id,flag] of [["intake-approve","can_approve"],["intake-reject","can_rework"],["intake-download","can_download"],["intake-handoff","can_handoff"]])
    e(id).disabled=intakeBusy||data[flag]!==true||(id==="intake-approve"&&!reviewChecksPass());
+ e("intake-reject").textContent=data.can_retry_rework?"Повторить доработку":"На доработку";
  e("intake-process").disabled=intakeBusy||data.can_start_processing!==true||
    intakeStagePreviewFor!==data.job_id;
  const receiver=e("intake-destination"),selected=receiver.value;
@@ -829,9 +834,12 @@ function setIntake(data){
 }
 async function intakeStatus(){
  if(!intakeId)return;
+ const requestedId=intakeId;
  const s=await sessionStart();
- const r=await fetch(base+"/job/status?job="+encodeURIComponent(intakeId),{headers:sessionHeaders(),cache:"no-store"});
+ if(intakeId!==requestedId)return;
+ const r=await fetch(base+"/job/status?job="+encodeURIComponent(requestedId),{headers:sessionHeaders(),cache:"no-store"});
  const d=await r.json().catch(()=>({error:"invalid_response"}));
+ if(intakeId!==requestedId)return;
  if(!r.ok){e("intake-status").textContent="Ошибка "+r.status;e("intake-message").textContent=d.error||"Нет доступа к заданию";return}
  setIntake(d);
  if(d.source_preview_ready&&intakeStagePreviewFor!==intakeId)
@@ -867,7 +875,11 @@ function activateIntake(id){
  e("intake-empty").hidden=true;
  if(jobToken(id))try{localStorage.setItem(lastJobStore,id)}catch{}
 
- intakePreviewFor="";intakePreviewReady=false;intakeState=null;
+ intakePreviewFor="";intakePreviewReady=false;intakeState=null;intakeProof=null;
+ e("intake-rework-note").value="";
+ e("intake-rework-categories").querySelectorAll("input").forEach(x=>x.checked=false);
+ e("intake-rework-hint").textContent="Выберите геометрию отдельно либо свет и цвет.";
+ updateIntakeActions();
  intakeStagePreviewFor="";
  if(localSourceStageURL){URL.revokeObjectURL(localSourceStageURL);localSourceStageURL=null}
  e("intake-source-stage").hidden=true;
@@ -896,27 +908,35 @@ function activateIntake(id){
  intakePoll=setInterval(()=>intakeStatus().catch(err=>{e("intake-message").textContent=String(err)}),5000);
 }
 async function submitRework(){
- if(!intakeProof?.master_sha256||!intakeId)return;
+ if(!intakeProof?.master_sha256||!intakeId||intakeBusy||!intakeState?.can_rework)return;
  const categories=reworkCategories(),note=e("intake-rework-note").value.trim();
- if(!categories.length||note.length<12)
-  return e("intake-message").textContent="Выберите минимум одну категорию и напишите замечание не короче 12 символов.";
+ const hint=e("intake-rework-hint");
+ if(!categories.length||note.length<12){hint.textContent="Выберите категорию и напишите замечание (от 12 символов).";return;}
+ const geometry=categories.length===1&&categories[0]==="geometry";
+ const lightColor=categories.every(x=>x==="exposure"||x==="color");
+ if(!geometry&&!lightColor){hint.textContent="Выберите геометрию отдельно либо свет и цвет. Детализация и материалы пока не поддерживаются в TECH.";return;}
+ const id=intakeId,token=jobToken(id),master=intakeProof.master_sha256;
  intakeBusy=true;updateIntakeActions();e("intake-rework-submit").disabled=true;
  try{
-  const res=await fetch(base+"/job/decision?job="+encodeURIComponent(intakeId),{
+  if(!intakeState.can_retry_rework){
+   const res=await fetch(base+"/job/decision?job="+encodeURIComponent(id),{
+    method:"POST",headers:sessionHeaders({"content-type":"application/json"}),
+    body:JSON.stringify({decision:"REWORK_REQUESTED",master_sha256:master,categories,note})
+   });
+   const result=await res.json();if(!res.ok)throw Error(result.error||"Не удалось сохранить замечания");
+  }
+  const response=await fetch(base+"/job/rework/retry?job="+encodeURIComponent(id),{
    method:"POST",headers:sessionHeaders({"content-type":"application/json"}),
-   body:JSON.stringify({decision:"REWORK_REQUESTED",master_sha256:intakeProof.master_sha256,categories,note})
+   body:JSON.stringify({master_sha256:master,categories,note})
   });
-  const result=await res.json();if(!res.ok)throw Error(result.error||"Не удалось вернуть на доработку");
-  e("intake-rework-form").hidden=true;await intakeStatus();
-   if(categories.length===1&&categories[0]==="geometry"&&intakeState?.can_auto_geometry_reprocess){
-     intakeBusy=false;await startAutoGeometryVersion();
-   }else if(categories.length===1&&categories[0]==="geometry"&&intakeState?.can_geometry_rework){
-     intakeBusy=false;await automaticFrontRework();
-   }else if(categories.every(x=>x==="exposure"||x==="color")&&intakeState?.can_auto_rework){
-     intakeBusy=false;await automaticRework();
-   }
- }catch(err){e("intake-message").textContent=String(err)}
- finally{intakeBusy=false;e("intake-rework-submit").disabled=false;updateIntakeActions()}
+  const result=await response.json().catch(()=>({}));
+  if(!response.ok||!result.job_id)throw Error(result.message||result.error||"Не удалось создать новую версию");
+  if(intakeId!==id)return;
+  if(token)persistJobToken(result.job_id,token);
+  activateIntake(result.job_id);
+ }catch(err){
+  if(intakeId===id){await intakeStatus().catch(()=>{});e("intake-rework-form").hidden=false;hint.textContent="Доработка не запущена: "+String(err.message||err)+". Можно повторить запрос.";}
+ }finally{intakeBusy=false;e("intake-rework-submit").disabled=false;updateIntakeActions()}
 }
 let geometryPoints=[],geometryAnchorJob="",geometryLoadingJob="",geometryPreviewReady=false;
 const geometryLabels=["верхний левый","верхний правый","нижний правый","нижний левый"];
@@ -1335,7 +1355,10 @@ e("intake-recheck").addEventListener("click",recheckIntegrity);
 e("upload").addEventListener("click",()=>upload().catch(err=>say(String(err))));e("load").addEventListener("click",()=>load().catch(err=>say(String(err))));e("refresh").addEventListener("click",()=>load().catch(err=>health().catch(e=>say(String(e)))));["intake-check-preview","intake-check-geometry","intake-check-materials"].forEach(id=>
  e(id).addEventListener("change",updateIntakeActions));
 e("intake-approve").addEventListener("click",()=>intakeDecision("APPROVED"));
-e("intake-reject").addEventListener("click",()=>{e("intake-rework-form").hidden=false;e("intake-rework-note").focus()});
+e("intake-reject").addEventListener("click",()=>{
+ if(intakeState?.can_retry_rework){const previous=intakeState.rework||{};e("intake-rework-categories").querySelectorAll("input").forEach(x=>x.checked=(previous.categories||[]).includes(x.value));e("intake-rework-note").value=previous.note||"";}
+ e("intake-rework-form").hidden=false;e("intake-rework-note").focus();
+});
 e("intake-rework-submit").addEventListener("click",submitRework);
 e("intake-rework-cancel").addEventListener("click",()=>e("intake-rework-form").hidden=true);
 e("intake-revision-submit").addEventListener("click",uploadRevision);
