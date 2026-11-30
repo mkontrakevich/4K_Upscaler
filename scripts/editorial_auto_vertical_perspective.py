@@ -167,7 +167,14 @@ def apply(rgb16, analysis):
     if remote and before.get("status") == "NO_CHANGE_NEEDED" and isinstance(tilt,(int,float)) and isinstance(mad,(int,float)) and abs(tilt)<=0.45 and mad<=0.65:
         base.update({"status": "NO_CHANGE_NEEDED", "reason": "VERTICALS_ALREADY_EFFECTIVELY_PARALLEL"})
         return rgb16, base
-    if remote and (before.get("status") not in ("NO_CHANGE_NEEDED","CANDIDATE_FOR_VALIDATION") or not isinstance(tilt,(int,float)) or not isinstance(mad,(int,float)) or not math.isfinite(tilt) or not math.isfinite(mad)):
+    # Raw tilt dispersion may itself be evidence of perspective, so an
+    # independently supported VP can rescue a roll-only HOLD. Require
+    # spatial support and stronger VP agreement rather than relaxing roll QA.
+    strong_vp = (evidence.get("line_count",0)>=10 and
+        evidence.get("angular_support_ratio",0)>=.80 and
+        evidence.get("median_angular_error_deg",999)<=.65 and
+        before.get("spatial_x_span",0)>=.30 and before.get("spatial_y_span",0)>=.25)
+    if remote and ((before.get("status") not in ("NO_CHANGE_NEEDED","CANDIDATE_FOR_VALIDATION") and not strong_vp) or not isinstance(tilt,(int,float)) or not isinstance(mad,(int,float)) or not math.isfinite(tilt) or not math.isfinite(mad)):
         base["reason"] = "REMOTE_VP_VERTICAL_MEASUREMENTS_UNCERTAIN"
         return rgb16, base
 
