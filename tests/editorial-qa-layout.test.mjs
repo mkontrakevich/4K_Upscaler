@@ -100,3 +100,25 @@ test("Yandex thumbnail gallery preserves original identity and labels unambiguou
  assert.ok(html.includes('path:yandexSelected.path'));
  assert.ok(html.includes('Превью недоступно'));
 });
+
+test("rework displays one revision-aware server progress bar, including unmeasured submission",()=>{
+ const code=html.slice(html.indexOf("function renderTechnicalProgress("),html.indexOf("function setIntake(data)"));
+ const nodes=new Map();
+ const e=id=>{if(!nodes.has(id))nodes.set(id,{hidden:true,value:0,textContent:"",removeAttribute(name){if(name==="value")delete this.value;}});return nodes.get(id)};
+ const run=new Script("let reworkSubmitting=false;"+code+";({renderTechnicalProgress,setSubmitting:x=>reworkSubmitting=x})").runInNewContext({e,studioEmbedded:false});
+ run.setSubmitting(true);run.renderTechnicalProgress({revision_num:1,status:"AWAITING_HUMAN_QA",technical_master_ready:true,progress:100});
+ assert.equal(e("intake-progress").hidden,false);
+ assert.equal(e("intake-live-percent").textContent,"");
+ assert.match(e("intake-live-action").textContent,/V2/);
+ run.setSubmitting(false);run.renderTechnicalProgress({revision_num:2,status:"PROCESSING",stage:"geometry_correction",progress:55});
+ assert.equal(e("intake-progress").value,55);
+ assert.equal(e("intake-live-percent").textContent,"55%");
+ run.renderTechnicalProgress({revision_num:2,status:"TECHNICAL_QA_PENDING",progress:100});
+ assert.equal(e("intake-progress").value,99);
+ run.renderTechnicalProgress({revision_num:2,status:"HOLD"});
+ assert.equal(e("intake-progress").hidden,true);
+ assert.match(e("intake-live-action").textContent,/Остановлено/);
+ run.renderTechnicalProgress({revision_num:2,status:"AWAITING_HUMAN_QA",technical_master_ready:true,progress:100});
+ assert.equal(e("intake-progress").value,100);
+ assert.match(e("intake-live-action").textContent,/Готово/);
+});
