@@ -601,7 +601,7 @@ const defaults=[
 const extendedLocks=[
   {id:"composition",name:"Композиция",hint:"кадр · баланс · положение объекта",level:"hard",subject:"composition, subject placement, framing balance, negative space and visual hierarchy"},
   {id:"facade_details",name:"Детали фасада",hint:"карнизы · стыки · декор · ограждения",level:"hard",subject:"facade micro-elements, cornices, joints, railings and decorative details"},
-  {id:"text_signage",name:"Текст / вывески",hint:"буквы · цифры · логотипы · маркировка",level:"hard",subject:"visible letters, numerals, logos, signage, markings and readable symbols"},
+  {id:"text_signage",name:"Текст / вывески",hint:"HARD — исходные пиксели без перерисовки",level:"hard",subject:"visible letters, numerals, logos, signage, markings and readable symbols"},
   {id:"weather",name:"Погода",hint:"дождь · снег · туман · дымка",level:"soft",subject:"weather state including rain, snow, fog, haze and atmospheric conditions"},
   {id:"ground",name:"Покрытие / земля",hint:"асфальт · плитка · бордюры · грунт",level:"hard",subject:"ground surfaces, paving, asphalt, soil, curbs, paths and their boundaries"},
   {id:"glass_reflections",name:"Стекло / отражения",hint:"остекление · прозрачность · рефлексы",level:"soft",subject:"glazing, transparent surfaces, reflections and interior/exterior visibility through glass"},
@@ -925,6 +925,7 @@ function relevantLockIds(){
 function visibleLockItems(){
   if(showAllLocks)return lockCatalog;
   const visible=new Set(relevantLockIds());
+  visible.add("text_signage");
   return lockCatalog.filter(item=>visible.has(item.id));
 }
 function promptLockItems(){
@@ -1248,7 +1249,9 @@ function renderSceneAnalysis(){
 function applySceneAnalysis(data,{fromCache=false}={}){
   if(!data||!Array.isArray(data.relevant_locks))return;
   sceneAnalysis=data;
+  const manualText=manualLockIds.has("text_signage")?locks.text_signage:null;
   manualLockIds=new Set();
+  if(manualText)manualLockIds.add("text_signage");
   const recommended=new Map(data.relevant_locks.filter(x=>lockCatalogById[x.id]).map(x=>[x.id,x]));
   // SOURCE identity must never be weakened automatically by scene analysis.
   // These are the desktop V8.8.1 consistency locks: AI may surface them, but
@@ -1257,7 +1260,9 @@ function applySceneAnalysis(data,{fromCache=false}={}){
   if(currentSourceItem()?.editorialImport)for(const id of ["composition","facade_details","text_signage","interior","furniture"])immutableCore.add(id);
   for(const item of lockCatalog){
     const suggestion=recommended.get(item.id)?.recommended_level||null;
-    if(immutableCore.has(item.id)){
+    if(item.id==="text_signage"){
+      locks[item.id]=manualText||(recommended.has("text_signage")?"hard":"soft");
+    }else if(immutableCore.has(item.id)){
       locks[item.id]="hard";
     }else if(suggestion){
       locks[item.id]=suggestion;
@@ -1341,6 +1346,7 @@ function portraitLockActive(){
     (sceneAnalysis?.relevant_locks||[]).some(x=>x.id==="faces_identity"&&Number(x.confidence||0)>=0.65)||
     manualLockIds.has("faces_identity")&&locks.faces_identity==="hard";
 }
+function textLockActive(){return !!currentSourceItem()&&String(locks.text_signage||"").toLowerCase()==="hard";}
 function renderLocks(){
   const portrait=portraitLockActive();
   if(portrait){locks.camera="hard";locks.faces_identity="hard";}
@@ -1699,14 +1705,14 @@ function renderJobState(state){
     clearInterval(jobPollTimer);jobPollTimer=null;
     showResult(state,"review");
     $("action-process").disabled=true;$("mobile-process").disabled=true;
-    const rejected=(state.mode==="portrait_lock"&&state.validation?.decision!=="PORTRAIT_SOURCE_LOCK_PASS")||String(state.validation?.decision||"").toUpperCase().startsWith("REJECTED")
+    const rejected=(state.mode==="text_lock"&&state.validation?.decision!=="TEXT_SOURCE_LOCK_PASS")||(state.mode==="portrait_lock"&&state.validation?.decision!=="PORTRAIT_SOURCE_LOCK_PASS")||String(state.validation?.decision||"").toUpperCase().startsWith("REJECTED")
       || (state.validation?.mandatory_failures||[]).length>0
       || (state.validation?.passed===false);
     setReviewActions({approve:!rejected,reject:true,skip:true,regenerate:true,inspect:true,save:true});
     setStatus(
       rejected
         ?"Кандидат сформирован, но SOURCE FIDELITY отклонил его. Доступны инспекция, отклонение, регенерация или пропуск; утверждение заблокировано."
-        :state.mode==="portrait_lock"?"PORTRAIT LOCK · готово к проверке":"Результат готов. Можно утвердить, отклонить, регенерировать или пропустить и заняться следующим файлом.",
+        :state.mode==="text_lock"?"Текст сохранён без перерисовки · проверьте результат":state.mode==="portrait_lock"?"PORTRAIT LOCK · готово к проверке":"Результат готов. Можно утвердить, отклонить, регенерировать или пропустить и заняться следующим файлом.",
       rejected?"warn":"ok"
     );
     return state;
@@ -1770,7 +1776,7 @@ function renderJobState(state){
     setStatus("RESULT сформирован. Повторяю синхронизацию в R2 ("+(state.result_sync_attempts||0)+"/5): "+state.result_sync_warning,"warn");
   }else{
     const portraitStage={portrait_waiting:"Ожидание",portrait_source_restore:"Восстановление полного кадра",portrait_source_qa:"Контроль исходных пикселей",result_persist_r2:"Сохранение результата"};
-    setStatus(state.mode==="portrait_lock"?"PORTRAIT LOCK · "+(portraitStage[stage]||"Обработка")+" · "+p+"%":"Задача "+state.id.slice(0,8)+" · "+stage+" · "+p+"%"+(state.credit_check_warning?" · баланс не проверен":""));
+    setStatus(state.mode==="text_lock"?"Текст / HARD · "+(portraitStage[stage]||"Обработка")+" · "+p+"%":state.mode==="portrait_lock"?"PORTRAIT LOCK · "+(portraitStage[stage]||"Обработка")+" · "+p+"%":"Задача "+state.id.slice(0,8)+" · "+stage+" · "+p+"%"+(state.credit_check_warning?" · баланс не проверен":""));
   }
   return state;
 }
@@ -2194,19 +2200,24 @@ async function resumeCreditJob(job){
 }
 async function prepareJob(forceNew=false){
   if(window.MG4KUnifiedActive&&(!currentSourceItem()?.editorialImport||!sceneAnalysis||sceneAnalysisBusy)){setStatus("Сначала утвердите TECH MASTER и завершите AI-анализ.","warn");return;}
+  const text=textLockActive();
   const portrait=portraitLockActive();
-  if(currentJob&&latestJobState?.can_resume_credit&&!portrait){await resumeCreditJob(currentJob);return;}
+  const protectedSource=text||portrait;
+  if(currentJob&&latestJobState?.can_resume_credit&&!protectedSource){await resumeCreditJob(currentJob);return;}
   if(!currentFile){toast("Сначала добавьте исходник.");return}
   if(currentJob&&!forceNew){
     try{
       const s=await jobStatus(currentJob);
-      if(s.can_resume_credit&&!portrait){await resumeCreditJob(currentJob);return;}
+      if(s.can_resume_credit&&!protectedSource){await resumeCreditJob(currentJob);return;}
       if(s.status==="done"){location.href=resultUrl(currentJob,true);return}
       if(!["failed","skipped"].includes(s.status)){toast("Текущее задание ещё активно.");return}
     }catch{}
   }
   if(forceNew&&!(await releaseReviewForRegeneration()))return;
-  if(portrait){
+  if(text){
+    if(!window.confirm("ТЕКСТ / HARD: сохранить весь кадр без генеративной перерисовки. Только масштабирование исходника; неразборчивые буквы останутся неразборчивыми. Продолжить?"))return;
+    locks.camera="hard";locks.text_signage="hard";if(portrait)locks.faces_identity="hard";
+  }else if(portrait){
     if(!window.confirm("Обработать полный кадр в PORTRAIT LOCK без генеративной перерисовки?"))return;
     locks.camera="hard";locks.faces_identity="hard";
   }else if(!confirmPaidGeneration())return;
@@ -2219,7 +2230,7 @@ async function prepareJob(forceNew=false){
   setStatus("Передаю исходник и LOCK-профиль во временную очередь Cloudflare…");
 
   if(!currentPrompt.trim())syncPromptFromLocks(true);
-  const form=new FormData();form.append("file",currentFile,currentFile.name);form.append("locks",JSON.stringify(locks));form.append("mode",portrait?"portrait_lock":"generative");if(portrait)form.append("prompt","");else form.append("prompt",currentPrompt);
+  const form=new FormData();form.append("file",currentFile,currentFile.name);form.append("locks",JSON.stringify(locks));form.append("mode",text?"text_lock":portrait?"portrait_lock":"generative");if(protectedSource)form.append("prompt","");else form.append("prompt",currentPrompt);
   const item=currentSourceItem();
   if(item&&!item.pendingJobRequestId)item.pendingJobRequestId=crypto.randomUUID();
   const requestId=item?.pendingJobRequestId||crypto.randomUUID();
