@@ -199,7 +199,7 @@ async function consumePromptAssistantBudget(env, sessionId) {
   return {ok:true};
 }
 
-async function analyzeSceneWithOpenRouter(env, file) {
+async function analyzeSceneWithOpenRouter(env, file, textFocus=false) {
   const key = String(env.OPENROUTER_API_KEY || "").trim();
   if (!key) throw new Error("scene_analysis_openrouter_key_missing");
   const bytes = await file.arrayBuffer();
@@ -246,12 +246,12 @@ async function analyzeSceneWithOpenRouter(env, file) {
     body:JSON.stringify({
       model:sceneAnalysisModel(env),
       temperature:0.1,
-      max_tokens:1800,
+      max_tokens:textFocus?2800:1800,
       response_format:{type:"json_schema",json_schema:{name:"mg4k_scene_lock_analysis",strict:true,schema}},
       messages:[
-        {role:"system",content:sceneAnalysisPrompt()},
+        {role:"system",content:sceneAnalysisPrompt()+(textFocus?`\nTEXT LOCALIZATION PASS: prioritize exhaustive spatial detection of visible lettering, logos, numerals and signs. Inspect small distant lettering as carefully as foreground lettering. Return separate tight line/word/logo boxes, not one large box containing unrelated background. Coordinates refer to THIS supplied image or crop, not another image. Include a small margin around the complete glyph strokes; never invent a box. No text visible means [].`:"")},
         {role:"user",content:[
-          {type:"text",text:"Analyze this SOURCE image and propose only the relevant LOCK controls and their initial levels."},
+          {type:"text",text:textFocus?"Locate every visible text line, word, logo and number in this image or crop. Report accurate normalized coordinates for text_regions.":"Analyze this SOURCE image and propose only the relevant LOCK controls and their initial levels."},
           {type:"image_url",image_url:{url:dataUrl}},
         ]},
       ],
@@ -1428,7 +1428,7 @@ async function handleApi(request, env, ctx, url) {
     if (!type.startsWith("image/")) return json({ error:"unsupported_scene_analysis_type" }, 415);
 
     try {
-      const analysis = await analyzeSceneWithOpenRouter(env, file);
+      const analysis = await analyzeSceneWithOpenRouter(env, file, form.get("purpose")==="text_localization");
       return json({
         ok:true,
         ...analysis,
