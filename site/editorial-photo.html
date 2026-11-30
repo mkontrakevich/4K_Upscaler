@@ -1207,11 +1207,11 @@ function makeYandexThumbnail(item){
  const thumb=document.createElement("span");thumb.className="yandex-thumb";
  const empty=document.createElement("span");empty.className="thumb-empty";empty.textContent="Превью недоступно";
  const label=document.createElement("span");label.className="thumb-label";label.hidden=true;
- const img=document.createElement("img");img.alt="";img.loading="lazy";img.decoding="async";img.referrerPolicy="no-referrer";img.hidden=true;
+ const img=document.createElement("img");img.alt="";img.loading="lazy";img.decoding="async";img.referrerPolicy="no-referrer";img.style.opacity="0";img.dataset.loaded="false";
  const urls=[...new Set([item.preview_url,item.paired_preview_url].filter(Boolean))];
  let index=0;
- const next=()=>{img.hidden=true;label.hidden=true;if(index>=urls.length){img.removeAttribute("src");empty.textContent="Превью недоступно";return;}empty.textContent="Загрузка…";img.src=urls[index++];};
- img.addEventListener("load",()=>{img.hidden=false;empty.textContent="";label.textContent=img.src===item.paired_preview_url&&img.src!==item.preview_url?"Парный JPG":"";label.hidden=!label.textContent;});
+ const next=()=>{img.style.opacity="0";img.dataset.loaded="false";label.hidden=true;if(index>=urls.length){img.removeAttribute("src");empty.textContent="Превью недоступно";return;}empty.textContent="Загрузка…";img.src=urls[index++];};
+ img.addEventListener("load",()=>{img.style.opacity="1";img.dataset.loaded="true";empty.textContent="";label.textContent=img.src===item.paired_preview_url&&img.src!==item.preview_url?"Парный JPG":"";label.hidden=!label.textContent;});
  img.addEventListener("error",next);
  thumb.append(empty,img,label);next();return {thumb,img,label};
 }
@@ -1244,7 +1244,7 @@ function renderYandexFolder(data){
      }
      resetYandexSelection();yandexSelected=item;b.classList.add("selected");b.setAttribute("aria-pressed","true");
      const chosen=e("yandex-selected-preview");
-     if(preview&&!preview.img.hidden&&preview.img.currentSrc){chosen.src=preview.img.currentSrc;chosen.hidden=false;e("yandex-selected-preview-label").textContent=preview.label.hidden?"": "Превью парного JPG; выбран RAW.";}
+     if(preview&&preview.img.dataset.loaded==="true"&&preview.img.currentSrc){chosen.src=preview.img.currentSrc;chosen.hidden=false;e("yandex-selected-preview-label").textContent=preview.label.hidden?"": "Превью парного JPG; выбран RAW.";}
      e("yandex-selected-name").textContent=item.name;
      e("yandex-selection").hidden=false;e("yandex-import").disabled=false;
      e("yandex-status").textContent="Файл выбран. Он будет сохранён как исходник без изменения.";
