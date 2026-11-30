@@ -158,13 +158,12 @@ def selective_text_master(source: Path, candidate: Path, destination: Path, regi
         result=ImageOps.exif_transpose(decoded).convert("RGB")
     w,h=original.size
     tw,th=result.size
-    if min(w,h,tw,th)<2 or max(tw,th)<min(3840,max(w,h)) or abs(tw*h-th*w)>max(w,h)*2:
+    if min(w,h,tw,th)<2 or max(tw,th)<min(LONG_EDGE,max(w,h)) or abs(tw*h-th*w)>max(w,h)*2:
         raise ValueError("TEXT_CANDIDATE_GEOMETRY_HOLD")
     # Do not silently reinterpret color profiles when restoring source pixels.
-    if icc:
-        with Image.open(candidate) as decoded:
-            if decoded.info.get("icc_profile")!=icc:
-                raise ValueError("TEXT_CANDIDATE_COLOR_PROFILE_HOLD")
+    with Image.open(candidate) as decoded:
+        if decoded.info.get("icc_profile")!=icc:
+            raise ValueError("TEXT_CANDIDATE_COLOR_PROFILE_HOLD")
     base=original.resize((tw,th),Image.Resampling.BICUBIC)
     alpha=Image.new("L",(tw,th),0)
     cores=[]
@@ -175,7 +174,7 @@ def selective_text_master(source: Path, candidate: Path, destination: Path, regi
         if x1<=x0 or y1<=y0: raise ValueError("TEXT_REGION_INVALID")
         l,t=max(0,math.floor(x0*tw/10000)),max(0,math.floor(y0*th/10000))
         r,b=min(tw,math.ceil(x1*tw/10000)),min(th,math.ceil(y1*th/10000))
-        # Core includes the whole confirmed sign plus 1% local padding (minimum 3 px).
+        # Core includes the whole confirmed sign plus bounded padding (minimum 3 px).
         pad=max(3,round(min(tw,th)*.003))
         l,t,r,b=max(0,l-pad),max(0,t-pad),min(tw,r+pad),min(th,b+pad)
         cores.append((l,t,r,b))
