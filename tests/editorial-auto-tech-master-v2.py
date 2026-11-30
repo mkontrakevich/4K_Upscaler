@@ -133,3 +133,37 @@ H,reason=_pixel_homography(1200,800,estimated)
 assert reason is None and H.shape==(3,3)
 
 print("AUTO_TECH_MASTER_V2_COMPONENTS_PASS")
+
+# Distant vertical VP with real tilted pixel lines: a remote VP is not proof
+# of level camera. Fix weak convergence AND residual roll together.
+import cv2
+import editorial_auto_vertical_perspective as vp_module
+from editorial_auto_perspective_analysis import analyze
+w,h=1280,720
+grid=np.full((h,w,3),9000,np.uint16)
+for x in range(160,1121,96):
+    cv2.line(grid,(x,100),(x,620),(54000,54000,54000),4)
+for y in range(110,620,85):
+    cv2.line(grid,(120,y),(1160,y),(41000,41000,41000),4)
+known=(.68,-13.5)
+H,reason=vp_module._pixel_homography(w,h,known)
+assert H is not None,reason
+tilted=cv2.warpPerspective(grid,np.linalg.inv(H),(w,h),flags=cv2.INTER_LINEAR,borderValue=(9000,9000,9000))
+observation=analyze(tilted)
+assert abs(observation["verticals"]["median_tilt_deg"])>.45,observation["verticals"]
+# Isolate the regression in the correction policy using a calibrated synthetic
+# VP; production still measures VP from line evidence. Post-warp QA is real.
+original_vp=vp_module._vertical_vp
+try:
+    vp_module._vertical_vp=lambda _: (known,{"line_count":20,"angular_support_ratio":1.0,"median_angular_error_deg":0.0})
+    result,proof=vp_module.apply(tilted,observation)
+finally:
+    vp_module._vertical_vp=original_vp
+assert proof["status"]=="APPLIED",proof
+assert proof["evidence"]["remote_vp"] is True
+assert proof["facade_frontality_changed"] is False
+assert proof["horizontal_depth_preserved_by_design"] is True
+assert abs(proof["vertical_residual_after_deg"])<=.45
+assert result.shape==tilted.shape and result.dtype==np.uint16
+assert not np.array_equal(result,tilted)
+print("REMOTE_VP_WITH_CAMERA_TILT_CORRECTION_PASS")

@@ -495,7 +495,7 @@ function persistJobToken(id,token){
  for(const [k,v] of Object.entries(current)){if(!v||now-Number(v.at||0)>30*24*3600*1000)delete current[k]}
  current[id]={token,at:now};localStorage.setItem(jobAccessStore,JSON.stringify(current));
 }
-const readableStatus={AWAITING_TECH_PROCESSING:"Исходник готов · можно создавать TECH MASTER",QA_INTEGRITY_HOLD:"Нужно повторить проверку результата",HOLD:"Коррекция остановлена безопасно",QUEUED:"TECH MASTER в очереди",PROCESSING:"Создаётся TECH MASTER",TECHNICAL_QA_PENDING:"Проверяю TECH MASTER",AWAITING_HUMAN_QA:"TECH MASTER готов · сравните с исходником",TECH_MASTER_APPROVED:"TECH MASTER утверждён",MG4K_MASTER_IMPORTED:"Передано в MG4K",FAILED:"Обработка не завершена",REWORK_REQUESTED:"Нужна доработка",REVISION_CREATED:"Исправленная версия создана",REJECTED:"Результат отклонён"};
+const readableStatus={GEOMETRY_HOLD:"Геометрия требует коррекции",AWAITING_TECH_PROCESSING:"Исходник готов · можно создавать TECH MASTER",QA_INTEGRITY_HOLD:"Нужно повторить проверку результата",HOLD:"Коррекция остановлена безопасно",QUEUED:"TECH MASTER в очереди",PROCESSING:"Создаётся TECH MASTER",TECHNICAL_QA_PENDING:"Проверяю TECH MASTER",AWAITING_HUMAN_QA:"TECH MASTER готов · сравните с исходником",TECH_MASTER_APPROVED:"TECH MASTER утверждён",MG4K_MASTER_IMPORTED:"Передано в MG4K",FAILED:"Обработка не завершена",REWORK_REQUESTED:"Нужна доработка",REVISION_CREATED:"Исправленная версия создана",REJECTED:"Результат отклонён"};
 function sessionHeaders(extra={}){return {...extra,"x-session-id":session?.id||"","x-session-token":session?.token||"","x-editorial-job-token":jobToken(intakeId)}}
 function reviewChecksPass(){
  return intakePreviewReady&&["intake-check-preview","intake-check-geometry","intake-check-materials"].every(id=>e(id).checked);
@@ -681,6 +681,7 @@ function updateSourceVerification(data){
    "Авто · наклон камеры выровнен":
    v.geometry_preservation==="AUTO_OPTICS_PENDING_HUMAN_QA"?
    "Авто · геометрия оптики исправлена":
+   v.geometry_preservation==="GEOMETRY_HOLD"?"HOLD · геометрия требует исправления":
    v.geometry_preservation==="PASS"?
    "PASS · коррекция не требовалась":result(v.geometry_preservation);
  const holdReason=reason=>{
@@ -748,7 +749,7 @@ function setIntake(data){
  }
  const stageNames={technical_dispatch:"Запуск обработки",technical_processing:"Обработка",technical_qa_ready:"Проверка завершена",correction_hold:"Коррекция остановлена",source_preview_ready:"Исходник готов",RAW_thumbnail_only:"Подготовка превью"};
  e("intake-live-action").textContent=stageNames[data.stage]||readableStatus[data.status]||"Обработка";
- e("intake-message").textContent=data.error?"Остановлено: "+String(data.error).slice(0,160):"";
+ e("intake-message").textContent=data.geometry_hold?"Геометрия не исправлена. Повторите коррекцию.":data.error?"Остановлено: "+String(data.error).slice(0,160):"";
  if(!intakeBusy)e("intake-rework-progress").hidden=true;
  e("intake-recheck-panel").hidden=data.can_recheck_integrity!==true;
  e("intake-recheck").disabled=intakeBusy||data.can_recheck_integrity!==true;
@@ -762,7 +763,8 @@ function setIntake(data){
  e("intake-auto-panel").hidden=data.can_auto_rework!==true;
  e("intake-geometry-first").hidden=!data.can_auto_geometry_reprocess;
  e("intake-geometry-start").disabled=intakeBusy||!data.can_auto_geometry_reprocess;
- e("intake-rework-action").hidden=data.can_geometry_rework!==true;
+ e("intake-geometry-start").textContent="Повторить коррекцию геометрии";
+ e("intake-rework-action").hidden=data.can_geometry_rework!==true||data.can_auto_geometry_reprocess===true;
  e("intake-geometry-panel").hidden=true; // legacy UI is inaccessible
  const autoButton=e("intake-auto-rework");
  autoButton.disabled=intakeBusy||!data.can_auto_rework;
@@ -783,7 +785,9 @@ function setIntake(data){
    const tilt=typeof a.vertical_tilt_deg==="number"?Math.abs(a.vertical_tilt_deg).toFixed(2)+"°":"не определён";
    const type={FRONT_CANDIDATE:"близкий к фронтальному",ANGLE:"угловой",UNKNOWN:"не определён"}[a.intent]||"не определён";
    const count=Number(a.vertical_lines)||0;
-   if(a.correction_applied){
+   if(a.perspective_applied){
+     view.textContent="Вертикальная перспектива исправлена · остаточный наклон "+Math.abs(a.perspective_residual_deg).toFixed(2)+"°. Проверьте результат в сплите.";
+   }else if(a.correction_applied){
      view.textContent="Автовыравнивание выполнено · вертикали: "+count+
        " · исправлен наклон "+Math.abs(a.roll_correction_deg).toFixed(2)+"°"+
        " · остаток "+Math.abs(a.residual_after_deg).toFixed(2)+"°"+
@@ -814,9 +818,9 @@ function setIntake(data){
        "Ожидается анализ измеримых отклонений.")+
      (correction.geometry_correction==="CONTROLLED_PENDING_VISUAL_QA"?" Геометрия скорректирована; визуальная проверка ожидается.":" Геометрия не исправлялась; визуальная проверка ожидается.");
  }
- if(data.rework){
+ if(data.rework||data.next_revision_job_id){
    e("intake-revision-title").textContent="Возврат V"+(data.revision_num||1)+" → V"+((data.revision_num||1)+1);
-   e("intake-rework-remarks").textContent=(data.rework.categories||[]).join(", ")+" — "+(data.rework.note||"");
+   e("intake-rework-remarks").textContent=(data.rework?.categories||[]).join(", ")+" — "+(data.rework?.note||"");
    const link=e("intake-next-revision-link");
    link.hidden=!data.next_revision_job_id;
    link.href="#intake="+encodeURIComponent(data.next_revision_job_id||"");
@@ -904,7 +908,9 @@ async function submitRework(){
   });
   const result=await res.json();if(!res.ok)throw Error(result.error||"Не удалось вернуть на доработку");
   e("intake-rework-form").hidden=true;await intakeStatus();
-   if(categories.length===1&&categories[0]==="geometry"&&intakeState?.can_geometry_rework){
+   if(categories.length===1&&categories[0]==="geometry"&&intakeState?.can_auto_geometry_reprocess){
+     intakeBusy=false;await startAutoGeometryVersion();
+   }else if(categories.length===1&&categories[0]==="geometry"&&intakeState?.can_geometry_rework){
      intakeBusy=false;await automaticFrontRework();
    }else if(categories.every(x=>x==="exposure"||x==="color")&&intakeState?.can_auto_rework){
      intakeBusy=false;await automaticRework();
@@ -996,6 +1002,7 @@ function updateGeometryPreviewCut(){
 function reworkProgress(message){const el=e("intake-rework-progress");el.hidden=false;el.textContent=message;}
 async function automaticFrontRework(){
  if(!intakeId||!intakeState?.can_geometry_rework||intakeBusy)return;
+ if(intakeState.can_auto_geometry_reprocess){await startAutoGeometryVersion();return;}
  const id=intakeId,token=jobToken(id);
  intakeBusy=true;updateIntakeActions();
  reworkProgress("Запуск коррекции перспективы…");
