@@ -17,7 +17,7 @@ from typing import Any
 
 import cloudflare_bridge as bridge
 import editorial_tech_service
-from portrait_source_lock import portrait_master, text_master
+from portrait_source_lock import portrait_master, text_master, selective_text_master
 
 
 STARTED_AT = time.time()
@@ -444,6 +444,14 @@ def _process_job(job_id: str) -> None:
                 provider_cost_provider=str(cost_summary.get("provider") or "openrouter"),
             )
             validation = bridge.report_validation(active)
+            if job.get("mode")=="selective_text_lock":
+                if not validation or validation.get("passed") is not True or validation.get("mandatory_failures") or validation.get("failed_checks") or str(validation.get("decision","")).upper().startswith("REJECTED"):
+                    raise RuntimeError("TEXT_SELECTIVE_SCENE_QA_HOLD")
+                _set_state(job_id,stage="text_region_restore",progress=80)
+                protected=job_dir/"text"/"TEXT_LOCK_SELECTIVE_4K.png"
+                proof=selective_text_master(source_path,candidate,protected,job["text_regions"])
+                validation={**validation,"selective_text_lock":proof}
+                candidate=protected
 
         # Persist the generated candidate to Worker/R2 before review. The
         # Container may disappear at any point after this line without losing
@@ -484,6 +492,12 @@ def _process_job(job_id: str) -> None:
                 progress=100,
                 error="rejected_by_user",
             )
+            return
+
+        if job.get("mode")=="selective_text_lock":
+            # The composited PNG was the actual reviewed artifact; never replace it with raw donor FINAL.
+            _persist_candidate_to_worker(job_id,candidate,validation,"done",99,cost_summary=cost_summary)
+            _set_state(job_id,status="done",stage="final",progress=100,validation=validation,result_path=str(candidate),result_persisted=True,error=None)
             return
 
         _set_state(
@@ -617,6 +631,7 @@ class ProcessorHandler(BaseHTTPRequestHandler):
                 "uptime_seconds": int(time.time() - STARTED_AT),
                 "portrait_lock_version": 1,
                 "text_lock_version": 1,
+                "selective_text_lock_version": 1,
                 "ephemeral_jobs": True,
                 "persistent_user_database": False,
                 "transport": "worker-push-runner-watchdog",
@@ -696,9 +711,15 @@ class ProcessorHandler(BaseHTTPRequestHandler):
                     return
 
             mode = self.headers.get("x-mg4k-mode") or "generative"
-            if mode not in {"generative", "portrait_lock", "text_lock"}:
+            if mode not in {"generative", "portrait_lock", "text_lock", "selective_text_lock"}:
                 self._json(400, {"error": "unsupported_processing_mode"})
                 return
+            try:
+                text_regions=json.loads(self.headers.get("x-mg4k-text-regions") or "[]")
+                if mode=="selective_text_lock" and (not isinstance(text_regions,list) or not 1<=len(text_regions)<=48 or any(not isinstance(b,list) or len(b)!=4 or any(type(v)!=int or not 0<=v<=10000 for v in b) or b[2]<=b[0] or b[3]<=b[1] for b in text_regions)):
+                    raise ValueError("invalid_regions")
+            except Exception:
+                self._json(400,{"error":"text_regions_required"});return
             safe_name = Path(filename).name or "source.jpg"
             job_dir = JOBS_ROOT / job_id
             source_dir = job_dir / "source"
@@ -723,6 +744,7 @@ class ProcessorHandler(BaseHTTPRequestHandler):
                     "locks": locks,
                     "prompt_override": prompt_override or None,
                     "mode": mode,
+                    "text_regions": text_regions,
                     "source_path": str(source_path),
                     "status": "queued",
                     "stage": "container_job_received",
