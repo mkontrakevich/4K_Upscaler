@@ -134,3 +134,110 @@ def text_master(source: Path, destination: Path) -> dict:
                 "no_generative_pixels":True,"no_colorization":True,"human_visual_qa_required":True,
                 "source_size":[w,h],"result_size":[tw,th],"source_sha256":_sha256(source),
                 "result_sha256":_sha256(destination),"limitation":"No invented or recovered absent glyph detail. Full frame source-only fallback."}}
+
+
+def decode_text_masks(encoded: str, regions: list) -> list:
+    """Bounded decoding before any paid request; one confirmed binary mask per ROI."""
+    import base64, json, zlib
+    if not isinstance(encoded,str) or not 1<=len(encoded)<=6000 or not isinstance(regions,list) or not 1<=len(regions)<=48:
+        raise ValueError("TEXT_MASK_REQUIRED")
+    try:
+        raw=base64.b64decode(encoded,validate=True)
+        decoder=zlib.decompressobj()
+        payload=decoder.decompress(raw,2_000_001)
+        if len(payload)>2_000_000 or decoder.unconsumed_tail or decoder.unused_data or not decoder.eof:
+            raise ValueError("TEXT_MASK_SIZE")
+        items=json.loads(payload)
+        if not isinstance(items,list) or len(items)!=len(regions): raise ValueError("TEXT_MASK_COUNT")
+        masks=[]
+        for item,box in zip(items,regions):
+            w,h=item["w"],item["h"]
+            if type(w)!=int or type(h)!=int or not 6<=w<=512 or not 6<=h<=512: raise ValueError("TEXT_MASK_DIMENSIONS")
+            if not isinstance(box,list) or len(box)!=4 or any(type(v)!=int or not 0<=v<=10000 for v in box) or box[2]<=box[0] or box[3]<=box[1]: raise ValueError("TEXT_REGION_INVALID")
+            raw_bits=base64.b64decode(item["b"],validate=True)
+            if len(raw_bits)!=(w*h+7)//8: raise ValueError("TEXT_MASK_LENGTH")
+            mask=np.unpackbits(np.frombuffer(raw_bits,dtype=np.uint8))[:w*h].reshape(h,w)
+            density=float(mask.mean())
+            if not .006<=density<=.65 or int(mask.sum())<8: raise ValueError("TEXT_MASK_COVERAGE_HOLD")
+            masks.append(Image.fromarray((mask*255).astype(np.uint8)))
+        return masks
+    except Exception as exc:
+        raise ValueError("TEXT_MASK_INVALID: "+str(exc)) from exc
+
+
+def selective_text_master(source: Path, candidate: Path, destination: Path, regions: list, encoded: str) -> dict:
+    """Restore confirmed glyph silhouettes, never the whole search rectangle."""
+    import math
+    import cv2
+    from PIL import ImageChops
+    masks=decode_text_masks(encoded,regions)
+    with Image.open(source) as decoded:
+        if decoded.width*decoded.height>MAX_SOURCE_PIXELS or getattr(decoded,"n_frames",1)!=1:
+            raise ValueError("TEXT_SOURCE_LOCK_UNSUPPORTED_SIZE_OR_FRAMES")
+        icc=decoded.info.get("icc_profile")
+        oriented=ImageOps.exif_transpose(decoded)
+        if oriented.mode not in ("RGB","L"):
+            raise ValueError("TEXT_SELECTIVE_UNSUPPORTED_PIXEL_MODE")
+        original=oriented.convert("RGB")
+    with Image.open(candidate) as decoded:
+        if decoded.width*decoded.height>MAX_PIXELS or getattr(decoded,"n_frames",1)!=1:
+            raise ValueError("TEXT_CANDIDATE_SIZE_HOLD")
+        if decoded.info.get("icc_profile")!=icc:
+            raise ValueError("TEXT_CANDIDATE_COLOR_PROFILE_HOLD")
+        result=ImageOps.exif_transpose(decoded).convert("RGB")
+    w,h=original.size
+    tw,th=result.size
+    if min(w,h,tw,th)<2 or max(tw,th)<min(LONG_EDGE,max(w,h)) or abs(tw*h-th*w)>max(w,h)*2:
+        raise ValueError("TEXT_CANDIDATE_GEOMETRY_HOLD")
+    base=original.resize((tw,th),Image.Resampling.BICUBIC)
+    alpha=Image.new("L",(tw,th),0)
+    core=Image.new("L",(tw,th),0)
+    for box,mask in zip(regions,masks):
+        x0,y0,x1,y1=box
+        l,t=max(0,math.floor(x0*tw/10000)),max(0,math.floor(y0*th/10000))
+        r,b=min(tw,math.ceil(x1*tw/10000)),min(th,math.ceil(y1*th/10000))
+        if min(r-l,b-t)<2: raise ValueError("TEXT_MASK_OUTPUT_TOO_SMALL")
+        # Reject a mask stretched disproportionately to its search window.
+        if abs(mask.width/mask.height-(x1-x0)*w/((y1-y0)*h))>max(.25,2/mask.height):
+            raise ValueError("TEXT_MASK_ASPECT_HOLD")
+        # Bound edge protection to 1–3 output pixels. Feather is outside the core only.
+        pad=2; feather=2; margin=pad+feather+1
+        L,T,R,B=max(0,l-margin),max(0,t-margin),min(tw,r+margin),min(th,b+margin)
+        arr=np.zeros((B-T,R-L),np.uint8)
+        arr[t-T:b-T,l-L:r-L]=np.asarray(mask.resize((r-l,b-t),Image.Resampling.NEAREST))
+        k=cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(2*pad+1,2*pad+1))
+        protected=cv2.dilate(arr,k)
+        if not np.any(protected): raise ValueError("TEXT_MASK_EMPTY")
+        dist=cv2.distanceTransform((protected==0).astype(np.uint8),cv2.DIST_L2,5)
+        weights=np.rint(255*np.clip(1-dist/feather,0,1)).astype(np.uint8)
+        patch=Image.fromarray(weights)
+        core.paste(ImageChops.lighter(core.crop((L,T,R,B)),Image.fromarray(protected)),(L,T))
+        alpha.paste(ImageChops.lighter(alpha.crop((L,T,R,B)),patch),(L,T))
+    merged=Image.composite(base,result,alpha)
+    destination.parent.mkdir(parents=True,exist_ok=True)
+    tmp=destination.with_suffix(".partial.png")
+    merged.save(tmp,format="PNG",**({"icc_profile":icc} if icc else {}))
+    with Image.open(tmp) as verify:
+        verify.load()
+        source_exact=True; outside_exact=True; core_count=0; outside_count=0
+        for y in range(0,th,128):
+            strip=(0,y,tw,min(y+128,th))
+            actual=np.asarray(verify.crop(strip)); source_pixels=np.asarray(base.crop(strip)); donor=np.asarray(result.crop(strip))
+            c=np.asarray(core.crop(strip))==255; exterior=np.asarray(alpha.crop(strip))==0
+            core_count+=int(c.sum());outside_count+=int(exterior.sum())
+            source_exact &= bool(np.array_equal(actual[c],source_pixels[c]))
+            outside_exact &= bool(np.array_equal(actual[exterior],donor[exterior]))
+        checks={"lossless_png":verify.format=="PNG","source_core_exact":source_exact and core_count>0,
+                "candidate_outside_mask_exact":outside_exact and outside_count>0,
+                "full_frame_dimensions":verify.size==(tw,th),"source_color_profile_preserved":verify.info.get("icc_profile")==icc,
+                "contour_mask_used":True}
+        if not all(checks.values()):
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError("TEXT_SELECTIVE_VALIDATION_FAILED")
+    tmp.replace(destination)
+    return {"version":2,"method":"confirmed_glyph_mask_source_composite","regions":regions,
+            "mask_sha256":hashlib.sha256(encoded.encode("ascii")).hexdigest(),
+            "protected_pixels":core_count,"unprotected_pixels":outside_count,
+            "source_sha256":_sha256(source),"result_sha256":_sha256(destination),"checks":checks,
+            "source_size":[w,h],"result_size":[tw,th],"human_visual_qa_required":True,
+            "limitation":"Only confirmed glyph silhouettes are pixel-verified. Check missed or new text and alignment visually."}
