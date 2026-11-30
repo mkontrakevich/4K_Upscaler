@@ -99,6 +99,8 @@ def main():
         print("TECH",state.get("stage"),state.get("status"),state.get("progress"),flush=True)
         if state.get("status")=="AWAITING_HUMAN_QA":
             assert state.get("technical_master_ready") is True and state.get("can_approve") is True,state
+            assert state.get("geometry_policy_version")==2,("STALE_TECH_PROCESSOR",state.get("geometry_policy_version"))
+            print("EDITORIAL_LIVE_GEOMETRY_POLICY_V2_CONFIRMED",job,flush=True)
             assert state.get("can_download") is False and state.get("can_handoff") is False,state
             preview,headers,pixels=request(root+"/api/editorial/job/preview?job="+job,headers=auth,timeout=60)
             assert preview==200 and headers.get("Content-Type","").startswith("image/jpeg") and len(pixels)>1000
