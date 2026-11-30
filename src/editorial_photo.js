@@ -56,13 +56,13 @@ function withYandexPreviews(items){
   const key=x=>x.path.replace(/\.[^.\/]+$/,"").toLowerCase();
   const jpgs=new Map();
   for(const item of items){
-    if(item.type!=="file"||!["jpg","jpeg"].includes(item.ext)||!item.preview_url)continue;
+    if(item.type!=="file"||!["jpg","jpeg"].includes(item.ext)||!item.path)continue;
     const k=key(item);jpgs.set(k,[...(jpgs.get(k)||[]),item]);
   }
   return items.map(item=>{
-    if(item.type!=="file"||!RAW_EXTENSIONS.has(item.ext))return item;
+    if(item.type!=="file"||!RAW_EXTENSIONS.has(item.ext)||!item.path)return item;
     const matches=jpgs.get(key(item))||[];
-    return {...item,paired_preview_url:matches.length===1?matches[0].preview_url:null};
+    return {...item,paired_preview_url:matches.length===1?(matches[0].preview_url||null):null};
   });
 }
 function yandexItem(item){
