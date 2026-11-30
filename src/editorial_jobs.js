@@ -396,6 +396,7 @@ function state(job,a) {
     can_retry_rework:!!a.q&&!a.revision&&a.d?.decision==="REWORK_REQUESTED"&&(job.revision_num||1)<12,
     can_upload_revision:(a.d?.decision==="REWORK_REQUESTED"||a.autoHold)&&!a.revision,
     geometry_hold:measuredGeometryHold(a.q),
+    geometry_policy_version:a.q?.geometry_policy_version??null,
     frontal_rework_available:a.q?.auto_geometry_analysis?.scene?.intent==="FRONT_CANDIDATE"&&!a.revision&&!a.approved&&(job.revision_num||1)<12&&(!a.d||(a.d.decision==="REWORK_REQUESTED"&&a.d.categories?.length===1&&a.d.categories[0]==="geometry")),
     can_auto_geometry_reprocess:canGeometryRetry(job,a),
     can_geometry_rework:!!a.q&&!a.revision&&(
@@ -607,6 +608,8 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
        "x-content-type-options":"nosniff","x-mg4k-source-representation":"ORIGINAL_RASTER"}});
   }
   if(path==="/api/editorial/job/auto-geometry"&&method==="POST"){
+    // Reject obsolete cached UI calls for known frontal scenes rather than create identical revisions.
+    if(a.q?.auto_geometry_analysis?.scene?.intent==="FRONT_CANDIDATE")return json({error:"frontal_correction_requires_perspective",message:"Обновите страницу и выберите «Исправить перспективу»."},409);
     // Non-destructive, no control points or rejection of the existing V1.
     // Create one independently reviewed child from the immutable source.
     if(!canGeometryRetry(job,a))

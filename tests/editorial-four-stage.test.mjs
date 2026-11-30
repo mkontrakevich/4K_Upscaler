@@ -166,3 +166,12 @@ test("producer-side QA stage cannot override receiver-side integrity HOLD",async
  assert.equal(state.can_handoff,false);
  assert.match(state.message,/HOLD/);
 });
+
+ test("new TECH processing rejects stale runtime and QA policy",()=>{
+ const workflow=readFileSync("src/editorial_tech_workflow.js","utf8");
+ const smoke=readFileSync("scripts/editorial_cloud_smoke.py","utf8");
+ assert.ok(workflow.includes('const TECH_GEOMETRY_POLICY_VERSION=2'));
+ assert.ok(workflow.includes('health.editorial_geometry_policy_version!==TECH_GEOMETRY_POLICY_VERSION'));
+ assert.ok(workflow.includes('qa.geometry_policy_version!==TECH_GEOMETRY_POLICY_VERSION'));
+ assert.ok(smoke.includes('state.get("geometry_policy_version")==2'));
+ });

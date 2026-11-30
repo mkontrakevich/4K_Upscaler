@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 ENGINE="AUTO_CAMERA_ROLL_SAFE_CROP_V1"
+POLICY_VERSION=2
 MAX_PIXELS=16_000_000
 MAX_ROLL_DEG=3.25
 MAX_CROP_FRACTION=.15
@@ -21,7 +22,7 @@ def _evidence(status, reason, analysis):
     vertical=analysis.get("verticals") or {}
     scene=analysis.get("scene") or {}
     return {
-      "schema":1, "engine":ENGINE, "policy_version":2, "status":status, "reason":reason,
+      "schema":1, "engine":ENGINE, "policy_version":POLICY_VERSION, "status":status, "reason":reason,
       "geometry_transform":"IDENTITY" if status!="APPLIED" else "AUTO_CAMERA_ROLL_CORRECTION",
       "analysis_engine":analysis.get("engine"),
       "analysis_confidence":scene.get("confidence"),

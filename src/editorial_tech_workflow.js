@@ -3,7 +3,8 @@ import { getContainer } from "@cloudflare/containers";
 
 // Independent container instance: no Internet, no OpenRouter credentials, no
 // main MG4K processor recycling, and no accidental paid generation.
-const INSTANCE="editorial-tech-v1";
+const TECH_GEOMETRY_POLICY_VERSION=2;
+const INSTANCE="editorial-tech-v"+TECH_GEOMETRY_POLICY_VERSION;
 const ROOT=id=>"tropicana-park/editorial-jobs/"+id+"/";
 const ID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const SHA=/^[0-9a-f]{64}$/;
@@ -27,6 +28,10 @@ async function processor(env){
     }},
     cancellationOptions:{portReadyTimeoutMS:60000}
   });
+  const res=await c.fetch(new Request("http://container/healthz"));
+  const health=await res.json().catch(()=>({}));
+  if(!res.ok||health.editorial_geometry_policy_version!==TECH_GEOMETRY_POLICY_VERSION||health.build_id!==INSTANCE)
+    throw Error("TECH_PROCESSOR_GEOMETRY_POLICY_MISMATCH: expected "+TECH_GEOMETRY_POLICY_VERSION+", got "+String(health.editorial_geometry_policy_version??"missing"));
   return c;
 }
 async function start(env,id,job,previewOnly=false){
@@ -65,6 +70,7 @@ async function proof(env,id,job){
   const r=await c.fetch(new Request(endpoint(id,"qa")));
   if(!r.ok)throw Error("technical_QA_missing_"+r.status);
   const qa=await r.json();
+  if(qa.geometry_policy_version!==TECH_GEOMETRY_POLICY_VERSION)throw Error("TECH_QA_GEOMETRY_POLICY_MISMATCH");
   const geometryPlan=job.correction_plan?.type==="GEOMETRY_FACADE_QUAD_V1";
   const ao=qa.auto_optics_correction,ag=qa.auto_geometry_correction;
   const ap=qa.auto_vertical_perspective_correction,ph=qa.auto_photometric_correction;

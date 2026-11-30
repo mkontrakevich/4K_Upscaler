@@ -874,6 +874,9 @@ test("frontal geometry return uses two-axis solver instead of repeating unchange
  const state=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
  assert.equal(state.frontal_rework_available,true);
  assert.equal(state.can_approve,false);
+ const stale=await h.call("/api/editorial/job/auto-geometry?job="+job.job_id,"POST",{});
+ assert.equal(stale.status,409);
+ assert.equal((await stale.json()).error,"frontal_correction_requires_perspective");
  const input={decision:"REWORK_REQUESTED",master_sha256:sha,categories:["geometry"],note:"Исправить фронтальную перспективу"};
  assert.equal((await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",input)).status,200);
  h.env.TROPICANA_TECH_WORKFLOW={async create(){}};

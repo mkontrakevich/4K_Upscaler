@@ -193,6 +193,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
     preview = out / "fullres-preview.jpg"
     source_preview = out / "source-preview.jpg"
     qa = out / "qa.json"
+    from editorial_auto_roll_correction import POLICY_VERSION
     tifffile.imwrite(master, rgb16, photometric="rgb", bigtiff=True,
         metadata={"description": "Technical master; no HDR or generated details; geometry correction only if independently measured and proven"})
     # Browser preview is display-only. The 16-bit TIFF remains the technical master.
@@ -266,6 +267,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         "preview_bytes": preview.stat().st_size,
         "source_preview_sha256": sha(source_preview) if source_preview.exists() else None,
         "source_preview_bytes": source_preview.stat().st_size if source_preview.exists() else None,
+        "geometry_policy_version":POLICY_VERSION,
         "technical_version": ("CONTROLLED_GEOMETRY_RECTIFICATION_V1" if correction and
             correction["geometry_transform"] == "CONTROLLED_PROJECTIVE_WARP"
             else "DETERMINISTIC_PHOTOMETRIC_REWORK_V1") if correction else "AUTO_TECH_MASTER_V2",

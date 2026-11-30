@@ -25,6 +25,11 @@ MUTEX=threading.RLock()
 PROCESS_SLOT=threading.Lock()
 MAX_SOURCE=90*1024*1024
 
+def geometry_policy_version():
+    # Read actual executable code, not an environment variable that can be set on an old image.
+    from scripts.editorial_auto_roll_correction import POLICY_VERSION
+    return POLICY_VERSION
+
 def _path(job_id: str)->Path:
     return ROOT/job_id
 
@@ -69,6 +74,8 @@ def _start_worker(job_id: str,filename: str,expected_sha: str)->None:
             qa=json.loads((jobdir/"technical"/"qa.json").read_text(encoding="utf-8"))
             if qa.get("technical_status")!="TECHNICAL_QA_PASS" or qa.get("HDR_applied") is not False or qa.get("master_bit_depth")!=16:
                 raise RuntimeError("technical_qa_failed")
+            if qa.get("geometry_policy_version")!=geometry_policy_version():
+                raise RuntimeError("TECH_PROCESSOR_GEOMETRY_POLICY_MISMATCH")
             if qa.get("job_id")!=job_id or qa.get("source_sha256")!=expected_sha:
                 raise RuntimeError("technical_lineage_failed")
             if correction_path.exists():
