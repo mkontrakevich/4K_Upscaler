@@ -154,7 +154,7 @@ function sanitizeSceneAnalysis(raw) {
       confidence: Math.max(0, Math.min(1, Number(item?.confidence || 0))),
       reason: String(item?.reason || "").slice(0, 300),
     });
-    if (relevant.length >= 14) break;
+    if (relevant.length >= 24) break;
   }
   if (!seen.has("camera")) relevant.unshift({id:"camera",recommended_level:"hard",confidence:1,reason:"Ракурс и перспектива определяют соответствие исходнику."});
   if (!relevant.some(item => item.id === "composition")) relevant.splice(1,0,{id:"composition",recommended_level:"hard",confidence:1,reason:"Композицию и положение главного объекта следует сохранить."});
@@ -422,7 +422,7 @@ function isArchiveImageKey(key) {
 
 function protectedSourceMode(mode){return mode==="portrait_lock"||mode==="text_lock"||mode==="selective_text_lock";}
 function validTextRegions(boxes){return Array.isArray(boxes)&&boxes.length>0&&boxes.length<=48&&boxes.every(b=>Array.isArray(b)&&b.length===4&&b.every(v=>Number.isInteger(v)&&v>=0&&v<=10000)&&b[2]>b[0]&&b[3]>b[1]);}
-function selectiveTextProofValid(validation,sourceHash,resultHash,regions){const p=validation?.selective_text_lock;return validation?.passed===true&&!validation?.mandatory_failures?.length&&p?.version===1&&p.method==="confirmed_regions_source_composite"&&p.human_visual_qa_required===true&&/^[a-f0-9]{64}$/.test(String(sourceHash||""))&&/^[a-f0-9]{64}$/.test(String(resultHash||""))&&p.source_sha256===sourceHash&&p.result_sha256===resultHash&&validTextRegions(regions)&&JSON.stringify(p.regions)===JSON.stringify(regions)&&["lossless_png","source_core_exact","candidate_outside_mask_exact","full_frame_dimensions","source_color_profile_preserved"].every(k=>p.checks?.[k]===true); }
+function selectiveTextProofValid(validation,sourceHash,resultHash,regions){const p=validation?.selective_text_lock;return validation?.passed===true&&!validation?.mandatory_failures?.length&&!validation?.failed_checks?.length&&!String(validation?.decision||"").toUpperCase().startsWith("REJECTED")&&p?.version===1&&p.method==="confirmed_regions_source_composite"&&p.human_visual_qa_required===true&&/^[a-f0-9]{64}$/.test(String(sourceHash||""))&&/^[a-f0-9]{64}$/.test(String(resultHash||""))&&p.source_sha256===sourceHash&&p.result_sha256===resultHash&&validTextRegions(regions)&&JSON.stringify(p.regions)===JSON.stringify(regions)&&["lossless_png","source_core_exact","candidate_outside_mask_exact","full_frame_dimensions","source_color_profile_preserved"].every(k=>p.checks?.[k]===true); }
 function textProofValid(validation,sourceHash,resultHash){
   const p=validation?.text_lock;
   return validation?.passed===true&&validation?.decision==="TEXT_SOURCE_LOCK_PASS"&&p?.version===1&&p.method==="full_frame_source_only_bicubic"&&p.no_crop===true&&p.no_geometry_warp===true&&p.no_generative_pixels===true&&p.no_colorization===true&&p.human_visual_qa_required===true&&/^[a-f0-9]{64}$/.test(String(sourceHash||""))&&/^[a-f0-9]{64}$/.test(String(resultHash||""))&&p.source_sha256===sourceHash&&p.result_sha256===resultHash&&["full_frame_dimensions","aspect_preserved","pixel_mode_preserved","source_color_profile_preserved","lossless_png","source_resample_exact"].every(name=>validation.checks?.[name]===true)&&Object.values(validation.checks||{}).every(x=>x===true);
@@ -1583,7 +1583,7 @@ async function handleApi(request, env, ctx, url) {
     if(mode==="selective_text_lock"){
       try{textRegions=JSON.parse(String(form.get("text_regions")||"[]"));}catch{}
       if(!validTextRegions(textRegions))return json({error:"text_regions_required"},422);
-      if(String(locks.faces_identity||"").toLowerCase()==="hard")return json({error:"selective_text_face_lock_requires_full_frame"},409);
+      if(String(form.get("text_regions_confirmed")||"")!=="1")return json({error:"text_regions_confirmation_required"},422);
     }
     let promptOverride = mode==="text_lock"?"":String(form.get("prompt") || "").trim();
     if (promptOverride.length > 30000) return json({ error: "prompt_too_long", max_chars: 30000 }, 413);
@@ -1819,7 +1819,7 @@ async function handleApi(request, env, ctx, url) {
     try { body = await request.json(); } catch {}
     const action = String(body.action || "").toLowerCase();
     if (!["approve", "reject", "skip"].includes(action)) return json({ error: "invalid_decision" }, 400);
-    if(action==="approve"&&protectedSourceMode(job.mode)&&!protectedProofValid(job.mode,job.validation,job.source_sha256,job.result_checksum_sha256,job.text_regions))return json({error:job.mode==="text_lock"?"text_lock_qa_required":"portrait_lock_qa_required"},409);
+    if(action==="approve"&&protectedSourceMode(job.mode)&&!protectedProofValid(job.mode,job.validation,job.source_sha256,job.result_checksum_sha256,job.text_regions))return json({error:job.mode==="selective_text_lock"?"selective_text_qa_required":job.mode==="text_lock"?"text_lock_qa_required":"portrait_lock_qa_required"},409);
 
     // The review pixels are already durable in R2. Container notification is
     // best-effort only, so a retired/stale Container can never hold the user's
@@ -2209,7 +2209,7 @@ async function handleApi(request, env, ctx, url) {
     const checksum = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
 
     if(protectedSourceMode(job.mode)){
-      if(!protectedProofValid(job.mode,validation,job.source_sha256,checksum,job.text_regions)||resultContentType!=="image/png"||(job.mode!=="selective_text_lock"&&(providerCost?.provider!=="local"||providerCost?.request_count!==0||providerCost?.cost_usd!==0)))return json({error:job.mode==="text_lock"?"text_lock_qa_required":"portrait_lock_qa_required"},409);
+      if(!protectedProofValid(job.mode,validation,job.source_sha256,checksum,job.text_regions)||resultContentType!=="image/png"||(job.mode!=="selective_text_lock"&&(providerCost?.provider!=="local"||providerCost?.request_count!==0||providerCost?.cost_usd!==0)))return json({error:job.mode==="selective_text_lock"?"selective_text_qa_required":job.mode==="text_lock"?"text_lock_qa_required":"portrait_lock_qa_required"},409);
       if(requestedStatus==="done"&&(job.decision!=="approve"||job.result_checksum_sha256!==checksum))return json({error:"portrait_lock_explicit_approval_required"},409);
       if(!["review","done"].includes(requestedStatus))return json({error:"invalid_portrait_result_status"},400);
     }
