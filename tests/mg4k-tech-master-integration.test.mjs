@@ -195,11 +195,11 @@ test("unknown optional balance allows one explicit attempt; confirmed exhaustion
 
 test("portrait lock routes complete source to non-generative processor and requires matching proof",()=>{
  assert.ok(main.includes('id="portrait-lock-toggle"'));
- assert.ok(main.includes('form.append("mode",text?"text_lock":portrait?"portrait_lock":"generative")'));
- assert.ok(main.includes('if(protectedSource)form.append("prompt","");else form.append("prompt",currentPrompt)'));
+ assert.ok(main.includes('form.append("mode",text?selectedTextMode:portrait?"portrait_lock":"generative")'));
+ assert.ok(main.includes('if(protectedSource&&selectedTextMode!=="selective_text_lock")form.append("prompt","");else form.append("prompt",currentPrompt)'));
  assert.ok(worker.includes('requirePortrait && health.portrait_lock_version!==1'));
- assert.ok(worker.includes('protectedProofValid(job.mode,job.validation,job.source_sha256,job.result_checksum_sha256)'));
- assert.ok(worker.includes('protectedProofValid(job.mode,validation,job.source_sha256,checksum)'));
+ assert.ok(worker.includes('protectedProofValid(job.mode,job.validation,job.source_sha256,job.result_checksum_sha256,job.text_regions)'));
+ assert.ok(worker.includes('protectedProofValid(job.mode,validation,job.source_sha256,checksum,job.text_regions)'));
  const processor=readFileSync("cloud_processor_service.py","utf8");
  const start=processor.indexOf("def _process_portrait_job"),end=processor.indexOf("def _process_job",start);
  const route=processor.slice(start,end);
@@ -259,4 +259,24 @@ test("hard text lock bypasses generation and requires an exact resample proof",(
  assert.equal(textProofValid(validation,source,"c".repeat(64)),false);
  assert.equal(textProofValid({...validation,checks:{...validation.checks,source_resample_exact:false}},source,result),false);
  assert.equal(protectedProofValid("portrait_lock",validation,source,result),false);
+});
+
+test("selective text protection requires confirmed regions, keeps paid path, and rejects mismatched proof",()=>{
+ const processor=readFileSync("cloud_processor_service.py","utf8");
+ assert.ok(main.includes('confirmTextRegions(source)'));
+ assert.ok(main.includes('form.append("text_regions_confirmed","1")'));
+ assert.ok(worker.includes('text_regions_confirmation_required'));
+ assert.ok(worker.includes('requireSelective && health.selective_text_lock_version!==1'));
+ assert.ok(worker.includes('const portrait=job.mode==="portrait_lock"||job.mode==="text_lock"'));
+ assert.ok(processor.includes('TEXT_SELECTIVE_SCENE_QA_HOLD'));
+ assert.ok(processor.includes('selective_text_master(source_path,candidate,protected,job["text_regions"])'));
+ assert.ok(processor.includes('candidate=protected'));
+ const start=worker.indexOf("function protectedSourceMode("),end=worker.indexOf("function sanitizeProviderCostSummary(",start);
+ const {protectedProofValid}=new Function(worker.slice(start,end)+";return {protectedProofValid};")();
+ const source="a".repeat(64),result="b".repeat(64),regions=[[100,200,300,400]];
+ const validation={passed:true,decision:"PASS",mandatory_failures:[],failed_checks:[],selective_text_lock:{version:1,method:"confirmed_regions_source_composite",human_visual_qa_required:true,regions,source_sha256:source,result_sha256:result,checks:Object.fromEntries(["lossless_png","source_core_exact","candidate_outside_mask_exact","full_frame_dimensions","source_color_profile_preserved"].map(x=>[x,true]))}};
+ assert.equal(protectedProofValid("selective_text_lock",validation,source,result,regions),true);
+ assert.equal(protectedProofValid("selective_text_lock",validation,source,result,[[100,200,301,400]]),false);
+ assert.equal(protectedProofValid("selective_text_lock",{...validation,mandatory_failures:["geometry"]},source,result,regions),false);
+ assert.equal(protectedProofValid("selective_text_lock",{...validation,selective_text_lock:{...validation.selective_text_lock,checks:{...validation.selective_text_lock.checks,source_core_exact:false}}},source,result,regions),false);
 });
