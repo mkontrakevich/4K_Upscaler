@@ -186,6 +186,14 @@ def analyze(rgb16):
         confidence = min(confidence, .69)
 
     sorted_lines = sorted(detected, key=lambda v: v["length"], reverse=True)
+    # Keep both families independently: long horizontal lines must never crowd out vertical evidence.
+    def diagnostic(items):
+        return [{"xyxy_norm":[round(float(x),5) for x in item["p"]],
+                 "orientation_deg":round(item["angle_deg"],3)} for item in sorted(items,key=lambda v:v["length"],reverse=True)[:60]]
+    frontal_h=[v for v in horizontal if min(v["angle_deg"],180-v["angle_deg"])<=6]
+    htilts=[v["angle_deg"] if v["angle_deg"]<=90 else v["angle_deg"]-180 for v in frontal_h]
+    ht=_weighted_median(htilts,[v["length"] for v in frontal_h]) if frontal_h else None
+    hmad=_weighted_median([abs(v-ht) for v in htilts],[v["length"] for v in frontal_h]) if frontal_h else None
     vp = _vanishing_direction(horizontal)
     return {
       "schema": 1, "engine": VERSION,
@@ -214,6 +222,8 @@ def analyze(rgb16):
       "scene": {"intent": intent, "reason": intent_reason,
                 "confidence": confidence, "not_approved_for_transform": True},
       "vanishing_point": vp,
+      "axis_diagnostic_lines":{"vertical":diagnostic(verts),"horizontal":diagnostic(horizontal)},
+      "horizontals":{"median_tilt_deg":round(ht,4) if ht is not None else None,"weighted_mad_deg":round(hmad,4) if hmad is not None else None,"line_count":len(frontal_h),"spatial_y_span":round(_span([v["mid_y"] for v in frontal_h]),4),"spatial_x_span":round(_span([x for v in frontal_h for x in (v["p"][0],v["p"][2])]),4)},
       "diagnostic_lines": [
         {"xyxy_norm": [round(float(x), 5) for x in v["p"]],
          "orientation_deg": round(v["angle_deg"], 3)}

@@ -142,9 +142,10 @@ def infer_front_quad(analysis, width, height):
     if (analysis.get("scene") or {}).get("intent")=="ANGLE":
         _hold("multiple_architectural_directions_detected")
     raw=analysis.get("diagnostic_lines") or []
+    axes=analysis.get("axis_diagnostic_lines") or {}
     aspect=width/height
-    hc,hl,he=_fit_axis(raw,True,aspect)
-    vc,vl,ve=_fit_axis(raw,False,aspect)
+    hc,hl,he=_fit_axis(axes.get("horizontal") or raw,True,aspect)
+    vc,vl,ve=_fit_axis(axes.get("vertical") or raw,False,aspect)
     # Intersect two representative levels of each fitted line family.
     # These are inferred reference-grid intersections, not semantic corners.
     def cross(x,y):
@@ -216,7 +217,7 @@ def correct(rgb16, plan):
         _hold("no_meaningful_geometric_correction")
     corrected=cv2.warpPerspective(rgb16,matrix,(w,h),flags=cv2.INTER_CUBIC,
                                   borderMode=cv2.BORDER_CONSTANT,borderValue=(0,0,0))
-    changed=float(np.mean(np.abs(corrected.astype(np.int32)-rgb16.astype(np.int32)))/65535.0)
+    changed=sum(float(np.abs(corrected[y:y+128].astype(np.int32)-rgb16[y:y+128].astype(np.int32)).sum()) for y in range(0,h,128))/(rgb16.size*65535.0)
     if changed<.003:
         _hold("geometry_pixel_change_below_evidence_threshold")
     target=cv2.perspectiveTransform(src.reshape(1,4,2).astype(np.float64),
@@ -238,7 +239,9 @@ def correct(rgb16, plan):
         before_h=slopes(hl,True); after_h=slopes(hl,True,matrix)
         before_v=slopes(vl,False); after_v=slopes(vl,False,matrix)
         if (np.quantile(after_h,.9)>1.2 or np.quantile(after_v,.9)>1.2 or
-            np.median(after_h)>=np.median(before_h)*.75 or
+            (np.median(before_h)>.45 and np.median(after_h)>=np.median(before_h)*.75) or
+            (np.median(before_v)>.45 and np.median(after_v)>=np.median(before_v)*.75) or
+            np.quantile(after_h,.9)>max(.65,np.quantile(before_h,.9)+.20) or
             np.quantile(after_v,.9)>max(.65,np.quantile(before_v,.9)+.20)):
             _hold("automatic_frontality_residual_QA_failed")
         evidence["residual_QA"]={"horizontal_before_p90_deg":float(np.quantile(before_h,.9)),

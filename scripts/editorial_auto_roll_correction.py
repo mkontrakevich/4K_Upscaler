@@ -21,7 +21,7 @@ def _evidence(status, reason, analysis):
     vertical=analysis.get("verticals") or {}
     scene=analysis.get("scene") or {}
     return {
-      "schema":1, "engine":ENGINE, "status":status, "reason":reason,
+      "schema":1, "engine":ENGINE, "policy_version":2, "status":status, "reason":reason,
       "geometry_transform":"IDENTITY" if status!="APPLIED" else "AUTO_CAMERA_ROLL_CORRECTION",
       "analysis_engine":analysis.get("engine"),
       "analysis_confidence":scene.get("confidence"),
@@ -67,7 +67,7 @@ def apply(rgb16, analysis):
     if w*h>MAX_PIXELS:
         return rgb16,_evidence("HOLD","SOURCE_EXCEEDS_SAFE_AUTOMATIC_WARP_LIMIT",analysis)
     angle=float(v.get("candidate_roll_correction_deg") or 0)
-    if not .65<=abs(angle)<=MAX_ROLL_DEG or abs(angle+float(tilt))>.10:
+    if not .55<=abs(angle)<=MAX_ROLL_DEG or abs(angle+float(tilt))>.10:
         return rgb16,_evidence("HOLD","CAMERA_ROLL_UNCERTAIN_OR_LARGE",analysis)
     rad=math.radians(angle)
     ratio=max(w/h,h/w)
@@ -113,7 +113,14 @@ def apply(rgb16, analysis):
         abs(residual)>.40 or abs(residual)>abs(tilt)*.40 or
         (after.get("vertical_inlier_count") or 0)<6):
         return rgb16,_evidence("HOLD","RESIDUAL_VERTICAL_QA_FAILED",analysis)
-    changed=float(np.mean(np.abs(corrected.astype(np.int32)-rgb16.astype(np.int32)))/65535.0)
+    # A true in-plane rotation must not make reliable frontal horizontals worse.
+    def horizontal_value(a):
+        v=a.get("horizontals") or {}; t=v.get("median_tilt_deg"); mad=v.get("weighted_mad_deg")
+        return float(t) if isinstance(t,(int,float)) and isinstance(mad,(int,float)) and mad<=1.0 and v.get("line_count",0)>=10 and v.get("spatial_x_span",0)>=.50 and v.get("spatial_y_span",0)>=.20 else None
+    hb,ha=horizontal_value(analysis),horizontal_value(after)
+    if scene.get("intent")=="FRONT_CANDIDATE" and hb is not None and (ha is None or abs(ha)>max(.55,abs(hb)+.20)):
+        return rgb16,_evidence("HOLD","FRONTAL_HORIZONTAL_RESIDUAL_REQUIRES_PROJECTIVE_CORRECTION",analysis)
+    changed=sum(float(np.abs(corrected[y:y+128].astype(np.int32)-rgb16[y:y+128].astype(np.int32)).sum()) for y in range(0,h,128))/(rgb16.size*65535.0)
     if changed<.003:
         return rgb16,_evidence("HOLD","INSUFFICIENT_MEASURABLE_PIXEL_CHANGE",analysis)
     result=_evidence("APPLIED",None,analysis)
@@ -127,6 +134,7 @@ def apply(rgb16, analysis):
         "invalid_border_fraction":round(float(invalid),7),
         "changed_mean_absolute_fraction":round(changed,7),
         "vertical_lines_after":after.get("vertical_inlier_count"),
+        "horizontal_residual_before_deg":hb,"horizontal_residual_after_deg":ha,
         "affine_matrix":[[round(float(c),9) for c in row] for row in m],
         "operations":[{"op":"AUTOMATIC_CAMERA_ROLL_LEVEL","angle_deg":round(float(angle),5),
                        "geometric_crop_zoom":round(float(zoom),6),
