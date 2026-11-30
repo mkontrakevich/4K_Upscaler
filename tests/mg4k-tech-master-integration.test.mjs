@@ -195,11 +195,11 @@ test("unknown optional balance allows one explicit attempt; confirmed exhaustion
 
 test("portrait lock routes complete source to non-generative processor and requires matching proof",()=>{
  assert.ok(main.includes('id="portrait-lock-toggle"'));
- assert.ok(main.includes('form.append("mode",portrait?"portrait_lock":"generative")'));
- assert.ok(main.includes('if(portrait)form.append("prompt","");else form.append("prompt",currentPrompt)'));
+ assert.ok(main.includes('form.append("mode",text?"text_lock":portrait?"portrait_lock":"generative")'));
+ assert.ok(main.includes('if(protectedSource)form.append("prompt","");else form.append("prompt",currentPrompt)'));
  assert.ok(worker.includes('requirePortrait && health.portrait_lock_version!==1'));
- assert.ok(worker.includes('portraitProofValid(job.validation,job.source_sha256,job.result_checksum_sha256)'));
- assert.ok(worker.includes('portraitProofValid(validation,job.source_sha256,checksum)'));
+ assert.ok(worker.includes('protectedProofValid(job.mode,job.validation,job.source_sha256,job.result_checksum_sha256)'));
+ assert.ok(worker.includes('protectedProofValid(job.mode,validation,job.source_sha256,checksum)'));
  const processor=readFileSync("cloud_processor_service.py","utf8");
  const start=processor.indexOf("def _process_portrait_job"),end=processor.indexOf("def _process_job",start);
  const route=processor.slice(start,end);
@@ -238,3 +238,25 @@ test("portrait lock routes complete source to non-generative processor and requi
  assert.ok(ui.includes('collapse(shell.querySelector(".log-panel"),"Журнал обработки")'));
  assert.ok(css.includes(".mg4k-embedded main>h1"));
  });
+
+test("hard text lock bypasses generation and requires an exact resample proof",()=>{
+ const processor=readFileSync("cloud_processor_service.py","utf8");
+ assert.ok(main.includes('form.append("text_lock_policy","strict-v1")'));
+ assert.ok(main.includes('visible.add("text_signage")'));
+ assert.ok(main.includes('recommended.has("text_signage")?"hard":"soft"'));
+ assert.ok(worker.includes('text_lock_requires_source_mode'));
+ assert.ok(worker.includes('requireText && health.text_lock_version!==1'));
+ assert.ok(worker.includes('source_resample_exact'));
+ assert.ok(processor.includes('if job.get("mode") == "text_lock":'));
+ assert.ok(processor.includes('text_master(source_path, candidate) if text else portrait_master'));
+ const start=worker.indexOf("function protectedSourceMode("),end=worker.indexOf("function sanitizeProviderCostSummary(",start);
+ const get=new Function(worker.slice(start,end)+";return {textProofValid,protectedProofValid};");
+ const {textProofValid,protectedProofValid}=get();
+ const source="a".repeat(64),result="b".repeat(64);
+ const validation={passed:true,decision:"TEXT_SOURCE_LOCK_PASS",checks:Object.fromEntries(["full_frame_dimensions","aspect_preserved","pixel_mode_preserved","source_color_profile_preserved","lossless_png","source_resample_exact"].map(x=>[x,true])),text_lock:{version:1,method:"full_frame_source_only_bicubic",no_crop:true,no_geometry_warp:true,no_generative_pixels:true,no_colorization:true,human_visual_qa_required:true,source_sha256:source,result_sha256:result}};
+ assert.equal(textProofValid(validation,source,result),true);
+ assert.equal(protectedProofValid("text_lock",validation,source,result),true);
+ assert.equal(textProofValid(validation,source,"c".repeat(64)),false);
+ assert.equal(textProofValid({...validation,checks:{...validation.checks,source_resample_exact:false}},source,result),false);
+ assert.equal(protectedProofValid("portrait_lock",validation,source,result),false);
+});
