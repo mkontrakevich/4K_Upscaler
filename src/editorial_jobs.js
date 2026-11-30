@@ -232,7 +232,7 @@ async function availability(env,job) {
   let processing=null;
   if(processObject){try{processing=await processObject.json()}catch{}}
   const autoHold=!!(job.correction_plan&&processing?.status==="HOLD");
-  const revision=q?await revisionLink(env,job.job_id):null;
+  const revision=await revisionLink(env,job.job_id);
   const isRaw=job.mime==="application/x-camera-raw";
   const previewStateObject=isRaw?await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"preview-state.json")):null;
   let previewState=null;
@@ -246,6 +246,23 @@ async function availability(env,job) {
     previewHead.customMetadata?.source_sha256===job.source_sha256&&
     previewHead.checksums?.sha256&&hex(previewHead.checksums.sha256)===previewState.preview_sha256);
   return {q,d,approved,imported,processing,revision,autoHold,previewReady,previewState};
+}
+// A successful TIFF readback is not proof of corrected camera geometry.
+function measuredGeometryHold(q){
+  if(!q||q.correction?.perspective_corrected===true)return false;
+  const a=q.auto_geometry_analysis,v=a?.verticals;
+  const intent=a?.scene?.intent;
+  if(!["ANGLE","FRONT_CANDIDATE"].includes(intent)||v?.status!=="CANDIDATE_FOR_VALIDATION")return false;
+  return Number.isFinite(v.median_tilt_deg)&&Math.abs(v.median_tilt_deg)>.55&&
+    q.auto_geometry_correction?.status!=="APPLIED"&&q.auto_vertical_perspective_correction?.status!=="APPLIED";
+}
+function canGeometryRetry(job,a){
+  if(a.revision||a.approved||(job.revision_num||1)>=12)return false;
+  if(a.autoHold&&job.correction_plan?.type==="GEOMETRY_FACADE_QUAD_V1")return true;
+  if(!a.q)return false;
+  if(a.d&&!(a.d.decision==="REWORK_REQUESTED"&&a.d.categories?.length===1&&a.d.categories[0]==="geometry"))return false;
+  return measuredGeometryHold(a.q)||(!a.d&&!a.q.auto_geometry_correction&&(job.revision_num||1)===1)||
+    (a.d?.decision==="REWORK_REQUESTED"&&a.q.auto_geometry_analysis?.scene?.intent==="ANGLE");
 }
 function sourceVerification(job,a){
   const q=a.q,checks=q?.qa_checks||{};
@@ -273,7 +290,7 @@ function sourceVerification(job,a){
       autoPerspective?"AUTO_PERSPECTIVE_PENDING_HUMAN_QA":
       autoLevelled?"AUTO_LEVELLED_PENDING_HUMAN_QA":
       autoOptics?"AUTO_OPTICS_PENDING_HUMAN_QA":
-      geometryUnchanged?"PASS":q?"NOT_CONFIRMED":"PENDING",
+      geometryUnchanged?(measuredGeometryHold(q)?"GEOMETRY_HOLD":"PASS"):q?"NOT_CONFIRMED":"PENDING",
     mime:job.mime,source_bytes:job.source_bytes,
     source_sha256:job.source_sha256,
     source_kind:q?.source_kind||"RASTER",
@@ -369,11 +386,11 @@ function state(job,a) {
     error:a.processing?.error||null,
     technical_master_ready:!!a.q,technical_qa:a.q?{master_sha256:a.q.master_sha256,master_bytes:a.q.master_bytes,bit_depth:16,HDR_applied:false,source_kind:a.q.source_kind||"RASTER"}:null,
     locks:job.locks,approval:a.d?{decision:a.d.decision,at:a.d.at}:null,
-    can_approve:!!a.q&&!a.d,can_reject:!!a.q&&!a.d,
+    can_approve:!!a.q&&!a.d&&!measuredGeometryHold(a.q),can_reject:!!a.q&&!a.d,
     can_rework:!!a.q&&!a.d,
     can_upload_revision:(a.d?.decision==="REWORK_REQUESTED"||a.autoHold)&&!a.revision,
-    can_auto_geometry_reprocess:!!a.q&&!a.q.auto_geometry_correction&&
-      !a.d&&!a.revision&&(job.revision_num||1)===1,
+    geometry_hold:measuredGeometryHold(a.q),
+    can_auto_geometry_reprocess:canGeometryRetry(job,a),
     can_geometry_rework:!!a.q&&!a.revision&&(
       !a.d||(a.d.decision==="REWORK_REQUESTED"&&
       a.d.categories?.length===1&&a.d.categories[0]==="geometry")),
@@ -566,9 +583,8 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
   if(path==="/api/editorial/job/auto-geometry"&&method==="POST"){
     // Non-destructive, no control points or rejection of the existing V1.
     // Create one independently reviewed child from the immutable source.
-    if(!a.q||a.q.auto_geometry_correction||a.d||a.revision||
-       (job.revision_num||1)!==1)
-      return json({error:"auto_geometry_requires_legacy_V1_pending_QA"},409);
+    if(!canGeometryRetry(job,a))
+      return json({error:"auto_geometry_retry_not_eligible"},409);
     if((job.revision_num||1)>=12)return json({error:"revision_limit_reached"},409);
     if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"technical_workflow_missing"},503);
     const version=(job.revision_num||1)+1;
@@ -582,7 +598,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       schema:2,type:"AUTO_GEOMETRY_REPROCESS_V1",
       job_id:child.job_id,revision_num:version,
       source_sha256:job.source_sha256,source_unchanged:true,
-      original_master_sha256:a.q.master_sha256,
+      original_master_sha256:a.q?.master_sha256||job.correction_plan?.parent_master_sha256||null,
       parent_decision_mutated:false,
       created_at:new Date().toISOString()
     };
@@ -622,6 +638,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     if(a.revision)return json({error:"revision_already_created",job_id:a.revision.job_id},409);
     let input;try{input=await request.json()}catch{return json({error:"invalid_geometry_input"},400)}
     const automatic=input?.anchor_mode==="AUTO_FRONT";
+    if(automatic&&a.q.auto_geometry_analysis?.scene?.intent==="ANGLE")return json({error:"angle_requires_camera_geometry_reprocess"},409);
     if(automatic?input.frontality_requested!==true:input?.facade_assumption_confirmed!==true)
       return json({error:automatic?"explicit_frontality_request_required":"rectangular_planar_facade_confirmation_required"},422);
     if(firstGeometryReturn&&(
@@ -871,6 +888,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       return json({error:"visual_QA_checklist_required"},400);
     if(a.d)return json(a.d.decision===input.decision?{ok:true,idempotent:true,decision:a.d.decision}:{error:"decision_already_recorded"},a.d.decision===input.decision?200:409);
     if(!a.q)return json({error:"technical_master_not_ready_or_failed_QA"},409);
+    if(input.decision==="APPROVED"&&measuredGeometryHold(a.q))return json({error:"geometry_correction_HOLD"},409);
     if(input.master_sha256!==a.q.master_sha256)return json({error:"master_hash_mismatch"},409);
     const d={schema:1,job_id:id,decision:input.decision,source_sha256:job.source_sha256,
       master_sha256:a.q.master_sha256,at:new Date().toISOString(),owner_session_id:owner.session.id,
