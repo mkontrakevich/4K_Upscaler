@@ -258,6 +258,7 @@ function measuredGeometryHold(q){
 }
 function canGeometryRetry(job,a){
   if(a.revision||a.approved||(job.revision_num||1)>=12)return false;
+  if(!a.q&&job.parent_job_id&&["HOLD","FAILED"].includes(a.processing?.status))return true;
   if(a.autoHold&&job.correction_plan?.type==="GEOMETRY_FACADE_QUAD_V1")return true;
   if(!a.q)return false;
   if(a.d&&!(a.d.decision==="REWORK_REQUESTED"&&a.d.categories?.length===1&&a.d.categories[0]==="geometry"))return false;
@@ -390,7 +391,8 @@ function state(job,a) {
     technical_master_ready:!!a.q,technical_qa:a.q?{master_sha256:a.q.master_sha256,master_bytes:a.q.master_bytes,bit_depth:16,HDR_applied:false,source_kind:a.q.source_kind||"RASTER"}:null,
     locks:job.locks,approval:a.d?{decision:a.d.decision,at:a.d.at}:null,
     can_approve:!!a.q&&!a.d&&!measuredGeometryHold(a.q),can_reject:!!a.q&&!a.d,
-    can_rework:!!a.q&&!a.d,
+    can_rework:!!a.q&&!a.revision&&!a.approved&&(!a.d||a.d.decision==="REWORK_REQUESTED")&&(job.revision_num||1)<12,
+    can_retry_rework:!!a.q&&!a.revision&&a.d?.decision==="REWORK_REQUESTED"&&(job.revision_num||1)<12,
     can_upload_revision:(a.d?.decision==="REWORK_REQUESTED"||a.autoHold)&&!a.revision,
     geometry_hold:measuredGeometryHold(a.q),
     can_auto_geometry_reprocess:canGeometryRetry(job,a),
@@ -470,13 +472,30 @@ export async function verifyEditorialArtisticInput(env,id,bearer,bytes){
 }
 
 export async function editorialJobApi(request,env,url,authorizeSession) {
-  const path=url.pathname,method=request.method.toUpperCase();
+  let path=url.pathname;const method=request.method.toUpperCase();
   const id=url.searchParams.get("job")||"";
   if(!env.TROPICANA_EDITORIAL_R2)return json({error:"r2_missing"},503);
   const owner=await owned(request,env,url,authorizeSession,id);
   if(!owner)return json({error:"job_not_found_or_unauthorized"},404);
   const {job}=owner;
   const a=await availability(env,job);
+  let retrySelection=null;
+  // Retry an unlaunched return with an explicitly selected supported correction.
+  // The original decision remains immutable; the selected request is recorded in the child revision link.
+  if(path==="/api/editorial/job/rework/retry"&&method==="POST"){
+    if(!a.q||a.d?.decision!=="REWORK_REQUESTED"||a.revision||a.approved||(job.revision_num||1)>=12)
+      return json({error:"rework_retry_not_eligible"},409);
+    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
+    const cats=input?.categories,note=String(input?.note||"").trim();
+    if(!Array.isArray(cats)||!cats.length||new Set(cats).size!==cats.length||note.length<12||note.length>2000||input.master_sha256!==a.q.master_sha256)
+      return json({error:"structured_rework_remarks_required"},422);
+    const geometry=cats.length===1&&cats[0]==="geometry";
+    if(!geometry&&!cats.every(c=>c==="exposure"||c==="color"))return json({error:"choose_geometry_or_light_color",message:"Выберите геометрию отдельно либо свет и цвет. Детализация и материалы требуют отдельной проверки."},422);
+    retrySelection={categories:[...cats],note,at:new Date().toISOString()};
+    a.d={...a.d,categories:[...cats],note};
+    path=geometry?(canGeometryRetry(job,a)?"/api/editorial/job/auto-geometry":"/api/editorial/job/rework/geometry"):"/api/editorial/job/rework/auto";
+    request=new Request(request.url,{method:"POST",headers:request.headers,body:JSON.stringify({anchor_mode:"AUTO_FRONT",frontality_requested:true})});
+  }
 
   if(path==="/api/editorial/job/status"&&method==="GET")return json(state(job,a));
   if(path==="/api/editorial/job/diagnostics"&&method==="GET"){
@@ -603,6 +622,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       source_sha256:job.source_sha256,source_unchanged:true,
       original_master_sha256:a.q?.master_sha256||job.correction_plan?.parent_master_sha256||null,
       parent_decision_mutated:false,
+      ...(retrySelection?{retry_selection:retrySelection}:{}),
       created_at:new Date().toISOString()
     };
     const result=await env.TROPICANA_EDITORIAL_R2.put(
@@ -709,7 +729,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       source_sha256:job.source_sha256,source_unchanged:true,
       correction_type:plan.type,anchor_mode:automatic?"AUTO_FRONT":"HUMAN",source_quad_norm:plan.source_quad_norm,
       parent_master_sha256:returnRecord.master_sha256,remarks_sha256:noteHash,
-      rework_decision_at:returnRecord.at,created_at:new Date().toISOString()};
+      rework_decision_at:returnRecord.at,...(retrySelection?{retry_selection:retrySelection}:{}),created_at:new Date().toISOString()};
     const written=await env.TROPICANA_EDITORIAL_R2.put(
       key(id,"rework/revision.json"),JSON.stringify(link),{
         onlyIf:new Headers({"If-None-Match":"*"}),
@@ -771,7 +791,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       source_sha256:job.source_sha256,source_unchanged:true,
       correction_type:plan.type,correction_categories:plan.categories,
       remarks_sha256:noteHash,parent_master_sha256:a.d.master_sha256,
-      rework_decision_at:a.d.at,created_at:new Date().toISOString()};
+      rework_decision_at:a.d.at,...(retrySelection?{retry_selection:retrySelection}:{}),created_at:new Date().toISOString()};
     const written=await env.TROPICANA_EDITORIAL_R2.put(
       key(id,"rework/revision.json"),JSON.stringify(link),{
       onlyIf:new Headers({"If-None-Match":"*"}),
