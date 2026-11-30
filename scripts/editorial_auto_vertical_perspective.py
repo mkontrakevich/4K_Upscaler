@@ -154,10 +154,21 @@ def apply(rgb16, analysis):
         base["reason"] = evidence.get("reason", "VERTICAL_VP_UNAVAILABLE")
         return rgb16, base
 
-    # A very remote VP means vertical convergence is already negligible.
+    # A distant VP means weak convergence, NOT an upright camera. Use the
+    # actual measured pixel-space tilt and spread before accepting identity.
     vx, vy = vp
-    if abs(vy - 0.5) > 9.0:
+    before = analysis.get("verticals") or {}
+    tilt = before.get("median_tilt_deg")
+    mad = before.get("weighted_mad_deg")
+    remote = abs(vy - 0.5) > 9.0
+    base["evidence"]["remote_vp"] = remote
+    base["evidence"]["measured_tilt_deg"] = tilt
+    base["evidence"]["measured_mad_deg"] = mad
+    if remote and before.get("status") == "NO_CHANGE_NEEDED" and isinstance(tilt,(int,float)) and isinstance(mad,(int,float)) and abs(tilt)<=0.45 and mad<=0.65:
         base.update({"status": "NO_CHANGE_NEEDED", "reason": "VERTICALS_ALREADY_EFFECTIVELY_PARALLEL"})
+        return rgb16, base
+    if remote and (before.get("status") not in ("NO_CHANGE_NEEDED","CANDIDATE_FOR_VALIDATION") or not isinstance(tilt,(int,float)) or not isinstance(mad,(int,float)) or not math.isfinite(tilt) or not math.isfinite(mad)):
+        base["reason"] = "REMOTE_VP_VERTICAL_MEASUREMENTS_UNCERTAIN"
         return rgb16, base
 
     hbase, reason = _pixel_homography(w, h, vp)
@@ -251,7 +262,10 @@ def apply(rgb16, analysis):
                     "measured_residual_after_deg": round(float(residual), 5),
                 })
 
-    if not isinstance(residual, (int, float)) or not math.isfinite(float(residual)) or abs(float(residual)) > 0.45:
+    if (not isinstance(residual, (int, float)) or not math.isfinite(float(residual)) or abs(float(residual)) > 0.45 or
+        int(after.get("vertical_inlier_count") or 0) < 6 or
+        (remote and abs(float(tilt)) > .45 and abs(float(residual)) >= abs(float(tilt)) * .65)):
+
         base["reason"] = "VERTICAL_PERSPECTIVE_POST_QA_FAILED"
         base["candidate_crop_zoom"] = round(zoom, 6)
         base["candidate_crop_area_fraction"] = round(crop, 7)
@@ -266,9 +280,10 @@ def apply(rgb16, analysis):
         }
         return rgb16, base
 
-    changed = float(np.mean(np.abs(corrected.astype(np.int32) - rgb16.astype(np.int32))) / 65535.0)
+    # Bound temporary allocations even on >16 MP originals.
+    changed = sum(float(np.abs(corrected[y:y+128].astype(np.int32) - rgb16[y:y+128].astype(np.int32)).sum(dtype=np.float64)) for y in range(0,h,128))/(rgb16.size*65535.0)
     if changed < 0.002:
-        base.update({"status": "NO_CHANGE_NEEDED", "reason": "VERTICAL_PERSPECTIVE_CHANGE_BELOW_SIGNIFICANCE"})
+        base.update({"status": "HOLD" if isinstance(tilt,(int,float)) and abs(tilt)>.45 else "NO_CHANGE_NEEDED", "reason": "VERTICAL_PERSPECTIVE_CHANGE_BELOW_SIGNIFICANCE"})
         return rgb16, base
 
     base.update({
