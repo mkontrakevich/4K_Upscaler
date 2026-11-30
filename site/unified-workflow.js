@@ -27,17 +27,18 @@ status.append(guide,tag,detail,meter,percent);
 const KEY="mg4k.unified.stage.v1";
 let importing=false,activeStage="tech",stage=0,scene=null,portrait=false;
 function sceneLabel(type){const t=String(type||"").toLowerCase();return /portrait|портрет/.test(t)?"Портрет":/arch|interior|building/.test(t)?"Архитектура":/product|food|object/.test(t)?"Предметы":t?"Сцена":""}
-function updateStage(i,{message="",progress=null}={}){
+function updateStage(i,{message="",progress=null,indeterminate=false,guideText=null}={}){
  stage=i;
  nav.querySelectorAll(".workflow-step").forEach((el,j)=>{
   el.classList.toggle("ready",j<i);el.classList.toggle("active",j===i);
   if(j===i)el.setAttribute("aria-current","step");else el.removeAttribute("aria-current");
   el.disabled=!(j<=1||(j===2&&!!window.MG4KGetCurrentSource?.()));
  });
- guide.textContent=hints[i];tag.textContent=i>=2&&scene?(portrait?"Портрет · защита лица":sceneLabel(scene)):"";tag.hidden=!tag.textContent;
+ guide.textContent=guideText||hints[i];tag.textContent=i>=2&&scene?(portrait?"Портрет · защита лица":sceneLabel(scene)):"";tag.hidden=!tag.textContent;
  detail.textContent=message;detail.hidden=!message;
- meter.hidden=typeof progress!=="number";percent.hidden=meter.hidden;
- if(!meter.hidden){meter.value=Math.max(0,Math.min(100,progress));percent.textContent=Math.round(meter.value)+"%";}
+ meter.hidden=typeof progress!=="number"&&!indeterminate;percent.hidden=typeof progress!=="number";
+ if(indeterminate&&typeof progress!=="number")meter.removeAttribute("value");
+ else if(!meter.hidden){meter.value=Math.max(0,Math.min(100,progress));percent.textContent=Math.round(meter.value)+"%";}
 }
 function collapse(panel,title){
  if(!panel)return;const box=document.createElement("details");box.className="studio-disclosure";
@@ -106,7 +107,7 @@ async function handoff(id){
 window.addEventListener("message",event=>{
  if(event.origin!==location.origin||event.source!==frame.contentWindow)return;
  if(event.data?.type==="MG4K_TECH_APPROVED"){handoff(String(event.data.jobId||""));return;}
- if(event.data?.type==="MG4K_TECH_STATE"&&activeStage==="tech"&&!importing){const d=event.data;updateStage(d.jobId?1:0,{message:d.error||(["QUEUED","PROCESSING","TECHNICAL_QA_PENDING"].includes(d.status)?"Техническая обработка…":""),progress:typeof d.progress==="number"?d.progress:null});}
+ if(event.data?.type==="MG4K_TECH_STATE"&&activeStage==="tech"&&!importing){const d=event.data;updateStage(d.jobId?1:0,{message:d.error||"",guideText:d.label||null,progress:typeof d.progress==="number"?d.progress:null,indeterminate:d.indeterminate===true});}
 });
 document.addEventListener("click",event=>{
  const a=event.target.closest("a");if(!a)return;const url=new URL(a.href,location.href);
