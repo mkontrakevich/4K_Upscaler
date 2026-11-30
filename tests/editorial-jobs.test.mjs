@@ -761,3 +761,49 @@ test("explicit automatic frontality creates an immutable-source job without pret
  assert.equal(pending.can_handoff,false);
  assert.equal(pending.can_approve,false);
 });
+
+test("measured angled geometry HOLD cannot be approved and can be reprocessed from original",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ const prefix="tropicana-park/editorial-jobs/";
+ const key=prefix+job.job_id+"/technical/qa.json";
+ const q=await (await h.r2.get(key)).json();
+ q.auto_geometry_analysis={status:"OBSERVATION_ONLY",scene:{intent:"ANGLE"},verticals:{status:"CANDIDATE_FOR_VALIDATION",median_tilt_deg:-1.1791}};
+ q.auto_geometry_correction={...q.auto_geometry_correction,status:"HOLD",reason:"INDEPENDENT_VERTICAL_SUPPORT_INSUFFICIENT"};
+ q.auto_vertical_perspective_correction={...q.auto_vertical_perspective_correction,status:"NO_CHANGE_NEEDED"};
+ q.qa_checks={...q.qa_checks,AUTO_GEOMETRY_CORRECTED:"HOLD",AUTO_VERTICAL_PERSPECTIVE_CORRECTED:"NO_CHANGE_NEEDED"};
+ await h.r2.put(key,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});
+ const status=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(status.geometry_hold,true);
+ assert.equal(status.source_verification.geometry_preservation,"GEOMETRY_HOLD");
+ assert.equal(status.can_approve,false);
+ assert.equal(status.can_auto_geometry_reprocess,true);
+ assert.equal((await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS})).status,409);
+ const launches=[];h.env.TROPICANA_TECH_WORKFLOW={async create(x){launches.push(x)}};
+ const uri="/api/editorial/job/auto-geometry?job="+job.job_id;
+ assert.equal((await h.call(uri,"POST",{},false)).status,404);
+ const res=await h.call(uri,"POST",{});
+ assert.equal(res.status,201);
+ const d=await res.json(),child=await (await h.r2.get(prefix+d.job_id+"/job.json")).json();
+ assert.equal(child.source_sha256,job.source_sha256);
+ assert.equal(child.source_key,job.source_key);
+ assert.equal(child.correction_plan,null);
+ assert.equal(launches.length,1);
+ assert.equal((await h.call(uri,"POST",{})).status,409);
+});
+
+test("old failed automatic facade version can retry without a master or reupload",async()=>{
+ const h=harness(),root=await intake(h);
+ const child=await createEditorialIntakeJob(h.env,h.session,{filename:root.filename,mime:root.mime,source_key:root.source_key,source_sha256:root.source_sha256,bytes:root.source_bytes,parent_job_id:root.job_id,root_job_id:root.job_id,revision_num:2,inherit_access_hash:root.access_hash,correction_plan:{type:"GEOMETRY_FACADE_QUAD_V1",anchor_mode:"AUTO_FRONT",parent_master_sha256:"b".repeat(64),categories:["geometry"]}});
+ const prefix="tropicana-park/editorial-jobs/";
+ await h.r2.put(prefix+child.job_id+"/processing-state.json",JSON.stringify({status:"HOLD",stage:"correction_hold",error:"CORRECTION_HOLD:multiple_architectural_directions_detected"}));
+ const status=await (await h.call("/api/editorial/job/status?job="+child.job_id)).json();
+ assert.equal(status.can_auto_geometry_reprocess,true);
+ h.env.TROPICANA_TECH_WORKFLOW={async create(x){}};
+ const res=await h.call("/api/editorial/job/auto-geometry?job="+child.job_id,"POST",{});
+ assert.equal(res.status,201);
+ const result=await res.json(),v3=await (await h.r2.get(prefix+result.job_id+"/job.json")).json();
+ assert.equal(v3.revision_num,3);
+ assert.equal(v3.source_sha256,root.source_sha256);
+ assert.equal(v3.source_key,root.source_key);
+ assert.equal(v3.correction_plan,null);
+});
