@@ -61,6 +61,8 @@ with tempfile.TemporaryDirectory() as tmp:
         if status["status"] in ("READY","FAILED"):
             break
     assert status["status"]=="READY",status
+    assert tech.geometry_policy_version()==2
+    assert json.loads((tech.ROOT/ID/"technical"/"qa.json").read_text())["geometry_policy_version"]==2
     marker=json.loads((tech.ROOT/ID/"progress.json").read_text(encoding="utf-8"))
     assert marker=={"job_id":ID,"stage":"master_verification","progress":90},marker
     proof=send("GET",ID,"qa")
