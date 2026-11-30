@@ -101,7 +101,7 @@ RULES:
 2. CAMERA and COMPOSITION are normally relevant to every image.
 3. If a building/exterior is visible, include GEOMETRY and ARCHITECTURE.
 4. If any facade cladding, paving, tile, lattice, perforation, relief, ornament, joint rhythm or other visible surface pattern exists, include TEXTURES and recommend HARD. A changed motif is factually wrong, not a creative refinement.
-5. Include TEXT_SIGNAGE only when visible text, logos, signs, numbers or markings matter.
+5. Include TEXT_SIGNAGE with HARD whenever any visible text, logo, sign, numbers, road marking or glyph-like symbol is present, even tiny, blurred or partially unreadable. Never omit it because it is not the main subject. If uncertain, include it conservatively.
 6. Include FACES_IDENTITY only when one or more recognizable human faces are visible.
 7. Include POSE_BODY / CLOTHING only when people are visually important enough that drift would matter.
 8. Include PRODUCTS only when a product/object is the primary subject.
@@ -150,7 +150,7 @@ function sanitizeSceneAnalysis(raw) {
       : "soft";
     relevant.push({
       id,
-      recommended_level: recommended,
+      recommended_level: id==="text_signage"?"hard":recommended,
       confidence: Math.max(0, Math.min(1, Number(item?.confidence || 0))),
       reason: String(item?.reason || "").slice(0, 300),
     });
@@ -415,6 +415,12 @@ function isArchiveImageKey(key) {
   return /\.(?:png|jpe?g|webp|avif|tiff?|heic|heif)$/i.test(String(key || ""));
 }
 
+function protectedSourceMode(mode){return mode==="portrait_lock"||mode==="text_lock";}
+function textProofValid(validation,sourceHash,resultHash){
+  const p=validation?.text_lock;
+  return validation?.passed===true&&validation?.decision==="TEXT_SOURCE_LOCK_PASS"&&p?.version===1&&p.method==="full_frame_source_only_bicubic"&&p.no_crop===true&&p.no_geometry_warp===true&&p.no_generative_pixels===true&&p.no_colorization===true&&p.human_visual_qa_required===true&&/^[a-f0-9]{64}$/.test(String(sourceHash||""))&&/^[a-f0-9]{64}$/.test(String(resultHash||""))&&p.source_sha256===sourceHash&&p.result_sha256===resultHash&&["full_frame_dimensions","aspect_preserved","pixel_mode_preserved","source_color_profile_preserved","lossless_png","source_resample_exact"].every(name=>validation.checks?.[name]===true)&&Object.values(validation.checks||{}).every(x=>x===true);
+}
+function protectedProofValid(mode,validation,sourceHash,resultHash){return mode==="text_lock"?textProofValid(validation,sourceHash,resultHash):portraitProofValid(validation,sourceHash,resultHash);}
 function portraitProofValid(validation,sourceHash,resultHash){
   const p=validation?.portrait_lock;
   return validation?.passed===true&&validation?.decision==="PORTRAIT_SOURCE_LOCK_PASS"&&p?.version===1&&p.no_crop===true&&p.no_geometry_warp===true&&p.no_generative_pixels===true&&p.no_colorization===true&&p.human_visual_qa_required===true&&/^[a-f0-9]{64}$/.test(String(sourceHash||""))&&/^[a-f0-9]{64}$/.test(String(resultHash||""))&&p.source_sha256===sourceHash&&p.result_sha256===resultHash&&["full_frame_dimensions","aspect_preserved","pixel_mode_preserved","source_color_profile_preserved","lossless_png","bounded_detail_delta"].every(name=>validation.checks?.[name]===true)&&Object.values(validation.checks||{}).every(x=>x===true);
@@ -706,10 +712,10 @@ async function recoverSessionResultFromR2(env, job) {
   const candidate = objects[0];
   const head = await env.TEMP_BUFFER_R7.head(candidate.key);
   if (!head) return job;
-  if(job.mode==="portrait_lock"&&!portraitProofValid(job.validation,job.source_sha256,head.customMetadata?.sha256))return job;
+  if(protectedSourceMode(job.mode)&&!protectedProofValid(job.mode,job.validation,job.source_sha256,head.customMetadata?.sha256))return job;
 
   job.result_key = candidate.key;
-  if(job.mode==="portrait_lock")job.result_checksum_sha256=head.customMetadata.sha256;
+  if(protectedSourceMode(job.mode))job.result_checksum_sha256=head.customMetadata.sha256;
   job.result_bytes = Number(candidate.size || head.size || 0);
   job.result_content_type = head.httpMetadata?.contentType || job.result_content_type || "application/octet-stream";
   job.result_persist_source = "r2_prefix_recovery";
@@ -750,8 +756,8 @@ async function persistArchiveAccessManifest(env, job) {
     access_hash: job.access_hash,
     filename: job.filename || null,
     mode:job.mode||null,
-    portrait_validation:job.mode==="portrait_lock"&&job.validation?.passed===true?job.validation:null,
-    portrait_approved:job.mode==="portrait_lock"&&job.decision==="approve"&&job.status==="done",
+    portrait_validation:protectedSourceMode(job.mode)&&job.validation?.passed===true?job.validation:null,
+    portrait_approved:protectedSourceMode(job.mode)&&job.decision==="approve"&&job.status==="done",
     source_sha256:job.source_sha256||null,
     updated_at: now(),
   }), {
@@ -782,11 +788,11 @@ async function recoverArchivedJobForAccess(env, jobId, token) {
   const finalKeys = imageObjects.filter(item => archiveKindFromKey(item.key, prefix) === "FINAL").map(item => item.key);
   const donorKeys = imageObjects.filter(item => archiveKindFromKey(item.key, prefix) === "DONOR_RAW").map(item => item.key);
   const resultKeys = imageObjects.filter(item => archiveKindFromKey(item.key, prefix) === "RESULT").map(item => item.key);
-  const latest = finalKeys[0] || resultKeys[0] || donorKeys[0] || (manifest.mode==="portrait_lock"?null:imageObjects[0]?.key) || null;
+  const latest = finalKeys[0] || resultKeys[0] || donorKeys[0] || (protectedSourceMode(manifest.mode)?null:imageObjects[0]?.key) || null;
   if (!latest) return null;
   const head = await env.TEMP_BUFFER_R7.head(latest);
-  if(manifest.mode==="portrait_lock"&&!portraitProofValid(manifest.portrait_validation,manifest.source_sha256,head?.customMetadata?.sha256))return null;
-  const status = finalKeys.length || (manifest.mode==="portrait_lock"&&manifest.portrait_approved===true) ? "done" : "review";
+  if(protectedSourceMode(manifest.mode)&&!protectedProofValid(manifest.mode,manifest.portrait_validation,manifest.source_sha256,head?.customMetadata?.sha256))return null;
+  const status = finalKeys.length || (protectedSourceMode(manifest.mode)&&manifest.portrait_approved===true) ? "done" : "review";
   const job = {
     id: jobId,
     session_id: manifest.session_id || null,
@@ -931,7 +937,7 @@ async function cleanupOrphanedR2(env) {
   console.log("MG4K_CLEANUP", { sessionsCleaned, objectsDeleted });
 }
 
-async function ensureCloudProcessor(env, origin, requirePortrait=false) {
+async function ensureCloudProcessor(env, origin, requirePortrait=false,requireText=false) {
   const processorToken = String(env.PROCESSOR_SHARED_SECRET || "").trim();
   const openRouterKey = String(env.OPENROUTER_API_KEY || "").trim();
 
@@ -1032,13 +1038,13 @@ async function ensureCloudProcessor(env, origin, requirePortrait=false) {
   await startWithCapacityRecovery();
   let { response: healthResponse, health } = await readHealth();
 
-  if (!healthResponse.ok || String(health.build_id || "") !== CONTAINER_BUILD_ID || (requirePortrait && health.portrait_lock_version!==1)) {
+  if (!healthResponse.ok || String(health.build_id || "") !== CONTAINER_BUILD_ID || (requirePortrait && health.portrait_lock_version!==1) || (requireText && health.text_lock_version!==1)) {
     await recycleCurrentInstance(`health_mismatch_upgrade_to_${CONTAINER_BUILD_ID}`);
     await startWithCapacityRecovery();
     ({ response: healthResponse, health } = await readHealth());
   }
 
-  if (!healthResponse.ok || String(health.build_id || "") !== CONTAINER_BUILD_ID || (requirePortrait && health.portrait_lock_version!==1)) {
+  if (!healthResponse.ok || String(health.build_id || "") !== CONTAINER_BUILD_ID || (requirePortrait && health.portrait_lock_version!==1) || (requireText && health.text_lock_version!==1)) {
     throw new Error(
       `container_build_mismatch:expected=${CONTAINER_BUILD_ID}:actual=${String(health.build_id || "unknown")}`
     );
@@ -1077,7 +1083,7 @@ function applyContainerState(job, state) {
 }
 
 async function storeContainerResult(env, container, job) {
-  if(job.mode==="portrait_lock")throw new Error("portrait_result_requires_verified_push");
+  if(protectedSourceMode(job.mode))throw new Error("portrait_result_requires_verified_push");
   const response = await container.fetch(new Request(`http://container/jobs/${job.id}/result`));
   if (!response.ok) {
     let detail = "";
@@ -1143,7 +1149,7 @@ async function storeContainerResult(env, container, job) {
 }
 
 async function dispatchJobToContainer(env, job, origin) {
-  const portrait=job.mode==="portrait_lock";
+  const portrait=protectedSourceMode(job.mode);
   const credit=portrait?{ok:true}:await providerCreditPreflight(env);
   if(!creditAllowsGeneration(credit)){
     job.status="failed";job.stage="provider_credit_hold";job.progress=0;
@@ -1161,7 +1167,7 @@ async function dispatchJobToContainer(env, job, origin) {
   job.credit_check_warning=credit.ok?null:credit.summary;
   job.credit_check_reason=credit.reason||null;
   job.credit_check_endpoint=credit.endpoint||null;
-  const container = portrait?await ensureCloudProcessor(env,origin,true):await ensureCloudProcessor(env, origin);
+  const container = portrait?await ensureCloudProcessor(env,origin,true,job.mode==="text_lock"):await ensureCloudProcessor(env, origin);
   const source = await env.TEMP_BUFFER_R7.get(job.source_key);
   if (!source) {
     throw new Error("source_missing_before_container_dispatch");
@@ -1559,9 +1565,10 @@ async function handleApi(request, env, ctx, url) {
     }
 
     const mode = String(form.get("mode") || "generative");
-    if(!["generative","portrait_lock"].includes(mode))return json({error:"unsupported_processing_mode"},400);
+    if(!["generative","portrait_lock","text_lock"].includes(mode))return json({error:"unsupported_processing_mode"},400);
     if(mode==="portrait_lock")locks={...locks,camera:"hard",faces_identity:"hard"};
-    let promptOverride = String(form.get("prompt") || "").trim();
+    if(mode==="text_lock")locks={...locks,camera:"hard",text_signage:"hard"};
+    let promptOverride = mode==="text_lock"?"":String(form.get("prompt") || "").trim();
     if (promptOverride.length > 30000) return json({ error: "prompt_too_long", max_chars: 30000 }, 413);
     const filename = cleanName(file.name || "source-image");
     const sourceKey = `sessions/${session.id}/jobs/${id}/source/${filename}`;
@@ -1570,7 +1577,7 @@ async function handleApi(request, env, ctx, url) {
     let editorialLineage=null;
     const editorialJobId=String(request.headers.get("x-editorial-job-id")||"");
     if(editorialJobId){
-      if(!["generative","portrait_lock"].includes(mode)||type!=="image/jpeg")
+      if(!["generative","portrait_lock","text_lock"].includes(mode)||type!=="image/jpeg")
         return json({error:"editorial_import_mode_or_type_invalid"},409);
       try{
         editorialLineage=await verifyEditorialArtisticInput(
@@ -1580,7 +1587,7 @@ async function handleApi(request, env, ctx, url) {
         return json({error:"editorial_import_contract_failed",
           reason:String(error?.message||error).slice(0,180)},409);
       }
-      if(mode==="portrait_lock"&&(editorialLineage.technical_geometry!=="IDENTITY_NO_CORRECTION"||!editorialLineage.technical_geometry_unchanged))
+      if((mode==="portrait_lock"||(mode==="text_lock"&&String(locks.faces_identity).toLowerCase()==="hard"))&&(editorialLineage.technical_geometry!=="IDENTITY_NO_CORRECTION"||!editorialLineage.technical_geometry_unchanged))
         return json({error:"PORTRAIT_TECH_GEOMETRY_HOLD",message:"TECH изменил геометрию кадра. Для защищённого портрета нужен мастер без пространственной коррекции."},409);
       locks={...locks,...editorialLineage.locks};
       if(mode==="portrait_lock")locks={...locks,camera:"hard",faces_identity:"hard"};
@@ -1794,7 +1801,7 @@ async function handleApi(request, env, ctx, url) {
     try { body = await request.json(); } catch {}
     const action = String(body.action || "").toLowerCase();
     if (!["approve", "reject", "skip"].includes(action)) return json({ error: "invalid_decision" }, 400);
-    if(action==="approve"&&job.mode==="portrait_lock"&&!portraitProofValid(job.validation,job.source_sha256,job.result_checksum_sha256))return json({error:"portrait_lock_qa_required"},409);
+    if(action==="approve"&&protectedSourceMode(job.mode)&&!protectedProofValid(job.mode,job.validation,job.source_sha256,job.result_checksum_sha256))return json({error:"portrait_lock_qa_required"},409);
 
     // The review pixels are already durable in R2. Container notification is
     // best-effort only, so a retired/stale Container can never hold the user's
@@ -1834,7 +1841,7 @@ async function handleApi(request, env, ctx, url) {
     }
 
     await writeJob(env, job);
-    if(job.mode==="portrait_lock")await persistArchiveAccessManifest(env,job);
+    if(protectedSourceMode(job.mode))await persistArchiveAccessManifest(env,job);
     return json({ ok: true, job: publicJob(job) });
   }
 
@@ -2183,8 +2190,8 @@ async function handleApi(request, env, ctx, url) {
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     const checksum = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
 
-    if(job.mode==="portrait_lock"){
-      if(!portraitProofValid(validation,job.source_sha256,checksum)||resultContentType!=="image/png"||providerCost?.provider!=="local"||providerCost?.request_count!==0||providerCost?.cost_usd!==0)return json({error:"portrait_lock_qa_required"},409);
+    if(protectedSourceMode(job.mode)){
+      if(!protectedProofValid(job.mode,validation,job.source_sha256,checksum)||resultContentType!=="image/png"||providerCost?.provider!=="local"||providerCost?.request_count!==0||providerCost?.cost_usd!==0)return json({error:"portrait_lock_qa_required"},409);
       if(requestedStatus==="done"&&(job.decision!=="approve"||job.result_checksum_sha256!==checksum))return json({error:"portrait_lock_explicit_approval_required"},409);
       if(!["review","done"].includes(requestedStatus))return json({error:"invalid_portrait_result_status"},400);
     }
@@ -2204,7 +2211,7 @@ async function handleApi(request, env, ctx, url) {
       },
     });
 
-    const archiveKind = requestedStatus === "review" ? (job.mode==="portrait_lock"?"RESULT":"DONOR_RAW") : "FINAL";
+    const archiveKind = requestedStatus === "review" ? (protectedSourceMode(job.mode)?"RESULT":"DONOR_RAW") : "FINAL";
     const archiveKey = await archiveBytes(env, {
       job,
       bytes,
@@ -2216,7 +2223,7 @@ async function handleApi(request, env, ctx, url) {
       persistSource: "container_push",
     });
     if (requestedStatus === "review") {
-      if(job.mode==="portrait_lock")job.archive_result_key=archiveKey;
+      if(protectedSourceMode(job.mode))job.archive_result_key=archiveKey;
       else job.archive_donor_keys = Array.from(new Set([...(job.archive_donor_keys || []), archiveKey]));
     } else {
       job.archive_final_key = archiveKey;
