@@ -109,7 +109,18 @@
 .yandex-link-row input{min-width:0;background:#071723;color:#eaf7ff;border:1px solid #31556d;padding:12px 13px;min-height:44px;font:14px/1.2 inherit}
 .yandex-browser{border:1px solid #28475c;background:#081b28;margin-top:10px}
 .yandex-browser-head{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid #203b4e}
-.yandex-files{max-height:310px;overflow:auto}
+.yandex-files{max-height:min(65vh,620px);overflow:auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:8px}
+.yandex-file.yandex-photo{display:flex;flex-direction:column;align-items:stretch;gap:7px;min-width:0;padding:7px;border:1px solid #28475c;border-radius:4px}
+.yandex-thumb{aspect-ratio:4/3;position:relative;display:grid;place-items:center;background:#06131d;overflow:hidden;border-radius:3px}
+.yandex-thumb img{width:100%;height:100%;position:absolute;inset:0;object-fit:contain}
+.yandex-thumb .thumb-empty{padding:8px;text-align:center;color:#8da6b6;font-size:11px}
+.yandex-thumb .thumb-label{position:absolute;bottom:4px;left:4px;background:#071723e8;color:#d4e5ef;padding:2px 5px;font-size:10px}
+.yandex-file.yandex-photo .file-kind{display:none}
+.yandex-file.yandex-photo[aria-pressed="true"]{border-color:#4bc5ea;box-shadow:0 0 0 1px #4bc5ea inset}
+.yandex-file.yandex-directory{grid-column:1/-1}
+.yandex-selection-preview{display:block;width:100%;max-height:180px;object-fit:contain;background:#06131d;margin-top:8px}
+.yandex-selection-preview[hidden]{display:none}
+@media(min-width:1200px){.workspace-primary .yandex-files{grid-template-columns:repeat(auto-fit,minmax(135px,1fr))}}
 .yandex-file{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;width:100%;padding:11px 12px;border:0;border-bottom:1px solid #173144;background:transparent;color:#dcecf6;text-align:left;cursor:pointer}
 .yandex-file:last-child{border-bottom:0}.yandex-file:hover{background:#0d2a3d}.yandex-file.selected{background:#12384d;box-shadow:inset 3px 0 0 #4bc5ea}
 .yandex-file strong{display:block;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -183,7 +194,7 @@
         <div id="yandex-files" class="yandex-files"></div>
       </div>
       <div id="yandex-selection" class="yandex-selection" hidden>
-        <div><span class="muted">Выбран оригинал</span><strong id="yandex-selected-name"></strong></div>
+        <div><span class="muted">Выбран оригинал</span><strong id="yandex-selected-name"></strong><img id="yandex-selected-preview" class="yandex-selection-preview" alt="Превью выбранной фотографии" referrerpolicy="no-referrer" hidden><span id="yandex-selected-preview-label" class="muted"></span></div>
         <button id="yandex-import" class="btn" type="button" disabled>Использовать этот файл</button>
       </div>
       <p id="yandex-status" class="muted" role="status"></p>
@@ -1189,7 +1200,20 @@ function resetYandexSelection(){
  e("yandex-selection").hidden=true;
  e("yandex-import").disabled=true;
  e("yandex-selected-name").textContent="";
- for(const node of e("yandex-files").querySelectorAll(".selected"))node.classList.remove("selected");
+ const img=e("yandex-selected-preview");img.hidden=true;img.removeAttribute("src");e("yandex-selected-preview-label").textContent="";
+ for(const node of e("yandex-files").querySelectorAll(".selected")){node.classList.remove("selected");node.setAttribute("aria-pressed","false");}
+}
+function makeYandexThumbnail(item){
+ const thumb=document.createElement("span");thumb.className="yandex-thumb";
+ const empty=document.createElement("span");empty.className="thumb-empty";empty.textContent="Превью недоступно";
+ const label=document.createElement("span");label.className="thumb-label";label.hidden=true;
+ const img=document.createElement("img");img.alt="";img.loading="lazy";img.decoding="async";img.referrerPolicy="no-referrer";img.hidden=true;
+ const urls=[...new Set([item.preview_url,item.paired_preview_url].filter(Boolean))];
+ let index=0;
+ const next=()=>{img.hidden=true;label.hidden=true;if(index>=urls.length){img.removeAttribute("src");empty.textContent="Превью недоступно";return;}empty.textContent="Загрузка…";img.src=urls[index++];};
+ img.addEventListener("load",()=>{img.hidden=false;empty.textContent="";label.textContent=img.src===item.paired_preview_url&&img.src!==item.preview_url?"Парный JPG":"";label.hidden=!label.textContent;});
+ img.addEventListener("error",next);
+ thumb.append(empty,img,label);next();return {thumb,img,label};
 }
 function renderYandexFolder(data){
  const list=e("yandex-files");list.replaceChildren();resetYandexSelection();
@@ -1209,6 +1233,8 @@ function renderYandexFolder(data){
    meta.textContent=item.type==="dir"?"Папка":[String(item.ext||"").toUpperCase(),humanBytes(item.size)].filter(Boolean).join(" · ");
    left.append(name,meta);
    const kind=document.createElement("span");kind.className="file-kind";kind.textContent=item.type==="dir"?"Открыть":"Выбрать";
+   let preview=null;
+   if(item.type==="file"){b.classList.add("yandex-photo");b.setAttribute("aria-pressed","false");preview=makeYandexThumbnail(item);b.append(preview.thumb);}else b.classList.add("yandex-directory");
    b.append(left,kind);
    b.addEventListener("click",()=>{
      if(item.type==="dir"){
@@ -1216,7 +1242,9 @@ function renderYandexFolder(data){
        openYandexFolder(item.path,false).catch(err=>e("yandex-status").textContent=String(err.message||err));
        return;
      }
-     resetYandexSelection();yandexSelected=item;b.classList.add("selected");
+     resetYandexSelection();yandexSelected=item;b.classList.add("selected");b.setAttribute("aria-pressed","true");
+     const chosen=e("yandex-selected-preview");
+     if(preview&&!preview.img.hidden&&preview.img.currentSrc){chosen.src=preview.img.currentSrc;chosen.hidden=false;e("yandex-selected-preview-label").textContent=preview.label.hidden?"": "Превью парного JPG; выбран RAW.";}
      e("yandex-selected-name").textContent=item.name;
      e("yandex-selection").hidden=false;e("yandex-import").disabled=false;
      e("yandex-status").textContent="Файл выбран. Он будет сохранён как исходник без изменения.";
