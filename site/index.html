@@ -2262,7 +2262,7 @@ async function prepareJob(forceNew=false){
   setStatus("Передаю исходник и LOCK-профиль во временную очередь Cloudflare…");
 
   if(!currentPrompt.trim())syncPromptFromLocks(true);
-  const form=new FormData();form.append("file",currentFile,currentFile.name);form.append("locks",JSON.stringify(locks));form.append("mode",text?selectedTextMode:portrait?"portrait_lock":"generative");form.append("text_lock_policy","strict-v1");if(textRegions.length)form.append("text_regions",JSON.stringify(textRegions));if(protectedSource&&selectedTextMode!=="selective_text_lock")form.append("prompt","");else form.append("prompt",currentPrompt);
+  const form=new FormData();form.append("file",currentFile,currentFile.name);form.append("locks",JSON.stringify(locks));form.append("mode",text?selectedTextMode:portrait?"portrait_lock":"generative");form.append("text_lock_policy","strict-v1");if(textRegions.length){form.append("text_regions",JSON.stringify(textRegions));form.append("text_regions_confirmed","1");}if(protectedSource&&selectedTextMode!=="selective_text_lock")form.append("prompt","");else form.append("prompt",currentPrompt);
   const item=currentSourceItem();
   if(item&&!item.pendingJobRequestId)item.pendingJobRequestId=crypto.randomUUID();
   const requestId=item?.pendingJobRequestId||crypto.randomUUID();
