@@ -862,3 +862,24 @@ test("revision progress comes from its own server state and never reaches 100 be
  assert.equal((await state()).progress,100);
  assert.equal((await state()).technical_master_ready,true);
 });
+
+test("frontal geometry return uses two-axis solver instead of repeating unchanged automatic pass",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ const prefix="tropicana-park/editorial-jobs/";
+ const p=prefix+job.job_id+"/technical/qa.json";
+ const qa=await (await h.r2.get(p)).json();
+ qa.auto_geometry_analysis={status:"OBSERVATION_ONLY",scene:{intent:"FRONT_CANDIDATE",confidence:.9253},vertical_inlier_count:21,verticals:{status:"CANDIDATE_FOR_VALIDATION",median_tilt_deg:-.625,weighted_mad_deg:.4982}};
+ qa.auto_geometry_correction={...qa.auto_geometry_correction,status:"HOLD",reason:"CAMERA_ROLL_UNCERTAIN_OR_LARGE"};
+ await h.r2.put(p,JSON.stringify(qa));
+ const state=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(state.frontal_rework_available,true);
+ assert.equal(state.can_approve,false);
+ const input={decision:"REWORK_REQUESTED",master_sha256:sha,categories:["geometry"],note:"Исправить фронтальную перспективу"};
+ assert.equal((await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",input)).status,200);
+ h.env.TROPICANA_TECH_WORKFLOW={async create(){}};
+ const res=await h.call("/api/editorial/job/rework/retry?job="+job.job_id,"POST",input);
+ assert.equal(res.status,201);
+ const child=await(await h.r2.get(prefix+(await res.json()).job_id+"/job.json")).json();
+ assert.equal(child.correction_plan.anchor_mode,"AUTO_FRONT");
+ assert.equal(child.source_key,job.source_key);
+});
