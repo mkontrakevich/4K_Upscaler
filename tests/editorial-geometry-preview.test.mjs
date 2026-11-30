@@ -104,7 +104,7 @@ test("automatic-only primary UI: no accessible manual geometry control, live ser
  assert.doesNotMatch(html,/e\("intake-geometry-open"\)\.addEventListener\("click"/);
  assert.match(html,/e\("intake-geometry-panel"\)\.hidden=true/);
  assert.match(html,/id="intake-live-percent"/);
- assert.match(html,/e\("intake-live-percent"\)\.textContent=Math\.round\(bar\.value\)/);
+ assert.match(html,/out\.textContent=progress===null\?"":Math\.round\(progress\)/);
  assert.match(html,/id="intake-rework-progress" role="status" aria-live="polite"/);
  assert.match(html,/\[REDACTED\]/);
 });

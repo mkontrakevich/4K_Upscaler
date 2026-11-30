@@ -32,7 +32,12 @@ def sha(path: Path) -> str:
     return h.hexdigest()
 
 
-def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_plan: Path | None = None) -> dict:
+def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_plan: Path | None = None, progress_path: Path | None = None) -> dict:
+    def report(stage, percent):
+        if progress_path is not None:
+            tmp = progress_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"job_id":job_id,"stage":stage,"progress":percent}),encoding="utf-8")
+            tmp.replace(progress_path)
     if not UUID.fullmatch(job_id):
         raise ValueError("invalid_job_id")
     if not re.fullmatch(r"[0-9a-f]{64}", expected_sha, re.I):
@@ -41,6 +46,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         raise ValueError("source_missing_or_too_small")
     if sha(source) != expected_sha.lower():
         raise ValueError("source_sha256_mismatch")
+    report("source_decode", 25)
     encoded = np.fromfile(source, dtype=np.uint8)
     raster = cv2.imdecode(encoded, cv2.IMREAD_UNCHANGED)
     source_kind = "RASTER"
@@ -115,6 +121,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
     # verified optics -> camera geometry -> neutral exposure/color.
     # Every risky stage can HOLD independently without blocking safe stages.
     if correction_plan is None or automatic_front:
+        report("optics_correction", 35)
         try:
             from editorial_auto_optics import apply as auto_optics_apply
             rgb16, auto_optics = auto_optics_apply(rgb16, source, source_kind, source_metadata)
@@ -126,6 +133,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
                 "human_visual_QA":"PENDING"
             }
 
+    report("geometry_analysis", 45)
     # Geometry analysis is always based on the pixels that will enter geometry.
     try:
         from editorial_auto_perspective_analysis import analyze
@@ -140,6 +148,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         }
 
     if correction_plan is None or automatic_front:
+        report("geometry_correction", 55)
         from editorial_auto_roll_correction import apply as auto_roll
         rgb16, auto_geometry = auto_roll(rgb16, scene_analysis)
 
@@ -159,6 +168,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
                 "generative_processing":False, "human_visual_QA":"PENDING"
             }
 
+        report("photometric_correction", 70)
         try:
             from editorial_auto_photometry import apply as auto_photo
             rgb16, auto_photometry = auto_photo(rgb16, source_kind)
@@ -171,11 +181,13 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
             }
 
     if correction_plan is not None:
+        report("requested_correction", 75)
         if payload.get("type") == "GEOMETRY_FACADE_QUAD_V1":
             from editorial_facade_geometry import correct
         else:
             from editorial_deterministic_correction import correct
         rgb16, correction = correct(rgb16, payload)
+    report("master_encoding", 82)
     out.mkdir(parents=True, exist_ok=True)
     master = out / "master16.tif"
     preview = out / "fullres-preview.jpg"
@@ -214,6 +226,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         if not ok:
             raise ValueError("RAW_source_preview_encode_failed")
         source_preview.write_bytes(source_encoded.tobytes())
+    report("master_verification", 90)
     with tifffile.TiffFile(master) as check:
         page = check.pages[0]
         if page.shape != (height, width, 3) or page.dtype != np.uint16:
@@ -349,8 +362,9 @@ def main() -> None:
     p.add_argument("--job-id", required=True)
     p.add_argument("--source-sha256", required=True)
     p.add_argument("--correction-plan", type=Path, default=None)
+    p.add_argument("--progress-path", type=Path, default=None)
     args = p.parse_args()
-    print(json.dumps(prepare(args.input, args.out, args.job_id, args.source_sha256, args.correction_plan),
+    print(json.dumps(prepare(args.input, args.out, args.job_id, args.source_sha256, args.correction_plan, args.progress_path),
                      ensure_ascii=False, indent=2))
 
 

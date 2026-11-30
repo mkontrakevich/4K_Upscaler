@@ -160,6 +160,7 @@
 #intake-rework-remarks,#intake-revision-title,#intake-revision-panel>details,
 .qa-split-meta,.qa-split-range>span{display:none!important}
 #intake-message:empty,#intake-rework-progress:empty{display:none}
+#intake-progress{accent-color:#4bc5ea;display:block;margin:4px 0 12px;border-radius:4px;overflow:hidden}
 #intake-live-stage{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:#a9d3e6;margin:8px 0}
 #intake-rework-action,#intake-revision-panel,#intake-auto-panel{padding:0!important;border:0!important;margin:10px 0!important}
 #intake-rework-action button{width:100%}
@@ -738,9 +739,31 @@ function updateSourceVerification(data){
    (applied.length?"TECH MASTER автоматически исправил: "+applied.join(", ")+". ":"Отдельные технические этапы не потребовали безопасной коррекции. ")+
    "HOLD означает, что система не стала угадывать параметры. Перед утверждением сравните SOURCE / TECH MASTER в «Сплит» при 100% масштабе.";
 }
+let reworkSubmitting=false;
+function renderTechnicalProgress(data){
+ const revision=Number(data.revision_num||1);
+ const pending=reworkSubmitting;
+ const running=["QUEUED","PROCESSING","UPLOADING","TECHNICAL_QA_PENDING"].includes(data.status);
+ const failed=["HOLD","FAILED","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(data.status);
+ const finished=!!data.technical_master_ready&&!failed;
+ const bar=e("intake-progress"),line=e("intake-live-stage"),out=e("intake-live-percent");
+ const stages={revision_queued:"В очереди",queued:"В очереди",technical_dispatch:"Подготовка",source_receive:"Получение оригинала",waiting_for_processing_slot:"Ожидание процессора",technical_master:"Техническая обработка",source_decode:"Чтение оригинала",optics_correction:"Оптика",geometry_analysis:"Анализ геометрии",geometry_correction:"Коррекция геометрии",photometric_correction:"Свет и цвет",requested_correction:"Исправление замечаний",master_encoding:"Создание мастера",master_verification:"Проверка результата",master_storage:"Сохранение результата",technical_qa_ready:"Готово"};
+ const label=pending?"Доработка V"+(revision+1)+" · отправка замечаний":
+ (revision>1?"Доработка V"+revision+" · ":"")+(failed?"Остановлено":finished?"Готово":stages[data.stage]||"Обработка");
+ const progress=pending?null:finished?100:running&&Number.isFinite(data.progress)?Math.max(0,Math.min(99,data.progress)):null;
+ const visible=pending||running||finished||failed;
+ line.hidden=!visible;
+ e("intake-live-action").textContent=label;
+ out.textContent=progress===null?"":Math.round(progress)+"%";
+ if(!visible){bar.value=0;bar.hidden=true;}
+ else if(failed&&!pending){bar.hidden=true;}
+ else{bar.hidden=false;if(progress===null)bar.removeAttribute("value");else bar.value=progress;}
+ bar.title="Выполненные этапы, не прогноз времени";
+ if(studioEmbedded)window.parent.postMessage({type:"MG4K_TECH_STATE",jobId:data.job_id||intakeId,status:pending?"REWORK_SUBMITTING":data.status,stage:data.stage,revision:pending?revision+1:revision,label,progress,indeterminate:visible&&!failed&&progress===null,canStart:data.can_start_processing===true,canApprove:data.can_approve===true,error:data.error?String(data.error).slice(0,160):null},location.origin);
+}
 function setIntake(data){
  intakeState=data;
- if(studioEmbedded)window.parent.postMessage({type:"MG4K_TECH_STATE",jobId:data.job_id,status:data.status,stage:data.stage,progress:typeof data.progress==="number"?data.progress:null,canStart:data.can_start_processing===true,canApprove:data.can_approve===true,error:data.error?String(data.error).slice(0,160):null},location.origin);
+ renderTechnicalProgress(data);
  updateRawStages(data);
  intakeProof=data.technical_qa||null;
  e("intake-empty").hidden=true;
@@ -751,20 +774,6 @@ function setIntake(data){
  if(techTab)techTab.textContent="Tech V"+(data.revision_num||1);
  e("intake-status").textContent=readableStatus[data.status]||data.status||"Неизвестно";
  e("intake-stage").textContent=data.stage||"—";
- const bar=e("intake-progress");
- if(typeof data.progress==="number"&&Number.isFinite(data.progress)){
-  bar.hidden=false;bar.value=Math.max(0,Math.min(100,data.progress));
-  bar.title=data.progress+"% только технического этапа";
-   e("intake-live-percent").textContent=Math.round(bar.value)+"%";
-   e("intake-live-stage").hidden=false;
- }else{
-  bar.value=0;bar.hidden=true;
-  bar.title="Процент неизвестен; техническая обработка не начата";
-   e("intake-live-percent").textContent="";
-   e("intake-live-stage").hidden=true;
- }
- const stageNames={technical_dispatch:"Запуск обработки",technical_processing:"Обработка",technical_qa_ready:"Проверка завершена",correction_hold:"Коррекция остановлена",source_preview_ready:"Исходник готов",RAW_thumbnail_only:"Подготовка превью"};
- e("intake-live-action").textContent=stageNames[data.stage]||readableStatus[data.status]||"Обработка";
  e("intake-message").textContent=data.geometry_hold?"Геометрия не исправлена. Повторите коррекцию.":data.error?"Остановлено: "+String(data.error).slice(0,160):"";
  if(!intakeBusy)e("intake-rework-progress").hidden=true;
  e("intake-recheck-panel").hidden=data.can_recheck_integrity!==true;
@@ -879,10 +888,11 @@ async function recheckIntegrity(){
  }finally{intakeBusy=false;updateIntakeActions()}
 }
 
-function activateIntake(id){
+function activateIntake(id,revision=null){
  if(!/^[0-9a-f-]{36}$/i.test(id))return;
  intakeId=id;location.hash="intake="+encodeURIComponent(id);
- if(studioEmbedded)window.parent.postMessage({type:"MG4K_TECH_STATE",jobId:id,status:"SOURCE_RECEIVED",progress:null},location.origin);
+ reworkSubmitting=false;
+ renderTechnicalProgress({job_id:id,revision_num:revision||1,status:revision?"QUEUED":"SOURCE_RECEIVED",stage:revision?"revision_queued":"source_stored",progress:revision?0:null});
  e("intake-empty").hidden=true;
  if(jobToken(id))try{localStorage.setItem(lastJobStore,id)}catch{}
 
@@ -927,7 +937,7 @@ async function submitRework(){
  const lightColor=categories.every(x=>x==="exposure"||x==="color");
  if(!geometry&&!lightColor){hint.textContent="Выберите геометрию отдельно либо свет и цвет. Детализация и материалы пока не поддерживаются в TECH.";return;}
  const id=intakeId,token=jobToken(id),master=intakeProof.master_sha256;
- intakeBusy=true;updateIntakeActions();e("intake-rework-submit").disabled=true;
+ intakeBusy=true;reworkSubmitting=true;renderTechnicalProgress(intakeState);updateIntakeActions();e("intake-rework-submit").disabled=true;
  try{
   if(!intakeState.can_retry_rework){
    const res=await fetch(base+"/job/decision?job="+encodeURIComponent(id),{
@@ -944,8 +954,9 @@ async function submitRework(){
   if(!response.ok||!result.job_id)throw Error(result.message||result.error||"Не удалось создать новую версию");
   if(intakeId!==id)return;
   if(token)persistJobToken(result.job_id,token);
-  activateIntake(result.job_id);
+  activateIntake(result.job_id,result.revision_num);
  }catch(err){
+  reworkSubmitting=false;
   if(intakeId===id){await intakeStatus().catch(()=>{});e("intake-rework-form").hidden=false;hint.textContent="Доработка не запущена: "+String(err.message||err)+". Можно повторить запрос.";}
  }finally{intakeBusy=false;e("intake-rework-submit").disabled=false;updateIntakeActions()}
 }
@@ -1035,7 +1046,7 @@ async function automaticFrontRework(){
  if(!intakeId||!intakeState?.can_geometry_rework||intakeBusy)return;
  if(intakeState.can_auto_geometry_reprocess){await startAutoGeometryVersion();return;}
  const id=intakeId,token=jobToken(id);
- intakeBusy=true;updateIntakeActions();
+ intakeBusy=true;reworkSubmitting=true;renderTechnicalProgress(intakeState);updateIntakeActions();
  reworkProgress("Запуск коррекции перспективы…");
  try{
    const response=await fetch(base+"/job/rework/geometry?job="+encodeURIComponent(id),{
@@ -1048,17 +1059,17 @@ async function automaticFrontRework(){
    const data=await response.json().catch(()=>({}));
    if(!response.ok||!data.job_id)throw Error(data.error||"Не удалось создать новую версию");
    if(token)persistJobToken(data.job_id,token);
-   activateIntake(data.job_id);
+   activateIntake(data.job_id,data.revision_num);
    reworkProgress(data.workflow_started===false?"Коррекция не запущена":"Коррекция перспективы · в очереди");
  }catch(err){reworkProgress("HOLD: "+String(err.message||err));}
- finally{intakeBusy=false;updateIntakeActions();}
+ finally{if(reworkSubmitting){reworkSubmitting=false;if(intakeState)renderTechnicalProgress(intakeState);}intakeBusy=false;updateIntakeActions()}
 }
  async function submitGeometryCorrection(){
  if(!intakeId||!intakeState?.can_geometry_rework||geometryPoints.length!==4||
     !geometryPreviewReady||!e("intake-geometry-facade-check").checked)return;
  const id=intakeId,token=jobToken(id);
  const quad=geometryPoints.map(pair=>pair.map(x=>Number(x.toFixed(7))));
- intakeBusy=true;updateIntakeActions();e("intake-geometry-submit").disabled=true;
+ intakeBusy=true;reworkSubmitting=true;renderTechnicalProgress(intakeState);updateIntakeActions();e("intake-geometry-submit").disabled=true;
  reworkProgress("Отправляем контрольные точки. Ожидаем подтверждение запуска новой версии…");
  try{
   const response=await fetch(base+"/job/rework/geometry?job="+encodeURIComponent(id),{
@@ -1074,17 +1085,17 @@ async function automaticFrontRework(){
   if(!response.ok)throw Error(data.reason||data.error||"Геометрическая коррекция: HOLD");
   if(!data.job_id)throw Error("Не создано задание для геометрии");
   if(token)persistJobToken(data.job_id,token);
-  activateIntake(data.job_id);
+  activateIntake(data.job_id,data.revision_num);
    reworkProgress("Сервер принял запрос новой версии. Следите за фактическими этапами обработки и QA.");
  }catch(err){
   reworkProgress("Доработка остановлена (HOLD): "+String(err.message||err)+". Проверьте точки и повторите запуск.");
    e("intake-geometry-warning").textContent="HOLD: "+String(err.message||err);
- }finally{intakeBusy=false;updateIntakeActions()}
+ }finally{if(reworkSubmitting){reworkSubmitting=false;if(intakeState)renderTechnicalProgress(intakeState);}intakeBusy=false;updateIntakeActions()}
 }
 async function automaticRework(){
  if(!intakeId||!intakeState?.can_auto_rework)return;
  const parentId=intakeId,token=jobToken(parentId);
- intakeBusy=true;updateIntakeActions();
+ intakeBusy=true;reworkSubmitting=true;renderTechnicalProgress(intakeState);updateIntakeActions();
  e("intake-auto-rework").disabled=true;
  reworkProgress("Запрос технической коррекции отправляется. Ожидаем ответ сервера…");
  e("intake-auto-eligibility").textContent="Запускается техническая коррекция без OpenRouter. Cloudflare может учитывать вычислительные ресурсы...";
@@ -1096,13 +1107,13 @@ async function automaticRework(){
   if(!res.ok)throw Error(data.reason||data.error||"correction_HOLD");
   if(!data.job_id)throw Error("correction_job_missing");
   if(token)persistJobToken(data.job_id,token);
-  activateIntake(data.job_id);
+  activateIntake(data.job_id,data.revision_num);
    reworkProgress("Сервер принял запрос новой версии. Следите за фактическими этапами обработки и QA.");
  }catch(error){
    reworkProgress("Доработка остановлена (HOLD): "+String(error.message||error));
   e("intake-auto-eligibility").textContent="HOLD: "+String(error.message||error);
   e("intake-message").textContent="Техническая коррекция остановлена: "+String(error.message||error);
- }finally{intakeBusy=false;updateIntakeActions()}
+ }finally{if(reworkSubmitting){reworkSubmitting=false;if(intakeState)renderTechnicalProgress(intakeState);}intakeBusy=false;updateIntakeActions()}
 }
 async function uploadRevision(){
  if(!intakeId||!intakeState?.can_upload_revision)return;
@@ -1110,7 +1121,7 @@ async function uploadRevision(){
  if(!file||file.size>8*1024*1024)return reworkProgress("Выберите готовое исправленное изображение до 8 МБ либо используйте коррекцию по точкам.");
  const parentId=intakeId,parentToken=jobToken(parentId);
  const form=new FormData();form.append("file",file);
- intakeBusy=true;updateIntakeActions();
+ intakeBusy=true;reworkSubmitting=true;renderTechnicalProgress(intakeState);updateIntakeActions();
  reworkProgress("Загружаем готовый исправленный файл. Ожидаем подтверждение сервера…");
  try{
   const res=await fetch(base+"/job/revision?job="+encodeURIComponent(parentId),{
@@ -1118,10 +1129,10 @@ async function uploadRevision(){
   });
   const result=await res.json();if(!res.ok)throw Error(result.error||"revision upload failed");
   if(parentToken)persistJobToken(result.job_id,parentToken);
-  activateIntake(result.job_id);
+  activateIntake(result.job_id,result.revision_num);
    reworkProgress("Сервер принял запрос новой версии. Следите за фактическими этапами обработки и QA.");
  }catch(err){reworkProgress("Импорт остановлен: "+String(err.message||err));}
- finally{intakeBusy=false;updateIntakeActions()}
+ finally{if(reworkSubmitting){reworkSubmitting=false;if(intakeState)renderTechnicalProgress(intakeState);}intakeBusy=false;updateIntakeActions()}
 }
 async function intakeDecision(decision){
  if(!intakeProof?.master_sha256||!intakeId)return;
@@ -1397,7 +1408,7 @@ e("intake-auto-rework").addEventListener("click",automaticRework);
 async function startAutoGeometryVersion(){
  if(!intakeId||!intakeState?.can_auto_geometry_reprocess||intakeBusy)return;
  const current=intakeId,token=jobToken(current);
- intakeBusy=true;e("intake-geometry-start").disabled=true;
+ intakeBusy=true;reworkSubmitting=true;renderTechnicalProgress(intakeState);e("intake-geometry-start").disabled=true;
  e("intake-message").textContent="Автоматический анализ исходника: создание отдельного Tech Master без ручных точек…";
  try{
    const res=await fetch(base+"/job/auto-geometry?job="+encodeURIComponent(current),{
@@ -1407,10 +1418,10 @@ async function startAutoGeometryVersion(){
    if(!res.ok)throw Error(data.error||"Автоанализ не удалось запустить");
    if(!data.job_id)throw Error("Не создано новое задание");
    if(token)persistJobToken(data.job_id,token);
-   activateIntake(data.job_id);
+   activateIntake(data.job_id,data.revision_num);
  }catch(err){
    e("intake-message").textContent="HOLD: "+String(err.message||err);
- }finally{intakeBusy=false;updateIntakeActions()}
+ }finally{if(reworkSubmitting){reworkSubmitting=false;if(intakeState)renderTechnicalProgress(intakeState);}intakeBusy=false;updateIntakeActions()}
 }
 e("intake-geometry-start").addEventListener("click",startAutoGeometryVersion);
 e("intake-geometry-close").addEventListener("click",()=>{

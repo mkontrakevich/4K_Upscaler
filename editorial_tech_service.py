@@ -30,7 +30,15 @@ def _path(job_id: str)->Path:
 
 def _status(job_id: str)->dict:
     with MUTEX:
-        return dict(STATES.get(job_id) or {})
+        state=dict(STATES.get(job_id) or {})
+    if state.get("status")=="PROCESSING" and state.get("stage")=="technical_master":
+        try:
+            marker=json.loads((_path(job_id)/"progress.json").read_text(encoding="utf-8"))
+            if marker.get("job_id")==job_id and isinstance(marker.get("progress"),int) and 20<=marker["progress"]<=90:
+                state.update(stage=marker["stage"],progress=marker["progress"])
+        except (OSError,ValueError,KeyError):
+            pass
+    return state
 
 def _set(job_id: str,**values)->None:
     with MUTEX:
@@ -48,7 +56,7 @@ def _start_worker(job_id: str,filename: str,expected_sha: str)->None:
                 raise ValueError("source_sha256_mismatch")
             script=Path(__file__).resolve().parent/"scripts"/"editorial_raster_technical_master.py"
             cmd=[sys.executable,str(script),"--input",str(source),"--out",str(jobdir/"technical"),
-                 "--job-id",job_id,"--source-sha256",expected_sha]
+                 "--job-id",job_id,"--source-sha256",expected_sha,"--progress-path",str(jobdir/"progress.json")]
             correction_path=jobdir/"correction-plan.json"
             if correction_path.exists():
                 cmd+=["--correction-plan",str(correction_path)]

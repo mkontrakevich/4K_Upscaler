@@ -354,7 +354,9 @@ test("revised upload creates V2 with original+V1 immutable and repeats Tech QA b
  assert.equal(statusParent.status,"REVISION_CREATED");
  assert.equal(statusParent.next_revision_job_id,created.job_id);
  const statusChild=await (await h.call("/api/editorial/job/status?job="+created.job_id,"GET",null,false,job.job_token)).json();
- assert.equal(statusChild.status,"AWAITING_TECH_PROCESSING");
+ assert.equal(statusChild.status,"QUEUED");
+ assert.equal(statusChild.progress,0);
+ assert.equal(statusChild.can_start_processing,false);
  assert.equal(statusChild.can_approve,false);
  assert.equal(statusChild.parent_job_id,job.job_id);
  const source=await h.call("/api/editorial/job/source?job="+created.job_id,"GET",null,false,job.job_token);
@@ -839,4 +841,24 @@ test("mixed legacy return can be retried with a supported selection and V2 can b
  assert.equal(v3.revision_num,3);
  assert.equal(v3.source_sha256,v1.source_sha256);
  assert.equal(launch.length,2);
+});
+
+test("revision progress comes from its own server state and never reaches 100 before verified QA",async()=>{
+ const h=harness(),parent=await intake(h);
+ const child=await createEditorialIntakeJob(h.env,h.session,{filename:parent.filename,mime:parent.mime,source_key:parent.source_key,source_sha256:parent.source_sha256,bytes:parent.source_bytes,parent_job_id:parent.job_id,root_job_id:parent.job_id,revision_num:2,inherit_access_hash:parent.access_hash});
+ const url="/api/editorial/job/status?job="+child.job_id,key="tropicana-park/editorial-jobs/"+child.job_id+"/processing-state.json";
+ const state=async()=>await (await h.call(url)).json();
+ assert.equal((await state()).progress,0);
+ assert.equal((await state()).status,"QUEUED");
+ await h.r2.put(key,JSON.stringify({status:"PROCESSING",stage:"geometry_correction",progress:55}));
+ assert.equal((await state()).progress,55);
+ assert.equal((await state()).stage,"geometry_correction");
+ await h.r2.put(key,JSON.stringify({status:"TECHNICAL_QA_PENDING",stage:"master_storage",progress:100}));
+ assert.equal((await state()).progress,99);
+ assert.equal((await state()).technical_master_ready,false);
+ await h.r2.put(key,JSON.stringify({status:"HOLD",stage:"correction_hold",progress:null}));
+ assert.equal((await state()).progress,null);
+ await tech(h,child);
+ assert.equal((await state()).progress,100);
+ assert.equal((await state()).technical_master_ready,true);
 });

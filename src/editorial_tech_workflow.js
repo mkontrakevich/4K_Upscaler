@@ -350,8 +350,8 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
         const state=await step.do("technical-poll-"+n,async()=>{
           const p=await status(env,id);
           await update(env,id,{status:p.status==="READY"?"TECHNICAL_QA_PENDING":p.status,
-            stage:p.stage||"technical_processing",
-            progress:typeof p.progress==="number"?p.progress:null,
+            stage:p.status==="READY"?"master_verification":p.stage||"technical_processing",
+            progress:p.status==="READY"?94:typeof p.progress==="number"?Math.min(93,p.progress):null,
             message:p.status==="READY"?"Мастер готов, проверяем целостность.":"Техническая обработка без HDR."});
           return {status:p.status,error:p.error||null};
         });
@@ -368,6 +368,7 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
       }
       if(!ready)throw Error("technical_processing_timeout");
       const qa=await step.do("validate-technical-QA",()=>proof(env,id,job));
+      await update(env,id,{status:"TECHNICAL_QA_PENDING",stage:"master_storage",progress:97,message:"Сохраняю проверенный мастер."});
       const saved=await step.do("persist-verified-technical-master",()=>persist(env,id,job,qa));
       await update(env,id,{status:"AWAITING_HUMAN_QA",stage:"technical_qa_ready",progress:100,
         message:job.correction_plan?.type==="GEOMETRY_FACADE_QUAD_V1"?
