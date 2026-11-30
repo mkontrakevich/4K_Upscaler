@@ -375,6 +375,8 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
           job.correction_plan?
           "Исправленная V2 готова: "+job.correction_plan.categories.join(", ")+
           ". Проверьте изменения визуально, автоматически не утверждается.":
+          qa.auto_vertical_perspective_correction?.status==="APPLIED"?
+          "Вертикальная перспектива исправлена. Проверьте геометрию и естественное схождение линий глубины.":
           qa.auto_geometry_correction?.status==="APPLIED"?
           "Камера выровнена автоматически, границы безопасно обрезаны. Проверьте сплит, архитектуру и композицию перед утверждением.":
           "Технический 16-битный TIFF готов. Проверка Auto Perspective не означает выполненную коррекцию.",
