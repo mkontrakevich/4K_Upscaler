@@ -1347,34 +1347,73 @@ function portraitLockActive(){
     manualLockIds.has("faces_identity")&&locks.faces_identity==="hard";
 }
 function textLockActive(){return !!currentSourceItem()&&String(locks.text_signage||"").toLowerCase()==="hard";}
+// Text boxes are search windows only. The confirmed artifact is a binary glyph mask.
+function segmentTextPixels(rgba,w,h){
+ const border=[[],[],[]],edge=Math.max(1,Math.round(Math.min(w,h)*.06));
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(x<edge||y<edge||x>=w-edge||y>=h-edge){const k=(y*w+x)*4;for(let c=0;c<3;c++)border[c].push(rgba[k+c]);}
+ const bg=border.map(a=>a.sort((x,y)=>x-y)[Math.floor(a.length/2)]);
+ const d=new Uint8Array(w*h),hist=new Uint32Array(256);
+ let sum=0;for(let k=0;k<d.length;k++){d[k]=Math.max(...bg.map((v,c)=>Math.abs(rgba[k*4+c]-v)));hist[d[k]]++;sum+=d[k]}
+ let low=0,ls=0,best=-1,cut=0;
+ for(let t=0;t<255;t++){low+=hist[t];ls+=t*hist[t];if(!low||low===d.length)continue;const score=low*(d.length-low)*Math.pow(ls/low-(sum-ls)/(d.length-low),2);if(score>best){best=score;cut=t}}
+ const threshold=Math.max(12,Math.round(cut*.72));const bits=new Uint8Array(Math.ceil(d.length/8));let count=0,edgeCount=0,edgeTotal=0,fg=0,bkg=0;
+ const preview=new Uint8ClampedArray(w*h*4);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){const k=y*w+x,on=d[k]>threshold,atEdge=x<edge||y<edge||x>=w-edge||y>=h-edge;if(atEdge){edgeTotal++;if(on)edgeCount++}if(on){bits[k>>3]|=128>>(k&7);count++;fg+=d[k];preview.set([56,213,255,190],k*4)}else bkg+=d[k]}
+ const fraction=count/d.length;
+ if(count<8||fraction>.65||fraction<.006||edgeCount/edgeTotal>.18||fg/Math.max(1,count)-bkg/Math.max(1,d.length-count)<20)return null;
+ return {bits,preview,w,h};
+}
+async function encodeTextMasks(masks){
+ const items=masks.map(m=>({w:m.w,h:m.h,b:btoa(Array.from(m.bits,v=>String.fromCharCode(v)).join(""))}));
+ if(typeof CompressionStream!=="function")throw Error("Сжатие маски недоступно");
+ const compressed=await new Response(new Blob([JSON.stringify(items)]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer();
+ const data=btoa(Array.from(new Uint8Array(compressed),v=>String.fromCharCode(v)).join(""));
+ if(data.length>6000)throw Error("Слишком сложная маска: используйте полный LOCK или уменьшите число областей.");
+ return data;
+}
 function confirmTextRegions(item){
  return new Promise(resolve=>{
   let regions=(item.sceneAnalysis?.text_regions||[]).filter(b=>Array.isArray(b)&&b.length===4&&b.every(v=>Number.isInteger(v)&&v>=0&&v<=10000)&&b[2]>b[0]&&b[3]>b[1]).slice(0,48).map(b=>[...b]);
   const dlg=document.createElement("dialog");dlg.className="billing-dialog";dlg.style.width="min(900px,calc(100vw - 24px))";dlg.style.padding="16px";
   const title=document.createElement("strong");title.textContent="Защита текста";
-  const hint=document.createElement("p");hint.style.fontSize="13px";hint.textContent="Проверьте все надписи и логотипы. Добавьте пропущенные области перетаскиванием по фото.";
+  const hint=document.createElement("p");hint.style.fontSize="13px";hint.textContent="Проверьте подсвеченные контуры. Для пропущенной надписи выделите её вместе с небольшим участком фона.";
   const wrap=document.createElement("div");wrap.style.cssText="position:relative;width:fit-content;max-width:100%;margin:auto;line-height:0;touch-action:none;user-select:none";
-  const img=document.createElement("img");img.src=item.objectUrl;img.alt="Исходник";img.draggable=false;img.style.cssText="display:block;max-width:100%;max-height:53vh;width:auto;height:auto";
+  const img=document.createElement("img");img.alt="Исходник";img.draggable=false;img.style.cssText="display:block;max-width:100%;max-height:53vh;width:auto;height:auto";
   const overlay=document.createElementNS("http://www.w3.org/2000/svg","svg");overlay.setAttribute("viewBox","0 0 10000 10000");overlay.setAttribute("preserveAspectRatio","none");overlay.style.cssText="position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair";
   wrap.append(img,overlay);
   const footer=document.createElement("div");footer.style.cssText="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px";
   const button=(label,fn)=>{const b=document.createElement("button");b.type="button";b.className="btn";b.textContent=label;b.onclick=fn;footer.append(b);return b};
-  let origin=null,draft=null,settled=false;
+  let origin=null,draft=null,settled=false,masks=[],invalid=0,encoding=false;
   const finish=value=>{if(settled)return;settled=true;dlg.close();dlg.remove();resolve(value)};
-  const approve=button("Подтвердить области и улучшить",()=>finish({mode:"selective_text_lock",regions}));
-  button("Удалить последнюю",()=>{regions.pop();paint()});
+  const approve=button("Подтвердить контуры",async()=>{if(invalid||!masks.length||encoding)return;encoding=true;approve.disabled=true;try{const data=await encodeTextMasks(masks);finish({mode:"selective_text_lock",regions,mask:data})}catch(e){hint.textContent=String(e.message||e);encoding=false;approve.disabled=false}});
+  button("Удалить последнюю",()=>{if(encoding)return;regions.pop();rebuild()});
   button("Защитить весь кадр",()=>finish({mode:"text_lock",regions:[]}));
   button("Отмена",()=>finish(null));
-  function paint(){overlay.replaceChildren();for(const b of [...regions,...(draft?[draft]:[])]){const r=document.createElementNS(overlay.namespaceURI,"rect");for(const [k,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],fill:"#4bc5ea33",stroke:"#4bc5ea","stroke-width":30}))r.setAttribute(k,String(v));overlay.append(r)}approve.disabled=!regions.length;approve.textContent="Подтвердить области ("+regions.length+")";}
+  function rect(b){const r=document.createElementNS(overlay.namespaceURI,"rect");for(const [k,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],fill:"none",stroke:"#d9ad6c","stroke-width":30,"stroke-dasharray":"80 50"}))r.setAttribute(k,String(v));return r}
+  function paint(){
+   overlay.replaceChildren();
+   masks.forEach((m,k)=>{if(!m){overlay.append(rect(regions[k]));return;}const b=regions[k],c=document.createElement("canvas");c.width=m.w;c.height=m.h;c.getContext("2d").putImageData(new ImageData(m.preview,m.w,m.h),0,0);const im=document.createElementNS(overlay.namespaceURI,"image");for(const [key,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],preserveAspectRatio:"none",href:c.toDataURL("image/png")}))im.setAttribute(key,String(v));overlay.append(im)});
+   if(draft)overlay.append(rect(draft));
+   approve.disabled=encoding||!regions.length||invalid>0||masks.length!==regions.length;
+  }
+  function rebuild(){
+   if(!img.naturalWidth)return;
+   masks=regions.map(b=>{const sx=b[0]*img.naturalWidth/10000,sy=b[1]*img.naturalHeight/10000,sw=(b[2]-b[0])*img.naturalWidth/10000,sh=(b[3]-b[1])*img.naturalHeight/10000,scale=Math.min(1,512/Math.max(sw,sh)),w=Math.round(sw*scale),h=Math.round(sh*scale);if(Math.min(w,h)<6)return null;const c=document.createElement("canvas");c.width=w;c.height=h;const ctx=c.getContext("2d",{willReadFrequently:true});ctx.drawImage(img,sx,sy,sw,sh,0,0,w,h);return segmentTextPixels(ctx.getImageData(0,0,w,h).data,w,h)});
+   invalid=masks.filter(m=>!m).length;
+   hint.textContent=invalid?"Не удалось отделить текст от фона: "+invalid+". Удалите сомнительную область и выделите заново либо защитите весь кадр.":"Проверьте, что подсвечены все символы, включая края. Фон между ними не защищён.";
+   paint();
+  }
   const point=e=>{const r=overlay.getBoundingClientRect();return [Math.round(Math.max(0,Math.min(10000,(e.clientX-r.left)/r.width*10000))),Math.round(Math.max(0,Math.min(10000,(e.clientY-r.top)/r.height*10000)))]};
-  overlay.onpointerdown=e=>{if(regions.length>=48)return;origin=point(e);overlay.setPointerCapture(e.pointerId);e.preventDefault()};
+  overlay.onpointerdown=e=>{if(encoding||regions.length>=48)return;origin=point(e);overlay.setPointerCapture(e.pointerId);e.preventDefault()};
   overlay.onpointermove=e=>{if(!origin)return;const q=point(e);draft=[Math.min(origin[0],q[0]),Math.min(origin[1],q[1]),Math.max(origin[0],q[0]),Math.max(origin[1],q[1])];paint()};
-  overlay.onpointerup=()=>{if(draft&&draft[2]-draft[0]>=20&&draft[3]-draft[1]>=20)regions.push(draft);origin=null;draft=null;paint()};
+  overlay.onpointerup=()=>{if(draft&&draft[2]-draft[0]>=20&&draft[3]-draft[1]>=20)regions.push(draft);origin=null;draft=null;rebuild()};
   overlay.onpointercancel=()=>{origin=null;draft=null;paint()};
   dlg.addEventListener("cancel",e=>{e.preventDefault();finish(null)});
-  dlg.append(title,hint,wrap,footer);document.body.append(dlg);paint();dlg.showModal();
+  img.onload=rebuild;img.onerror=()=>{hint.textContent="Исходник недоступен для построения маски.";approve.disabled=true};
+  dlg.append(title,hint,wrap,footer);document.body.append(dlg);paint();dlg.showModal();img.src=item.objectUrl;
  });
 }
+
 function renderLocks(){
   const portrait=portraitLockActive();
   if(portrait){locks.camera="hard";locks.faces_identity="hard";}
@@ -2231,7 +2270,7 @@ async function prepareJob(forceNew=false){
   const text=textLockActive();
   const portrait=portraitLockActive();
   const protectedSource=text||portrait;
-  let selectedTextMode="text_lock",textRegions=[];
+  let selectedTextMode="text_lock",textRegions=[],textMask="";
   if(currentJob&&latestJobState?.can_resume_credit&&!protectedSource){await resumeCreditJob(currentJob);return;}
   if(!currentFile){toast("Сначала добавьте исходник.");return}
   if(currentJob&&!forceNew){
@@ -2247,7 +2286,7 @@ async function prepareJob(forceNew=false){
     const source=currentSourceItem();
     const faceProtected=portrait||(sceneAnalysis?.relevant_locks||[]).some(x=>x.id==="faces_identity")||(manualLockIds.has("faces_identity")&&locks.faces_identity==="hard");
     if(faceProtected){if(!window.confirm("Текст и лицо защищены. Сохранить весь кадр без генеративной перерисовки?"))return;}
-    else{const choice=await confirmTextRegions(source);if(!choice||currentSourceItem()!==source)return;selectedTextMode=choice.mode;textRegions=choice.regions;if(selectedTextMode==="selective_text_lock"&&!window.confirm("Запустить платное улучшение вне защищённых областей? Проверьте, что выделены все надписи."))return;}
+    else{const choice=await confirmTextRegions(source);if(!choice||currentSourceItem()!==source)return;selectedTextMode=choice.mode;textRegions=choice.regions;textMask=choice.mask||"";if(selectedTextMode==="selective_text_lock"&&!window.confirm("Запустить платное улучшение вне защищённых областей? Проверьте, что выделены все надписи."))return;}
     locks.camera="hard";locks.geometry="hard";locks.text_signage="hard";if(faceProtected)locks.faces_identity="hard";
   }else if(portrait){
     if(!window.confirm("Обработать полный кадр в PORTRAIT LOCK без генеративной перерисовки?"))return;
@@ -2262,7 +2301,7 @@ async function prepareJob(forceNew=false){
   setStatus("Передаю исходник и LOCK-профиль во временную очередь Cloudflare…");
 
   if(!currentPrompt.trim())syncPromptFromLocks(true);
-  const form=new FormData();form.append("file",currentFile,currentFile.name);form.append("locks",JSON.stringify(locks));form.append("mode",text?selectedTextMode:portrait?"portrait_lock":"generative");form.append("text_lock_policy","strict-v1");if(textRegions.length){form.append("text_regions",JSON.stringify(textRegions));form.append("text_regions_confirmed","1");}if(protectedSource&&selectedTextMode!=="selective_text_lock")form.append("prompt","");else form.append("prompt",currentPrompt);
+  const form=new FormData();form.append("file",currentFile,currentFile.name);form.append("locks",JSON.stringify(locks));form.append("mode",text?selectedTextMode:portrait?"portrait_lock":"generative");form.append("text_lock_policy","strict-v1");if(textRegions.length){form.append("text_regions",JSON.stringify(textRegions));form.append("text_regions_confirmed","1");form.append("text_mask",textMask);}if(protectedSource&&selectedTextMode!=="selective_text_lock")form.append("prompt","");else form.append("prompt",currentPrompt);
   const item=currentSourceItem();
   if(item&&!item.pendingJobRequestId)item.pendingJobRequestId=crypto.randomUUID();
   const requestId=item?.pendingJobRequestId||crypto.randomUUID();
