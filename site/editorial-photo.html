@@ -786,10 +786,10 @@ function setIntake(data){
  const revisionPanel=e("intake-revision-panel");
  revisionPanel.hidden=!(data.can_auto_rework||data.next_revision_job_id);
  e("intake-auto-panel").hidden=data.can_auto_rework!==true;
- e("intake-geometry-first").hidden=!data.can_auto_geometry_reprocess;
+ e("intake-geometry-first").hidden=!data.can_auto_geometry_reprocess||data.frontal_rework_available===true;
  e("intake-geometry-start").disabled=intakeBusy||!data.can_auto_geometry_reprocess;
  e("intake-geometry-start").textContent="Повторить коррекцию геометрии";
- e("intake-rework-action").hidden=data.can_geometry_rework!==true||data.can_auto_geometry_reprocess===true;
+ e("intake-rework-action").hidden=data.can_geometry_rework!==true||(data.can_auto_geometry_reprocess===true&&!data.frontal_rework_available);
  e("intake-geometry-panel").hidden=true; // legacy UI is inaccessible
  const autoButton=e("intake-auto-rework");
  autoButton.disabled=intakeBusy||!data.can_auto_rework;
@@ -1044,7 +1044,7 @@ function updateGeometryPreviewCut(){
 function reworkProgress(message){const el=e("intake-rework-progress");el.hidden=false;el.textContent=message;}
 async function automaticFrontRework(){
  if(!intakeId||!intakeState?.can_geometry_rework||intakeBusy)return;
- if(intakeState.can_auto_geometry_reprocess){await startAutoGeometryVersion();return;}
+ if(intakeState.can_auto_geometry_reprocess&&!intakeState.frontal_rework_available){await startAutoGeometryVersion();return;}
  const id=intakeId,token=jobToken(id);
  intakeBusy=true;reworkSubmitting=true;renderTechnicalProgress(intakeState);updateIntakeActions();
  reworkProgress("Запуск коррекции перспективы…");
@@ -1407,6 +1407,7 @@ e("intake-revision-submit").addEventListener("click",uploadRevision);
 e("intake-auto-rework").addEventListener("click",automaticRework);
 async function startAutoGeometryVersion(){
  if(!intakeId||!intakeState?.can_auto_geometry_reprocess||intakeBusy)return;
+ if(intakeState.frontal_rework_available){await automaticFrontRework();return;}
  const current=intakeId,token=jobToken(current);
  intakeBusy=true;reworkSubmitting=true;renderTechnicalProgress(intakeState);e("intake-geometry-start").disabled=true;
  e("intake-message").textContent="Автоматический анализ исходника: создание отдельного Tech Master без ручных точек…";
