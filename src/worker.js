@@ -422,12 +422,12 @@ function isArchiveImageKey(key) {
 
 function protectedSourceMode(mode){return mode==="portrait_lock"||mode==="text_lock"||mode==="selective_text_lock";}
 function validTextRegions(boxes){return Array.isArray(boxes)&&boxes.length>0&&boxes.length<=48&&boxes.every(b=>Array.isArray(b)&&b.length===4&&b.every(v=>Number.isInteger(v)&&v>=0&&v<=10000)&&b[2]>b[0]&&b[3]>b[1]);}
-function selectiveTextProofValid(validation,sourceHash,resultHash,regions){const p=validation?.selective_text_lock;return validation?.passed===true&&!validation?.mandatory_failures?.length&&!validation?.failed_checks?.length&&!String(validation?.decision||"").toUpperCase().startsWith("REJECTED")&&p?.version===1&&p.method==="confirmed_regions_source_composite"&&p.human_visual_qa_required===true&&/^[a-f0-9]{64}$/.test(String(sourceHash||""))&&/^[a-f0-9]{64}$/.test(String(resultHash||""))&&p.source_sha256===sourceHash&&p.result_sha256===resultHash&&validTextRegions(regions)&&JSON.stringify(p.regions)===JSON.stringify(regions)&&["lossless_png","source_core_exact","candidate_outside_mask_exact","full_frame_dimensions","source_color_profile_preserved"].every(k=>p.checks?.[k]===true); }
+function selectiveTextProofValid(validation,sourceHash,resultHash,regions,maskHash){const p=validation?.selective_text_lock;return validation?.passed===true&&!validation?.mandatory_failures?.length&&!validation?.failed_checks?.length&&!String(validation?.decision||"").toUpperCase().startsWith("REJECTED")&&p?.version===2&&p.method==="confirmed_glyph_mask_source_composite"&&/^[a-f0-9]{64}$/.test(String(maskHash||""))&&p.mask_sha256===maskHash&&p.human_visual_qa_required===true&&/^[a-f0-9]{64}$/.test(String(sourceHash||""))&&/^[a-f0-9]{64}$/.test(String(resultHash||""))&&p.source_sha256===sourceHash&&p.result_sha256===resultHash&&validTextRegions(regions)&&JSON.stringify(p.regions)===JSON.stringify(regions)&&["lossless_png","source_core_exact","candidate_outside_mask_exact","full_frame_dimensions","source_color_profile_preserved","contour_mask_used"].every(k=>p.checks?.[k]===true); }
 function textProofValid(validation,sourceHash,resultHash){
   const p=validation?.text_lock;
   return validation?.passed===true&&validation?.decision==="TEXT_SOURCE_LOCK_PASS"&&p?.version===1&&p.method==="full_frame_source_only_bicubic"&&p.no_crop===true&&p.no_geometry_warp===true&&p.no_generative_pixels===true&&p.no_colorization===true&&p.human_visual_qa_required===true&&/^[a-f0-9]{64}$/.test(String(sourceHash||""))&&/^[a-f0-9]{64}$/.test(String(resultHash||""))&&p.source_sha256===sourceHash&&p.result_sha256===resultHash&&["full_frame_dimensions","aspect_preserved","pixel_mode_preserved","source_color_profile_preserved","lossless_png","source_resample_exact"].every(name=>validation.checks?.[name]===true)&&Object.values(validation.checks||{}).every(x=>x===true);
 }
-function protectedProofValid(mode,validation,sourceHash,resultHash,regions){return mode==="selective_text_lock"?selectiveTextProofValid(validation,sourceHash,resultHash,regions):mode==="text_lock"?textProofValid(validation,sourceHash,resultHash):portraitProofValid(validation,sourceHash,resultHash); }
+function protectedProofValid(mode,validation,sourceHash,resultHash,regions,maskHash){return mode==="selective_text_lock"?selectiveTextProofValid(validation,sourceHash,resultHash,regions,maskHash):mode==="text_lock"?textProofValid(validation,sourceHash,resultHash):portraitProofValid(validation,sourceHash,resultHash); }
 function portraitProofValid(validation,sourceHash,resultHash){
   const p=validation?.portrait_lock;
   return validation?.passed===true&&validation?.decision==="PORTRAIT_SOURCE_LOCK_PASS"&&p?.version===1&&p.no_crop===true&&p.no_geometry_warp===true&&p.no_generative_pixels===true&&p.no_colorization===true&&p.human_visual_qa_required===true&&/^[a-f0-9]{64}$/.test(String(sourceHash||""))&&/^[a-f0-9]{64}$/.test(String(resultHash||""))&&p.source_sha256===sourceHash&&p.result_sha256===resultHash&&["full_frame_dimensions","aspect_preserved","pixel_mode_preserved","source_color_profile_preserved","lossless_png","bounded_detail_delta"].every(name=>validation.checks?.[name]===true)&&Object.values(validation.checks||{}).every(x=>x===true);
@@ -719,7 +719,7 @@ async function recoverSessionResultFromR2(env, job) {
   const candidate = objects[0];
   const head = await env.TEMP_BUFFER_R7.head(candidate.key);
   if (!head) return job;
-  if(protectedSourceMode(job.mode)&&!protectedProofValid(job.mode,job.validation,job.source_sha256,head.customMetadata?.sha256,job.text_regions))return job;
+  if(protectedSourceMode(job.mode)&&!protectedProofValid(job.mode,job.validation,job.source_sha256,head.customMetadata?.sha256,job.text_regions,job.text_mask_sha256))return job;
 
   job.result_key = candidate.key;
   if(protectedSourceMode(job.mode))job.result_checksum_sha256=head.customMetadata.sha256;
@@ -764,6 +764,7 @@ async function persistArchiveAccessManifest(env, job) {
     filename: job.filename || null,
     mode:job.mode||null,
     text_regions:job.text_regions||null,
+    text_mask_sha256:job.text_mask_sha256||null,
     portrait_validation:protectedSourceMode(job.mode)&&job.validation?.passed===true?job.validation:null,
     portrait_approved:protectedSourceMode(job.mode)&&job.decision==="approve"&&job.status==="done",
     source_sha256:job.source_sha256||null,
@@ -799,7 +800,7 @@ async function recoverArchivedJobForAccess(env, jobId, token) {
   const latest = finalKeys[0] || resultKeys[0] || donorKeys[0] || (protectedSourceMode(manifest.mode)?null:imageObjects[0]?.key) || null;
   if (!latest) return null;
   const head = await env.TEMP_BUFFER_R7.head(latest);
-  if(protectedSourceMode(manifest.mode)&&!protectedProofValid(manifest.mode,manifest.portrait_validation,manifest.source_sha256,head?.customMetadata?.sha256,manifest.text_regions))return null;
+  if(protectedSourceMode(manifest.mode)&&!protectedProofValid(manifest.mode,manifest.portrait_validation,manifest.source_sha256,head?.customMetadata?.sha256,manifest.text_regions,manifest.text_mask_sha256))return null;
   const status = finalKeys.length || (protectedSourceMode(manifest.mode)&&manifest.portrait_approved===true) ? "done" : "review";
   const job = {
     id: jobId,
@@ -808,6 +809,7 @@ async function recoverArchivedJobForAccess(env, jobId, token) {
     filename: cleanName(manifest.filename || latest.split("/").pop() || "result.png"),
     mode:manifest.mode||"generative",
     text_regions:manifest.text_regions||null,
+    text_mask_sha256:manifest.text_mask_sha256||null,
     source_sha256:manifest.source_sha256||null,
     validation:manifest.portrait_validation||null,
     result_checksum_sha256:head?.customMetadata?.sha256||null,
@@ -1047,13 +1049,13 @@ async function ensureCloudProcessor(env, origin, requirePortrait=false,requireTe
   await startWithCapacityRecovery();
   let { response: healthResponse, health } = await readHealth();
 
-  if (!healthResponse.ok || String(health.build_id || "") !== CONTAINER_BUILD_ID || (requirePortrait && health.portrait_lock_version!==1) || (requireText && health.text_lock_version!==1) || (requireSelective && health.selective_text_lock_version!==1)) {
+  if (!healthResponse.ok || String(health.build_id || "") !== CONTAINER_BUILD_ID || (requirePortrait && health.portrait_lock_version!==1) || (requireText && health.text_lock_version!==1) || (requireSelective && health.selective_text_lock_version!==2)) {
     await recycleCurrentInstance(`health_mismatch_upgrade_to_${CONTAINER_BUILD_ID}`);
     await startWithCapacityRecovery();
     ({ response: healthResponse, health } = await readHealth());
   }
 
-  if (!healthResponse.ok || String(health.build_id || "") !== CONTAINER_BUILD_ID || (requirePortrait && health.portrait_lock_version!==1) || (requireText && health.text_lock_version!==1) || (requireSelective && health.selective_text_lock_version!==1)) {
+  if (!healthResponse.ok || String(health.build_id || "") !== CONTAINER_BUILD_ID || (requirePortrait && health.portrait_lock_version!==1) || (requireText && health.text_lock_version!==1) || (requireSelective && health.selective_text_lock_version!==2)) {
     throw new Error(
       `container_build_mismatch:expected=${CONTAINER_BUILD_ID}:actual=${String(health.build_id || "unknown")}`
     );
@@ -1188,6 +1190,7 @@ async function dispatchJobToContainer(env, job, origin) {
     "x-mg4k-locks": JSON.stringify(job.locks || {}),
     "x-mg4k-mode": job.mode || "generative",
     "x-mg4k-text-regions":JSON.stringify(job.text_regions||[]),
+    "x-mg4k-text-mask":job.text_mask||"",
     "x-mg4k-source-size": String(bytes.byteLength),
     "x-mg4k-prompt-b64": job.prompt_override ? bytesToBase64url(new TextEncoder().encode(job.prompt_override)) : "",
   });
@@ -1579,11 +1582,14 @@ async function handleApi(request, env, ctx, url) {
     if(mode==="portrait_lock")locks={...locks,camera:"hard",faces_identity:"hard"};
     if(String(form.get("text_lock_policy")||"")==="strict-v1"&&String(locks.text_signage||"").toLowerCase()==="hard"&&!["text_lock","selective_text_lock"].includes(mode))return json({error:"text_lock_requires_source_mode"},409);
     if(mode==="text_lock"||mode==="selective_text_lock")locks={...locks,camera:"hard",geometry:"hard",text_signage:"hard"};
-    let textRegions=null;
+    let textRegions=null,textMask=null,textMaskHash=null;
     if(mode==="selective_text_lock"){
       try{textRegions=JSON.parse(String(form.get("text_regions")||"[]"));}catch{}
       if(!validTextRegions(textRegions))return json({error:"text_regions_required"},422);
       if(String(form.get("text_regions_confirmed")||"")!=="1")return json({error:"text_regions_confirmation_required"},422);
+      textMask=String(form.get("text_mask")||"");
+      if(!textMask||textMask.length>6000||textMask.length%4!==0||!/^[A-Za-z0-9+/]+={0,2}$/.test(textMask))return json({error:"text_mask_required"},422);
+      textMaskHash=await sha256(textMask);
     }
     let promptOverride = mode==="text_lock"?"":String(form.get("prompt") || "").trim();
     if (promptOverride.length > 30000) return json({ error: "prompt_too_long", max_chars: 30000 }, 413);
@@ -1659,6 +1665,7 @@ async function handleApi(request, env, ctx, url) {
       bytes: Number(file.size || 0),
       mode,
       text_regions:textRegions,
+      text_mask:textMask,text_mask_sha256:textMaskHash,
       locks,
       editorial_lineage: editorialLineage,
       prompt_override: promptOverride || null,
@@ -1795,7 +1802,7 @@ async function handleApi(request, env, ctx, url) {
       status:"queued",stage:"uploaded",progress:5,created_at:now(),updated_at:now(),
       filename:parent.filename,content_type:parent.content_type,bytes:parent.bytes,mode:parent.mode,
       credit_check_warning:credit.ok?null:credit.summary,credit_check_reason:credit.reason||null,credit_check_endpoint:credit.endpoint||null,
-      locks:parent.locks,text_regions:parent.text_regions||null,source_sha256:Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join(""),editorial_lineage:parent.editorial_lineage||null,prompt_override:parent.prompt_override||null,
+      locks:parent.locks,text_regions:parent.text_regions||null,text_mask:parent.text_mask||null,text_mask_sha256:parent.text_mask_sha256||null,source_sha256:Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join(""),editorial_lineage:parent.editorial_lineage||null,prompt_override:parent.prompt_override||null,
       prompt_sha256:parent.prompt_sha256||null,source_key:sourceKey,result_key:null,error:null,validation:null,decision:null};
     await archiveBytes(env,{job:child,bytes,contentType:child.content_type,name:child.filename,kind:"SOURCE",status:"credit_resumed",persistSource:"server_original_reuse"});
     await writeJob(env,child);await persistArchiveAccessManifest(env,child);
@@ -1819,7 +1826,7 @@ async function handleApi(request, env, ctx, url) {
     try { body = await request.json(); } catch {}
     const action = String(body.action || "").toLowerCase();
     if (!["approve", "reject", "skip"].includes(action)) return json({ error: "invalid_decision" }, 400);
-    if(action==="approve"&&protectedSourceMode(job.mode)&&!protectedProofValid(job.mode,job.validation,job.source_sha256,job.result_checksum_sha256,job.text_regions))return json({error:job.mode==="selective_text_lock"?"selective_text_qa_required":job.mode==="text_lock"?"text_lock_qa_required":"portrait_lock_qa_required"},409);
+    if(action==="approve"&&protectedSourceMode(job.mode)&&!protectedProofValid(job.mode,job.validation,job.source_sha256,job.result_checksum_sha256,job.text_regions,job.text_mask_sha256))return json({error:job.mode==="selective_text_lock"?"selective_text_qa_required":job.mode==="text_lock"?"text_lock_qa_required":"portrait_lock_qa_required"},409);
 
     // The review pixels are already durable in R2. Container notification is
     // best-effort only, so a retired/stale Container can never hold the user's
@@ -2209,7 +2216,7 @@ async function handleApi(request, env, ctx, url) {
     const checksum = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
 
     if(protectedSourceMode(job.mode)){
-      if(!protectedProofValid(job.mode,validation,job.source_sha256,checksum,job.text_regions)||resultContentType!=="image/png"||(job.mode!=="selective_text_lock"&&(providerCost?.provider!=="local"||providerCost?.request_count!==0||providerCost?.cost_usd!==0)))return json({error:job.mode==="selective_text_lock"?"selective_text_qa_required":job.mode==="text_lock"?"text_lock_qa_required":"portrait_lock_qa_required"},409);
+      if(!protectedProofValid(job.mode,validation,job.source_sha256,checksum,job.text_regions,job.text_mask_sha256)||resultContentType!=="image/png"||(job.mode!=="selective_text_lock"&&(providerCost?.provider!=="local"||providerCost?.request_count!==0||providerCost?.cost_usd!==0)))return json({error:job.mode==="selective_text_lock"?"selective_text_qa_required":job.mode==="text_lock"?"text_lock_qa_required":"portrait_lock_qa_required"},409);
       if(requestedStatus==="done"&&(job.decision!=="approve"||job.result_checksum_sha256!==checksum))return json({error:"portrait_lock_explicit_approval_required"},409);
       if(!["review","done"].includes(requestedStatus))return json({error:"invalid_portrait_result_status"},400);
     }
