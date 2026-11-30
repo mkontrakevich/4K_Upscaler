@@ -13,6 +13,8 @@ on:
       - 'tests/portrait-source-lock.py'
       - 'editorial_tech_service.py'
       - 'scripts/editorial_raster_technical_master.py'
+      - 'scripts/editorial_auto_*.py'
+      - 'scripts/editorial_facade_geometry.py'
       - 'scripts/editorial_cloud_smoke.py'
       - 'requirements.txt'
       - 'cloudflare_bridge.py'
