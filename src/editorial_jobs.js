@@ -25,7 +25,7 @@ export async function createEditorialIntakeJob(env,session,{filename,mime,source
     parent_job_id,root_job_id,revision_num,correction_plan,
     project:"tropicana-park",filename:String(filename||"image").slice(0,128),
     mime,source_key,source_sha256,source_bytes:bytes,created_at:stamp,
-    status:"AWAITING_TECH_PROCESSING",stage:"source_stored",progress:null,
+    status:parent_job_id?"QUEUED":"AWAITING_TECH_PROCESSING",stage:parent_job_id?"revision_queued":"source_stored",progress:parent_job_id?0:null,
     message:"Файл сохранён. Техническая обработка ещё не запущена.",
     locks:LOCKS,auto_generation:false,technical_master_ready:false
   };
@@ -380,8 +380,8 @@ function state(job,a) {
       {id:"marins-dynamo",name:"Динамо",enabled:false,reason:"Приём TIFF не подключён"},
       {id:"marins-photo-studio",name:"Подбор фотографий",enabled:false,reason:"Контур не опубликован"}
     ],
-    progress:a.q?100:typeof a.processing?.progress==="number"?a.processing.progress:null,
-    progress_kind:a.q?"TECHNICAL_STAGE_COMPLETE":a.processing?.status==="PROCESSING"?"TECHNICAL_STAGE_MEASURED":"NOT_MEASURED",
+    progress:a.q?100:typeof a.processing?.progress==="number"?Math.min(99,a.processing.progress):!a.processing&&job.parent_job_id?0:null,
+    progress_kind:a.q?"TECHNICAL_STAGE_COMPLETE":a.processing?.status==="PROCESSING"?"TECHNICAL_STAGE_MILESTONES":"NOT_MEASURED",
     message:a.d?.decision==="REWORK_REQUESTED"?
       "Мастер возвращён на доработку. Для фронтального фасада запустите автоисправление перспективы либо укажите 4 угла; для света и цвета доступен отдельный корректор.":
       a.q?"Технический мастер готов; требуется визуальное утверждение QA.":
