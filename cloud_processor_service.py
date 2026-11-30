@@ -17,7 +17,7 @@ from typing import Any
 
 import cloudflare_bridge as bridge
 import editorial_tech_service
-from portrait_source_lock import portrait_master, text_master, selective_text_master
+from portrait_source_lock import portrait_master, text_master, selective_text_master, decode_text_masks
 
 
 STARTED_AT = time.time()
@@ -449,7 +449,7 @@ def _process_job(job_id: str) -> None:
                     raise RuntimeError("TEXT_SELECTIVE_SCENE_QA_HOLD")
                 _set_state(job_id,stage="text_region_restore",progress=80)
                 protected=job_dir/"text"/"TEXT_LOCK_SELECTIVE_4K.png"
-                proof=selective_text_master(source_path,candidate,protected,job["text_regions"])
+                proof=selective_text_master(source_path,candidate,protected,job["text_regions"],job["text_mask"])
                 validation={**validation,"selective_text_lock":proof}
                 candidate=protected
 
@@ -631,7 +631,7 @@ class ProcessorHandler(BaseHTTPRequestHandler):
                 "uptime_seconds": int(time.time() - STARTED_AT),
                 "portrait_lock_version": 1,
                 "text_lock_version": 1,
-                "selective_text_lock_version": 1,
+                "selective_text_lock_version": 2,
                 "ephemeral_jobs": True,
                 "persistent_user_database": False,
                 "transport": "worker-push-runner-watchdog",
@@ -716,8 +716,10 @@ class ProcessorHandler(BaseHTTPRequestHandler):
                 return
             try:
                 text_regions=json.loads(self.headers.get("x-mg4k-text-regions") or "[]")
+                text_mask=self.headers.get("x-mg4k-text-mask") or ""
                 if mode=="selective_text_lock" and (not isinstance(text_regions,list) or not 1<=len(text_regions)<=48 or any(not isinstance(b,list) or len(b)!=4 or any(type(v)!=int or not 0<=v<=10000 for v in b) or b[2]<=b[0] or b[3]<=b[1] for b in text_regions)):
                     raise ValueError("invalid_regions")
+                if mode=="selective_text_lock": decode_text_masks(text_mask,text_regions)
             except Exception:
                 self._json(400,{"error":"text_regions_required"});return
             safe_name = Path(filename).name or "source.jpg"
@@ -745,6 +747,7 @@ class ProcessorHandler(BaseHTTPRequestHandler):
                     "prompt_override": prompt_override or None,
                     "mode": mode,
                     "text_regions": text_regions,
+                    "text_mask": text_mask,
                     "source_path": str(source_path),
                     "status": "queued",
                     "stage": "container_job_received",
