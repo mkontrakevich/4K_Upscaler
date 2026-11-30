@@ -601,7 +601,7 @@ const defaults=[
 const extendedLocks=[
   {id:"composition",name:"Композиция",hint:"кадр · баланс · положение объекта",level:"hard",subject:"composition, subject placement, framing balance, negative space and visual hierarchy"},
   {id:"facade_details",name:"Детали фасада",hint:"карнизы · стыки · декор · ограждения",level:"hard",subject:"facade micro-elements, cornices, joints, railings and decorative details"},
-  {id:"text_signage",name:"Текст / вывески",hint:"HARD — исходные пиксели без перерисовки",level:"hard",subject:"visible letters, numerals, logos, signage, markings and readable symbols"},
+  {id:"text_signage",name:"Текст / вывески",hint:"HARD — защищённые области без перерисовки",level:"hard",subject:"visible letters, numerals, logos, signage, markings and readable symbols"},
   {id:"weather",name:"Погода",hint:"дождь · снег · туман · дымка",level:"soft",subject:"weather state including rain, snow, fog, haze and atmospheric conditions"},
   {id:"ground",name:"Покрытие / земля",hint:"асфальт · плитка · бордюры · грунт",level:"hard",subject:"ground surfaces, paving, asphalt, soil, curbs, paths and their boundaries"},
   {id:"glass_reflections",name:"Стекло / отражения",hint:"остекление · прозрачность · рефлексы",level:"soft",subject:"glazing, transparent surfaces, reflections and interior/exterior visibility through glass"},
@@ -1347,6 +1347,34 @@ function portraitLockActive(){
     manualLockIds.has("faces_identity")&&locks.faces_identity==="hard";
 }
 function textLockActive(){return !!currentSourceItem()&&String(locks.text_signage||"").toLowerCase()==="hard";}
+function confirmTextRegions(item){
+ return new Promise(resolve=>{
+  let regions=(item.sceneAnalysis?.text_regions||[]).filter(b=>Array.isArray(b)&&b.length===4&&b.every(v=>Number.isInteger(v)&&v>=0&&v<=10000)&&b[2]>b[0]&&b[3]>b[1]).slice(0,48).map(b=>[...b]);
+  const dlg=document.createElement("dialog");dlg.className="billing-dialog";dlg.style.width="min(900px,calc(100vw - 24px))";dlg.style.padding="16px";
+  const title=document.createElement("strong");title.textContent="Защита текста";
+  const hint=document.createElement("p");hint.style.fontSize="13px";hint.textContent="Проверьте все надписи и логотипы. Добавьте пропущенные области перетаскиванием по фото.";
+  const wrap=document.createElement("div");wrap.style.cssText="position:relative;width:fit-content;max-width:100%;margin:auto;line-height:0;touch-action:none;user-select:none";
+  const img=document.createElement("img");img.src=item.objectUrl;img.alt="Исходник";img.draggable=false;img.style.cssText="display:block;max-width:100%;max-height:53vh;width:auto;height:auto";
+  const overlay=document.createElementNS("http://www.w3.org/2000/svg","svg");overlay.setAttribute("viewBox","0 0 10000 10000");overlay.setAttribute("preserveAspectRatio","none");overlay.style.cssText="position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair";
+  wrap.append(img,overlay);
+  const footer=document.createElement("div");footer.style.cssText="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px";
+  const button=(label,fn)=>{const b=document.createElement("button");b.type="button";b.className="btn";b.textContent=label;b.onclick=fn;footer.append(b);return b};
+  let origin=null,draft=null,settled=false;
+  const finish=value=>{if(settled)return;settled=true;dlg.close();dlg.remove();resolve(value)};
+  const approve=button("Подтвердить области и улучшить",()=>finish({mode:"selective_text_lock",regions}));
+  button("Удалить последнюю",()=>{regions.pop();paint()});
+  button("Защитить весь кадр",()=>finish({mode:"text_lock",regions:[]}));
+  button("Отмена",()=>finish(null));
+  function paint(){overlay.replaceChildren();for(const b of [...regions,...(draft?[draft]:[])]){const r=document.createElementNS(overlay.namespaceURI,"rect");for(const [k,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],fill:"#4bc5ea33",stroke:"#4bc5ea","stroke-width":30}))r.setAttribute(k,String(v));overlay.append(r)}approve.disabled=!regions.length;approve.textContent="Подтвердить области ("+regions.length+")";}
+  const point=e=>{const r=overlay.getBoundingClientRect();return [Math.round(Math.max(0,Math.min(10000,(e.clientX-r.left)/r.width*10000))),Math.round(Math.max(0,Math.min(10000,(e.clientY-r.top)/r.height*10000)))]};
+  overlay.onpointerdown=e=>{if(regions.length>=48)return;origin=point(e);overlay.setPointerCapture(e.pointerId);e.preventDefault()};
+  overlay.onpointermove=e=>{if(!origin)return;const q=point(e);draft=[Math.min(origin[0],q[0]),Math.min(origin[1],q[1]),Math.max(origin[0],q[0]),Math.max(origin[1],q[1])];paint()};
+  overlay.onpointerup=()=>{if(draft&&draft[2]-draft[0]>=20&&draft[3]-draft[1]>=20)regions.push(draft);origin=null;draft=null;paint()};
+  overlay.onpointercancel=()=>{origin=null;draft=null;paint()};
+  dlg.addEventListener("cancel",e=>{e.preventDefault();finish(null)});
+  dlg.append(title,hint,wrap,footer);document.body.append(dlg);paint();dlg.showModal();
+ });
+}
 function renderLocks(){
   const portrait=portraitLockActive();
   if(portrait){locks.camera="hard";locks.faces_identity="hard";}
@@ -1705,14 +1733,14 @@ function renderJobState(state){
     clearInterval(jobPollTimer);jobPollTimer=null;
     showResult(state,"review");
     $("action-process").disabled=true;$("mobile-process").disabled=true;
-    const rejected=(state.mode==="text_lock"&&state.validation?.decision!=="TEXT_SOURCE_LOCK_PASS")||(state.mode==="portrait_lock"&&state.validation?.decision!=="PORTRAIT_SOURCE_LOCK_PASS")||String(state.validation?.decision||"").toUpperCase().startsWith("REJECTED")
+    const rejected=(state.mode==="selective_text_lock"&&!state.validation?.selective_text_lock?.checks?.source_core_exact)||(state.mode==="text_lock"&&state.validation?.decision!=="TEXT_SOURCE_LOCK_PASS")||(state.mode==="portrait_lock"&&state.validation?.decision!=="PORTRAIT_SOURCE_LOCK_PASS")||String(state.validation?.decision||"").toUpperCase().startsWith("REJECTED")
       || (state.validation?.mandatory_failures||[]).length>0
       || (state.validation?.passed===false);
     setReviewActions({approve:!rejected,reject:true,skip:true,regenerate:true,inspect:true,save:true});
     setStatus(
       rejected
         ?"Кандидат сформирован, но SOURCE FIDELITY отклонил его. Доступны инспекция, отклонение, регенерация или пропуск; утверждение заблокировано."
-        :state.mode==="text_lock"?"Текст сохранён без перерисовки · проверьте результат":state.mode==="portrait_lock"?"PORTRAIT LOCK · готово к проверке":"Результат готов. Можно утвердить, отклонить, регенерировать или пропустить и заняться следующим файлом.",
+        :state.mode==="selective_text_lock"?"Защищённые области сохранены · проверьте все надписи":state.mode==="text_lock"?"Текст сохранён без перерисовки · проверьте результат":state.mode==="portrait_lock"?"PORTRAIT LOCK · готово к проверке":"Результат готов. Можно утвердить, отклонить, регенерировать или пропустить и заняться следующим файлом.",
       rejected?"warn":"ok"
     );
     return state;
@@ -2203,6 +2231,7 @@ async function prepareJob(forceNew=false){
   const text=textLockActive();
   const portrait=portraitLockActive();
   const protectedSource=text||portrait;
+  let selectedTextMode="text_lock",textRegions=[];
   if(currentJob&&latestJobState?.can_resume_credit&&!protectedSource){await resumeCreditJob(currentJob);return;}
   if(!currentFile){toast("Сначала добавьте исходник.");return}
   if(currentJob&&!forceNew){
@@ -2215,8 +2244,11 @@ async function prepareJob(forceNew=false){
   }
   if(forceNew&&!(await releaseReviewForRegeneration()))return;
   if(text){
-    if(!window.confirm("ТЕКСТ / HARD: сохранить весь кадр без генеративной перерисовки. Только масштабирование исходника; неразборчивые буквы останутся неразборчивыми. Продолжить?"))return;
-    locks.camera="hard";locks.text_signage="hard";if(portrait)locks.faces_identity="hard";
+    const source=currentSourceItem();
+    const faceProtected=portrait||(sceneAnalysis?.relevant_locks||[]).some(x=>x.id==="faces_identity")||(manualLockIds.has("faces_identity")&&locks.faces_identity==="hard");
+    if(faceProtected){if(!window.confirm("Текст и лицо защищены. Сохранить весь кадр без генеративной перерисовки?"))return;}
+    else{const choice=await confirmTextRegions(source);if(!choice||currentSourceItem()!==source)return;selectedTextMode=choice.mode;textRegions=choice.regions;if(selectedTextMode==="selective_text_lock"&&!window.confirm("Запустить платное улучшение вне защищённых областей? Проверьте, что выделены все надписи."))return;}
+    locks.camera="hard";locks.geometry="hard";locks.text_signage="hard";if(faceProtected)locks.faces_identity="hard";
   }else if(portrait){
     if(!window.confirm("Обработать полный кадр в PORTRAIT LOCK без генеративной перерисовки?"))return;
     locks.camera="hard";locks.faces_identity="hard";
@@ -2230,7 +2262,7 @@ async function prepareJob(forceNew=false){
   setStatus("Передаю исходник и LOCK-профиль во временную очередь Cloudflare…");
 
   if(!currentPrompt.trim())syncPromptFromLocks(true);
-  const form=new FormData();form.append("file",currentFile,currentFile.name);form.append("locks",JSON.stringify(locks));form.append("mode",text?"text_lock":portrait?"portrait_lock":"generative");form.append("text_lock_policy","strict-v1");if(protectedSource)form.append("prompt","");else form.append("prompt",currentPrompt);
+  const form=new FormData();form.append("file",currentFile,currentFile.name);form.append("locks",JSON.stringify(locks));form.append("mode",text?selectedTextMode:portrait?"portrait_lock":"generative");form.append("text_lock_policy","strict-v1");if(textRegions.length)form.append("text_regions",JSON.stringify(textRegions));if(protectedSource&&selectedTextMode!=="selective_text_lock")form.append("prompt","");else form.append("prompt",currentPrompt);
   const item=currentSourceItem();
   if(item&&!item.pendingJobRequestId)item.pendingJobRequestId=crypto.randomUUID();
   const requestId=item?.pendingJobRequestId||crypto.randomUUID();
