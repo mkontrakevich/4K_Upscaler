@@ -95,3 +95,26 @@ with tempfile.TemporaryDirectory() as temp:
     saved=json.loads((root/"result"/"qa.json").read_text())
     assert saved["auto_geometry_correction"]["vertical_residual_after_deg"]==proof["vertical_residual_after_deg"]
 print("AUTO_CAMERA_ROLL_SAFE_CROP_SYNTHETIC_PASS")
+
+# Production IMG_8927 recorded -0.625° with 21 verticals and .4982° MAD.
+# The old executor rejected any angle smaller than .65 despite analyzer eligibility.
+small_turn=cv2.getRotationMatrix2D(((w-1)/2,(h-1)/2),-.625,1)
+small=cv2.warpAffine(initial,small_turn,(w,h),flags=cv2.INTER_LINEAR,borderValue=(35*257,35*257,35*257))
+scan=analyze(small)
+scan["verticals"]={**scan["verticals"],"status":"CANDIDATE_FOR_VALIDATION","median_tilt_deg":-.625,"candidate_roll_correction_deg":.625,"weighted_mad_deg":.4982}
+scan["scene"]={**scan["scene"],"intent":"FRONT_CANDIDATE","confidence":.9253}
+out,p=apply(small,scan)
+assert p["status"]=="APPLIED",p
+assert p["policy_version"]==2
+assert abs(p["vertical_residual_after_deg"])<.25
+assert abs(p["horizontal_residual_after_deg"])<=.55
+assert not np.array_equal(out,small)
+# Conflicting horizontal evidence must not be hidden by straightening only verticals.
+from unittest.mock import patch
+measured=analyze(out)
+conflict={**measured,"horizontals":{**measured["horizontals"],"median_tilt_deg":1.5,"weighted_mad_deg":.1,"line_count":20,"spatial_x_span":.8,"spatial_y_span":.6}}
+with patch("editorial_auto_perspective_analysis.analyze",return_value=conflict):
+    same,held=apply(small,scan)
+assert held["reason"]=="FRONTAL_HORIZONTAL_RESIDUAL_REQUIRES_PROJECTIVE_CORRECTION",held
+assert np.array_equal(same,small)
+print("SUB_DEGREE_FRONTAL_GEOMETRY_PASS")
