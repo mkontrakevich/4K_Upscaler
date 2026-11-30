@@ -632,6 +632,7 @@ class ProcessorHandler(BaseHTTPRequestHandler):
                 "portrait_lock_version": 1,
                 "text_lock_version": 1,
                 "selective_text_lock_version": 2,
+                "editorial_geometry_policy_version":editorial_tech_service.geometry_policy_version(),
                 "ephemeral_jobs": True,
                 "persistent_user_database": False,
                 "transport": "worker-push-runner-watchdog",
