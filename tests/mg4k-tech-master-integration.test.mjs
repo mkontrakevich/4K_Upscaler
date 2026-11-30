@@ -198,8 +198,8 @@ test("portrait lock routes complete source to non-generative processor and requi
  assert.ok(main.includes('form.append("mode",text?selectedTextMode:portrait?"portrait_lock":"generative")'));
  assert.ok(main.includes('if(protectedSource&&selectedTextMode!=="selective_text_lock")form.append("prompt","");else form.append("prompt",currentPrompt)'));
  assert.ok(worker.includes('requirePortrait && health.portrait_lock_version!==1'));
- assert.ok(worker.includes('protectedProofValid(job.mode,job.validation,job.source_sha256,job.result_checksum_sha256,job.text_regions)'));
- assert.ok(worker.includes('protectedProofValid(job.mode,validation,job.source_sha256,checksum,job.text_regions)'));
+ assert.ok(worker.includes('protectedProofValid(job.mode,job.validation,job.source_sha256,job.result_checksum_sha256,job.text_regions,job.text_mask_sha256)'));
+ assert.ok(worker.includes('protectedProofValid(job.mode,validation,job.source_sha256,checksum,job.text_regions,job.text_mask_sha256)'));
  const processor=readFileSync("cloud_processor_service.py","utf8");
  const start=processor.indexOf("def _process_portrait_job"),end=processor.indexOf("def _process_job",start);
  const route=processor.slice(start,end);
@@ -266,17 +266,34 @@ test("selective text protection requires confirmed regions, keeps paid path, and
  assert.ok(main.includes('confirmTextRegions(source)'));
  assert.ok(main.includes('form.append("text_regions_confirmed","1")'));
  assert.ok(worker.includes('text_regions_confirmation_required'));
- assert.ok(worker.includes('requireSelective && health.selective_text_lock_version!==1'));
+ assert.ok(worker.includes('requireSelective && health.selective_text_lock_version!==2'));
  assert.ok(worker.includes('const portrait=job.mode==="portrait_lock"||job.mode==="text_lock"'));
  assert.ok(processor.includes('TEXT_SELECTIVE_SCENE_QA_HOLD'));
- assert.ok(processor.includes('selective_text_master(source_path,candidate,protected,job["text_regions"])'));
+ assert.ok(processor.includes('selective_text_master(source_path,candidate,protected,job["text_regions"],job["text_mask"])'));
  assert.ok(processor.includes('candidate=protected'));
  const start=worker.indexOf("function protectedSourceMode("),end=worker.indexOf("function sanitizeProviderCostSummary(",start);
  const {protectedProofValid}=new Function(worker.slice(start,end)+";return {protectedProofValid};")();
- const source="a".repeat(64),result="b".repeat(64),regions=[[100,200,300,400]];
- const validation={passed:true,decision:"PASS",mandatory_failures:[],failed_checks:[],selective_text_lock:{version:1,method:"confirmed_regions_source_composite",human_visual_qa_required:true,regions,source_sha256:source,result_sha256:result,checks:Object.fromEntries(["lossless_png","source_core_exact","candidate_outside_mask_exact","full_frame_dimensions","source_color_profile_preserved"].map(x=>[x,true]))}};
- assert.equal(protectedProofValid("selective_text_lock",validation,source,result,regions),true);
- assert.equal(protectedProofValid("selective_text_lock",validation,source,result,[[100,200,301,400]]),false);
- assert.equal(protectedProofValid("selective_text_lock",{...validation,mandatory_failures:["geometry"]},source,result,regions),false);
- assert.equal(protectedProofValid("selective_text_lock",{...validation,selective_text_lock:{...validation.selective_text_lock,checks:{...validation.selective_text_lock.checks,source_core_exact:false}}},source,result,regions),false);
+ const source="a".repeat(64),result="b".repeat(64),regions=[[100,200,300,400]],maskHash="d".repeat(64);
+ const validation={passed:true,decision:"PASS",mandatory_failures:[],failed_checks:[],selective_text_lock:{version:2,method:"confirmed_glyph_mask_source_composite",mask_sha256:maskHash,human_visual_qa_required:true,regions,source_sha256:source,result_sha256:result,checks:Object.fromEntries(["lossless_png","source_core_exact","candidate_outside_mask_exact","full_frame_dimensions","source_color_profile_preserved","contour_mask_used"].map(x=>[x,true]))}};
+ assert.equal(protectedProofValid("selective_text_lock",validation,source,result,regions,maskHash),true);
+ assert.equal(protectedProofValid("selective_text_lock",validation,source,result,[[100,200,301,400]],maskHash),false);
+ assert.equal(protectedProofValid("selective_text_lock",{...validation,mandatory_failures:["geometry"]},source,result,regions,maskHash),false);
+ assert.equal(protectedProofValid("selective_text_lock",{...validation,selective_text_lock:{...validation.selective_text_lock,checks:{...validation.selective_text_lock.checks,source_core_exact:false}}},source,result,regions,maskHash),false);
+});
+
+test("glyph mask preview preserves holes and refuses ambiguous backgrounds",()=>{
+ const start=main.indexOf("function segmentTextPixels("),end=main.indexOf("async function encodeTextMasks(",start);
+ const segment=new Function(main.slice(start,end)+";return segmentTextPixels;")();
+ const w=100,h=80,rgba=new Uint8ClampedArray(w*h*4).fill(255);
+ for(let y=20;y<60;y++)for(let x=25;x<75;x++)if(x<34||x>=66||y<29||y>=51){const i=(y*w+x)*4;rgba[i]=rgba[i+1]=rgba[i+2]=20;}
+ const mask=segment(rgba,w,h);
+ assert.ok(mask);
+ const on=(x,y)=>Boolean(mask.bits[(y*w+x)>>3]&(128>>((y*w+x)&7)));
+ assert.equal(on(26,40),true);
+ assert.equal(on(50,40),false);
+ assert.equal(on(5,5),false);
+ assert.equal(segment(new Uint8ClampedArray(w*h*4).fill(255),w,h),null);
+ assert.ok(main.includes('form.append("text_mask",textMask)'));
+ assert.ok(worker.includes('text_mask_sha256'));
+ assert.ok(worker.includes('p.mask_sha256===maskHash'));
 });
