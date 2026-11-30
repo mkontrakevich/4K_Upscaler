@@ -17,7 +17,7 @@ from typing import Any
 
 import cloudflare_bridge as bridge
 import editorial_tech_service
-from portrait_source_lock import portrait_master
+from portrait_source_lock import portrait_master, text_master
 
 
 STARTED_AT = time.time()
@@ -312,7 +312,7 @@ def _persist_candidate_to_worker(
     )
 
 
-def _process_portrait_job(job_id: str, source_path: Path, job_dir: Path) -> None:
+def _process_portrait_job(job_id: str, source_path: Path, job_dir: Path, text=False) -> None:
     """Dedicated zero-generation path; never enters donor pipeline."""
     cost = {"cost_usd": 0.0, "request_count": 0, "complete": True, "provider": "local"}
     _set_state(job_id, status="processing", stage="portrait_waiting", progress=13,
@@ -320,8 +320,8 @@ def _process_portrait_job(job_id: str, source_path: Path, job_dir: Path) -> None
                provider_cost_complete=True, provider_cost_provider="local")
     with _PROCESSING_LOCK:
         _set_state(job_id, stage="portrait_source_restore", progress=25)
-        candidate = job_dir / "portrait" / "PORTRAIT_LOCK_4K.png"
-        validation = portrait_master(source_path, candidate)
+        candidate = job_dir / "portrait" / ("TEXT_LOCK_4K.png" if text else "PORTRAIT_LOCK_4K.png")
+        validation = text_master(source_path, candidate) if text else portrait_master(source_path, candidate)
         _set_state(job_id, stage="portrait_source_qa", progress=80, validation=validation)
     _persist_candidate_to_worker(job_id, candidate, validation, "review", 88, cost_summary=cost)
     _set_state(job_id, status="review", stage="awaiting_approval", progress=90,
@@ -353,6 +353,9 @@ def _process_job(job_id: str) -> None:
 
         if job.get("mode") == "portrait_lock":
             _process_portrait_job(job_id, source_path, job_dir)
+            return
+        if job.get("mode") == "text_lock":
+            _process_portrait_job(job_id, source_path, job_dir, text=True)
             return
 
         env = bridge.pipeline_env(source_dir, job)
@@ -613,6 +616,7 @@ class ProcessorHandler(BaseHTTPRequestHandler):
                 "build_id": CONTAINER_BUILD_ID,
                 "uptime_seconds": int(time.time() - STARTED_AT),
                 "portrait_lock_version": 1,
+                "text_lock_version": 1,
                 "ephemeral_jobs": True,
                 "persistent_user_database": False,
                 "transport": "worker-push-runner-watchdog",
@@ -692,7 +696,7 @@ class ProcessorHandler(BaseHTTPRequestHandler):
                     return
 
             mode = self.headers.get("x-mg4k-mode") or "generative"
-            if mode not in {"generative", "portrait_lock"}:
+            if mode not in {"generative", "portrait_lock", "text_lock"}:
                 self._json(400, {"error": "unsupported_processing_mode"})
                 return
             safe_name = Path(filename).name or "source.jpg"
