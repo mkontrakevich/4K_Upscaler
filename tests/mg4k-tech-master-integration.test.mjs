@@ -297,3 +297,17 @@ test("glyph mask preview preserves holes and refuses ambiguous backgrounds",()=>
  assert.ok(worker.includes('text_mask_sha256'));
  assert.ok(worker.includes('p.mask_sha256===maskHash'));
 });
+
+test("automatic text protection maps crop coordinates and does not require manual annotation",()=>{
+ const start=main.indexOf("function mapTextRegions("),end=main.indexOf("function confirmTextRegions(",start);
+ const {mapTextRegions,mergeTextRegions}=new Function(main.slice(start,end)+";return {mapTextRegions,mergeTextRegions};")();
+ assert.deepEqual(mapTextRegions({text_regions:[[0,0,10000,10000]]},[4200,4200,5800,5800]),[[4200,4200,10000,10000]]);
+ assert.deepEqual(mapTextRegions({text_regions:[[100,100,100,400],[-1,0,200,200],[10,10,20,20]]},[0,0,10000,10000]),[[10,10,20,20]]);
+ assert.equal(mergeTextRegions([[100,100,1000,1000],[105,105,995,995],[3000,3000,4000,4000]]).length,2);
+ const dialog=main.slice(end,main.indexOf("function renderLocks(",end));
+ assert.ok(dialog.includes('img.onload=()=>void scan()'));
+ assert.ok(dialog.includes('form.append("purpose","text_localization")'));
+ assert.ok(dialog.includes('!scanComplete||!regions.length||invalid>0'));
+ assert.ok(!dialog.includes('onpointerdown'));
+ assert.ok(worker.includes('form.get("purpose")==="text_localization"'));
+});
