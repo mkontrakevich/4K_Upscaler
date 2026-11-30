@@ -63,25 +63,35 @@ def run():
                 expected=image.resize(result.size,Image.Resampling.BICUBIC)
                 assert np.array_equal(np.asarray(result),np.asarray(expected))
                 assert max(result.size)>=384 and result.mode==mode
-        # Selective mode must preserve the entire sign and leave distant donor pixels intact.
+        # A hollow O is protected by glyph shape, not its bounding rectangle.
+        import base64,json,zlib
         src=Image.new("RGB",(192,128),(220,220,220))
-        ImageDraw.Draw(src).text((22,20),"MARINS 0123",fill=(20,30,40))
+        draw=ImageDraw.Draw(src)
+        draw.rectangle((38,34,81,73),fill=(20,30,40))
+        draw.rectangle((46,42,73,65),fill=(220,220,220))
         src.save(source)
         candidate=root/"candidate.png"
         Image.new("RGB",(384,256),(110,130,150)).save(candidate)
-        boxes=[[600,900,5200,3500],[9000,9000,10000,10000]]
-        proof=p.selective_text_master(source,candidate,out,boxes)
+        boxes=[[0,0,10000,10000]]
+        mask=(np.asarray(src)[:,:,0]<100).astype(np.uint8)
+        entry={"w":192,"h":128,"b":base64.b64encode(np.packbits(mask.ravel()).tobytes()).decode("ascii")}
+        encoded=base64.b64encode(zlib.compress(json.dumps([entry]).encode())).decode("ascii")
+        proof=p.selective_text_master(source,candidate,out,boxes,encoded)
         assert all(proof["checks"].values()),proof
-        assert proof["regions"]==boxes
+        assert proof["regions"]==boxes and proof["version"]==2
+        assert proof["mask_sha256"]==hashlib.sha256(encoded.encode()).hexdigest()
         with Image.open(out) as result:
             expected=src.resize(result.size,Image.Resampling.BICUBIC)
-            for box in proof["core_boxes"]:
-                assert result.crop(box).tobytes()==expected.crop(box).tobytes()
+            assert result.getpixel((80,100))==expected.getpixel((80,100))
+            assert result.getpixel((120,108))==(110,130,150) # inside the O
             assert result.getpixel((300,100))==(110,130,150)
         assert proof["source_sha256"]==hashlib.sha256(source.read_bytes()).hexdigest()
         assert proof["result_sha256"]==hashlib.sha256(out.read_bytes()).hexdigest()
+        try: p.decode_text_masks("AAAA",boxes)
+        except ValueError: pass
+        else: raise AssertionError("Invalid mask accepted")
         Image.new("RGB",(384,300)).save(candidate)
-        try: p.selective_text_master(source,candidate,out,boxes)
+        try: p.selective_text_master(source,candidate,out,boxes,encoded)
         except ValueError as e: assert "GEOMETRY_HOLD" in str(e)
         else: raise AssertionError("Mismatched geometry did not HOLD")
     print("PORTRAIT, TEXT and SELECTIVE TEXT LOCK synthetic regression: PASS")
