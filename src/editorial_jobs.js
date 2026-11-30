@@ -262,7 +262,7 @@ function canGeometryRetry(job,a){
   if(!a.q)return false;
   if(a.d&&!(a.d.decision==="REWORK_REQUESTED"&&a.d.categories?.length===1&&a.d.categories[0]==="geometry"))return false;
   return measuredGeometryHold(a.q)||(!a.d&&!a.q.auto_geometry_correction&&(job.revision_num||1)===1)||
-    (a.d?.decision==="REWORK_REQUESTED"&&a.q.auto_geometry_analysis?.scene?.intent==="ANGLE");
+    (a.q.auto_geometry_analysis?.scene?.intent==="ANGLE");
 }
 function sourceVerification(job,a){
   const q=a.q,checks=q?.qa_checks||{};
@@ -286,11 +286,11 @@ function sourceVerification(job,a){
     status:shaOK&&rasterOK?"TECHNICAL_PASS":q?"INCOMPLETE_EVIDENCE":"PENDING",
     sha256_status:shaOK?"PASS":q?"NOT_CONFIRMED":"PENDING",
     raster_status:rasterOK?"PASS":q?"NOT_CONFIRMED":"PENDING",
-    geometry_preservation:geometryModified?"CORRECTED_PENDING_HUMAN_QA":
+    geometry_preservation:measuredGeometryHold(q)?"GEOMETRY_HOLD":geometryModified?"CORRECTED_PENDING_HUMAN_QA":
       autoPerspective?"AUTO_PERSPECTIVE_PENDING_HUMAN_QA":
       autoLevelled?"AUTO_LEVELLED_PENDING_HUMAN_QA":
       autoOptics?"AUTO_OPTICS_PENDING_HUMAN_QA":
-      geometryUnchanged?(measuredGeometryHold(q)?"GEOMETRY_HOLD":"PASS"):q?"NOT_CONFIRMED":"PENDING",
+      geometryUnchanged?"PASS":q?"NOT_CONFIRMED":"PENDING",
     mime:job.mime,source_bytes:job.source_bytes,
     source_sha256:job.source_sha256,
     source_kind:q?.source_kind||"RASTER",
@@ -332,7 +332,7 @@ function state(job,a) {
   const qaIntegrityHold=!a.q&&a.processing?.status==="AWAITING_HUMAN_QA";
   const status=qaIntegrityHold?"QA_INTEGRITY_HOLD":
     a.autoHold&&a.revision?"REVISION_CREATED":
-    a.d?.decision==="REWORK_REQUESTED"?(a.revision?"REVISION_CREATED":"REWORK_REQUESTED"):a.d?.decision==="REJECTED"?"REJECTED":a.imported?"MG4K_MASTER_IMPORTED":a.approved?"TECH_MASTER_APPROVED":a.q?"AWAITING_HUMAN_QA":a.processing?.status||job.status;
+    a.d?.decision==="REWORK_REQUESTED"?(a.revision?"REVISION_CREATED":"REWORK_REQUESTED"):a.d?.decision==="REJECTED"?"REJECTED":a.imported?"MG4K_MASTER_IMPORTED":a.approved?"TECH_MASTER_APPROVED":measuredGeometryHold(a.q)?"GEOMETRY_HOLD":a.q?"AWAITING_HUMAN_QA":a.processing?.status||job.status;
   return {
     ok:true,job_id:job.job_id,filename:job.filename,project:job.project,
     revision_num:job.revision_num||1,parent_job_id:job.parent_job_id||null,
@@ -346,6 +346,9 @@ function state(job,a) {
       vertical_lines:a.q.auto_geometry_analysis.vertical_inlier_count||0,
       vertical_tilt_deg:a.q.auto_geometry_analysis.verticals?.median_tilt_deg??null,
       tilt_status:a.q.auto_geometry_analysis.verticals?.status||"HOLD",
+      perspective_applied:a.q?.auto_vertical_perspective_correction?.status==="APPLIED",
+      perspective_residual_deg:a.q?.auto_vertical_perspective_correction?.vertical_residual_after_deg??null,
+      perspective_status:a.q?.auto_vertical_perspective_correction?.status||"NOT_PERFORMED",
       correction_applied:a.q?.auto_geometry_correction?.status==="APPLIED",
       correction_status:a.q?.auto_geometry_correction?.status||"NOT_PERFORMED",
       roll_correction_deg:a.q?.auto_geometry_correction?.camera_roll_correction_deg??null,
@@ -402,7 +405,7 @@ function state(job,a) {
       "Коррекция экспозиции здесь недоступна. Для фронтальной перспективы используйте отдельный автоматический или ручной геометрический инструмент.":"",
     rework:a.d?.decision==="REWORK_REQUESTED"?{categories:a.d.categories,note:a.d.note,at:a.d.at}:
       a.autoHold?{categories:job.correction_plan?.categories||[],
-        note:"Автоматическая коррекция остановлена по защитному HOLD. Загрузите исправленный исходник, чтобы создать новую версию.",
+        note:"Коррекция остановлена. Повторите анализ сохранённого оригинала.",
         at:job.created_at}:null,
     next_revision_job_id:a.revision?.job_id||null,
     can_download:a.approved,can_handoff:a.approved&&!a.imported,
