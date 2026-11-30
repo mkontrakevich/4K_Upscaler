@@ -261,6 +261,7 @@ function canGeometryRetry(job,a){
   if(!a.q&&job.parent_job_id&&["HOLD","FAILED"].includes(a.processing?.status))return true;
   if(a.autoHold&&job.correction_plan?.type==="GEOMETRY_FACADE_QUAD_V1")return true;
   if(!a.q)return false;
+  if(a.q.auto_geometry_analysis?.scene?.intent==="FRONT_CANDIDATE"&&a.q.auto_geometry_correction?.policy_version===2)return false;
   if(a.d&&!(a.d.decision==="REWORK_REQUESTED"&&a.d.categories?.length===1&&a.d.categories[0]==="geometry"))return false;
   return measuredGeometryHold(a.q)||(!a.d&&!a.q.auto_geometry_correction&&(job.revision_num||1)===1)||
     (a.q.auto_geometry_analysis?.scene?.intent==="ANGLE");
@@ -395,6 +396,7 @@ function state(job,a) {
     can_retry_rework:!!a.q&&!a.revision&&a.d?.decision==="REWORK_REQUESTED"&&(job.revision_num||1)<12,
     can_upload_revision:(a.d?.decision==="REWORK_REQUESTED"||a.autoHold)&&!a.revision,
     geometry_hold:measuredGeometryHold(a.q),
+    frontal_rework_available:a.q?.auto_geometry_analysis?.scene?.intent==="FRONT_CANDIDATE"&&!a.revision&&!a.approved&&(job.revision_num||1)<12&&(!a.d||(a.d.decision==="REWORK_REQUESTED"&&a.d.categories?.length===1&&a.d.categories[0]==="geometry")),
     can_auto_geometry_reprocess:canGeometryRetry(job,a),
     can_geometry_rework:!!a.q&&!a.revision&&(
       !a.d||(a.d.decision==="REWORK_REQUESTED"&&
@@ -493,7 +495,9 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     if(!geometry&&!cats.every(c=>c==="exposure"||c==="color"))return json({error:"choose_geometry_or_light_color",message:"Выберите геометрию отдельно либо свет и цвет. Детализация и материалы требуют отдельной проверки."},422);
     retrySelection={categories:[...cats],note,at:new Date().toISOString()};
     a.d={...a.d,categories:[...cats],note};
-    path=geometry?(canGeometryRetry(job,a)?"/api/editorial/job/auto-geometry":"/api/editorial/job/rework/geometry"):"/api/editorial/job/rework/auto";
+    // A frontal return must actually invoke the two-axis facade solver, not rerun an identical automatic pass.
+    const front=a.q.auto_geometry_analysis?.scene?.intent==="FRONT_CANDIDATE";
+    path=geometry?(front?"/api/editorial/job/rework/geometry":canGeometryRetry(job,a)?"/api/editorial/job/auto-geometry":"/api/editorial/job/rework/geometry"):"/api/editorial/job/rework/auto";
     request=new Request(request.url,{method:"POST",headers:request.headers,body:JSON.stringify({anchor_mode:"AUTO_FRONT",frontality_requested:true})});
   }
 
@@ -606,7 +610,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     // Non-destructive, no control points or rejection of the existing V1.
     // Create one independently reviewed child from the immutable source.
     if(!canGeometryRetry(job,a))
-      return json({error:"auto_geometry_retry_not_eligible"},409);
+      return json({error:"auto_geometry_retry_not_eligible",message:"Для фронтального кадра используйте исправление перспективы."},409);
     if((job.revision_num||1)>=12)return json({error:"revision_limit_reached"},409);
     if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"technical_workflow_missing"},503);
     const version=(job.revision_num||1)+1;
