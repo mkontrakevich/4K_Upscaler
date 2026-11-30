@@ -109,6 +109,10 @@ analysis={"status":"OBSERVATION_ONLY","scene":{"intent":"FRONT_CANDIDATE"},"diag
 auto_plan={k:v for k,v in PLAN.items() if k not in ("source_quad_norm","facade_assumption_confirmed")}
 auto_plan.update(anchor_mode="AUTO_FRONT",frontality_requested=True)
 q,hl,vl,evidence=infer_front_quad(analysis,w,h)
+# Top-level length-ranked diagnostics may contain only horizontal lines.
+axis_analysis={**analysis,"diagnostic_lines":lines[:9],"axis_diagnostic_lines":{"horizontal":lines[:9],"vertical":lines[9:]}}
+q2,_,_,_=infer_front_quad(axis_analysis,w,h)
+assert np.allclose(q,q2)
 assert len(q)==4 and evidence["horizontal"]["distinct_levels"]>=5
 # Warp a source pattern by the synthetic camera model.
 N=np.array([[1/(w-1),0,-.5],[0,1/(h-1),-.5],[0,0,1]],float)
