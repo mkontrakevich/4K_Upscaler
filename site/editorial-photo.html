@@ -1046,7 +1046,7 @@ async function automaticFrontRework(){
  if(!intakeId||!intakeState?.can_geometry_rework||intakeBusy)return;
  if(intakeState.can_auto_geometry_reprocess){await startAutoGeometryVersion();return;}
  const id=intakeId,token=jobToken(id);
- intakeBusy=true;updateIntakeActions();
+ intakeBusy=true;reworkSubmitting=true;renderTechnicalProgress(intakeState);updateIntakeActions();
  reworkProgress("Запуск коррекции перспективы…");
  try{
    const response=await fetch(base+"/job/rework/geometry?job="+encodeURIComponent(id),{
@@ -1062,14 +1062,14 @@ async function automaticFrontRework(){
    activateIntake(data.job_id,data.revision_num);
    reworkProgress(data.workflow_started===false?"Коррекция не запущена":"Коррекция перспективы · в очереди");
  }catch(err){reworkProgress("HOLD: "+String(err.message||err));}
- finally{intakeBusy=false;updateIntakeActions();}
+ finally{if(reworkSubmitting){reworkSubmitting=false;if(intakeState)renderTechnicalProgress(intakeState);}intakeBusy=false;updateIntakeActions()}
 }
  async function submitGeometryCorrection(){
  if(!intakeId||!intakeState?.can_geometry_rework||geometryPoints.length!==4||
     !geometryPreviewReady||!e("intake-geometry-facade-check").checked)return;
  const id=intakeId,token=jobToken(id);
  const quad=geometryPoints.map(pair=>pair.map(x=>Number(x.toFixed(7))));
- intakeBusy=true;updateIntakeActions();e("intake-geometry-submit").disabled=true;
+ intakeBusy=true;reworkSubmitting=true;renderTechnicalProgress(intakeState);updateIntakeActions();e("intake-geometry-submit").disabled=true;
  reworkProgress("Отправляем контрольные точки. Ожидаем подтверждение запуска новой версии…");
  try{
   const response=await fetch(base+"/job/rework/geometry?job="+encodeURIComponent(id),{
@@ -1090,12 +1090,12 @@ async function automaticFrontRework(){
  }catch(err){
   reworkProgress("Доработка остановлена (HOLD): "+String(err.message||err)+". Проверьте точки и повторите запуск.");
    e("intake-geometry-warning").textContent="HOLD: "+String(err.message||err);
- }finally{intakeBusy=false;updateIntakeActions()}
+ }finally{if(reworkSubmitting){reworkSubmitting=false;if(intakeState)renderTechnicalProgress(intakeState);}intakeBusy=false;updateIntakeActions()}
 }
 async function automaticRework(){
  if(!intakeId||!intakeState?.can_auto_rework)return;
  const parentId=intakeId,token=jobToken(parentId);
- intakeBusy=true;updateIntakeActions();
+ intakeBusy=true;reworkSubmitting=true;renderTechnicalProgress(intakeState);updateIntakeActions();
  e("intake-auto-rework").disabled=true;
  reworkProgress("Запрос технической коррекции отправляется. Ожидаем ответ сервера…");
  e("intake-auto-eligibility").textContent="Запускается техническая коррекция без OpenRouter. Cloudflare может учитывать вычислительные ресурсы...";
@@ -1113,7 +1113,7 @@ async function automaticRework(){
    reworkProgress("Доработка остановлена (HOLD): "+String(error.message||error));
   e("intake-auto-eligibility").textContent="HOLD: "+String(error.message||error);
   e("intake-message").textContent="Техническая коррекция остановлена: "+String(error.message||error);
- }finally{intakeBusy=false;updateIntakeActions()}
+ }finally{if(reworkSubmitting){reworkSubmitting=false;if(intakeState)renderTechnicalProgress(intakeState);}intakeBusy=false;updateIntakeActions()}
 }
 async function uploadRevision(){
  if(!intakeId||!intakeState?.can_upload_revision)return;
@@ -1121,7 +1121,7 @@ async function uploadRevision(){
  if(!file||file.size>8*1024*1024)return reworkProgress("Выберите готовое исправленное изображение до 8 МБ либо используйте коррекцию по точкам.");
  const parentId=intakeId,parentToken=jobToken(parentId);
  const form=new FormData();form.append("file",file);
- intakeBusy=true;updateIntakeActions();
+ intakeBusy=true;reworkSubmitting=true;renderTechnicalProgress(intakeState);updateIntakeActions();
  reworkProgress("Загружаем готовый исправленный файл. Ожидаем подтверждение сервера…");
  try{
   const res=await fetch(base+"/job/revision?job="+encodeURIComponent(parentId),{
@@ -1129,10 +1129,10 @@ async function uploadRevision(){
   });
   const result=await res.json();if(!res.ok)throw Error(result.error||"revision upload failed");
   if(parentToken)persistJobToken(result.job_id,parentToken);
-  activateIntake(result.job_id);
+  activateIntake(result.job_id,result.revision_num);
    reworkProgress("Сервер принял запрос новой версии. Следите за фактическими этапами обработки и QA.");
  }catch(err){reworkProgress("Импорт остановлен: "+String(err.message||err));}
- finally{intakeBusy=false;updateIntakeActions()}
+ finally{if(reworkSubmitting){reworkSubmitting=false;if(intakeState)renderTechnicalProgress(intakeState);}intakeBusy=false;updateIntakeActions()}
 }
 async function intakeDecision(decision){
  if(!intakeProof?.master_sha256||!intakeId)return;
@@ -1408,7 +1408,7 @@ e("intake-auto-rework").addEventListener("click",automaticRework);
 async function startAutoGeometryVersion(){
  if(!intakeId||!intakeState?.can_auto_geometry_reprocess||intakeBusy)return;
  const current=intakeId,token=jobToken(current);
- intakeBusy=true;e("intake-geometry-start").disabled=true;
+ intakeBusy=true;reworkSubmitting=true;renderTechnicalProgress(intakeState);e("intake-geometry-start").disabled=true;
  e("intake-message").textContent="Автоматический анализ исходника: создание отдельного Tech Master без ручных точек…";
  try{
    const res=await fetch(base+"/job/auto-geometry?job="+encodeURIComponent(current),{
@@ -1421,7 +1421,7 @@ async function startAutoGeometryVersion(){
    activateIntake(data.job_id,data.revision_num);
  }catch(err){
    e("intake-message").textContent="HOLD: "+String(err.message||err);
- }finally{intakeBusy=false;updateIntakeActions()}
+ }finally{if(reworkSubmitting){reworkSubmitting=false;if(intakeState)renderTechnicalProgress(intakeState);}intakeBusy=false;updateIntakeActions()}
 }
 e("intake-geometry-start").addEventListener("click",startAutoGeometryVersion);
 e("intake-geometry-close").addEventListener("click",()=>{
