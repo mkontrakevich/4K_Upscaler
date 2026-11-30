@@ -302,7 +302,8 @@ test("structured rework is an immutable QA decision; approval and handoff stay b
  assert.equal(status.status,"REWORK_REQUESTED");
  assert.equal(status.revision_num,1);
  assert.equal(status.can_approve,false);
- assert.equal(status.can_rework,false);
+ assert.equal(status.can_rework,true);
+ assert.equal(status.can_retry_rework,true);
  assert.equal(status.can_upload_revision,true);
  assert.deepEqual(status.rework.categories,["geometry","materials"]);
  assert.equal(status.rework.note,"Correct verticals without changing any facade detail");
@@ -806,4 +807,36 @@ test("old failed automatic facade version can retry without a master or reupload
  assert.equal(v3.source_sha256,root.source_sha256);
  assert.equal(v3.source_key,root.source_key);
  assert.equal(v3.correction_plan,null);
+});
+
+test("mixed legacy return can be retried with a supported selection and V2 can be returned again",async()=>{
+ const h=harness(),v1=await intake(h),sha=await tech(h,v1),prefix="tropicana-park/editorial-jobs/";
+ const decision={decision:"REWORK_REQUESTED",master_sha256:sha,categories:["geometry","exposure","detail"],note:"Выровнять вертикали"};
+ assert.equal((await h.call("/api/editorial/job/decision?job="+v1.job_id,"POST",decision)).status,200);
+ const launch=[];h.env.TROPICANA_TECH_WORKFLOW={async create(x){launch.push(x)}};
+ const uri="/api/editorial/job/rework/retry?job="+v1.job_id;
+ assert.equal((await h.call(uri,"POST",{master_sha256:sha,categories:decision.categories,note:decision.note})).status,422);
+ const input={master_sha256:sha,categories:["exposure"],note:"Исправить экспозицию"};
+ assert.equal((await h.call(uri,"POST",input,false)).status,404);
+ assert.equal((await h.call(uri,"POST",{...input,master_sha256:"f".repeat(64)})).status,422);
+ const res=await h.call(uri,"POST",input);assert.equal(res.status,201);
+ const d=await res.json(),child=await (await h.r2.get(prefix+d.job_id+"/job.json")).json();
+ assert.equal(child.revision_num,2);
+ assert.equal(child.source_key,v1.source_key);
+ const saved=await (await h.r2.get(prefix+v1.job_id+"/technical/decision.json")).json();
+ assert.deepEqual(saved.categories,decision.categories);
+ const link=await (await h.r2.get(prefix+v1.job_id+"/rework/revision.json")).json();
+ assert.deepEqual(link.retry_selection.categories,["exposure"]);
+ assert.equal((await h.call(uri,"POST",input)).status,409);
+ const sha2=await tech(h,child);
+ const state=await (await h.call("/api/editorial/job/status?job="+child.job_id)).json();
+ assert.equal(state.can_rework,true);
+ const r2=await h.call("/api/editorial/job/decision?job="+child.job_id,"POST",{decision:"REWORK_REQUESTED",master_sha256:sha2,categories:["color"],note:"Уточнить баланс белого"});
+ assert.equal(r2.status,200);
+ const r3=await h.call("/api/editorial/job/rework/retry?job="+child.job_id,"POST",{master_sha256:sha2,categories:["color"],note:"Уточнить баланс белого"});
+ assert.equal(r3.status,201);
+ const v3=await (await h.r2.get(prefix+(await r3.json()).job_id+"/job.json")).json();
+ assert.equal(v3.revision_num,3);
+ assert.equal(v3.source_sha256,v1.source_sha256);
+ assert.equal(launch.length,2);
 });
