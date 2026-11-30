@@ -134,3 +134,78 @@ def text_master(source: Path, destination: Path) -> dict:
                 "no_generative_pixels":True,"no_colorization":True,"human_visual_qa_required":True,
                 "source_size":[w,h],"result_size":[tw,th],"source_sha256":_sha256(source),
                 "result_sha256":_sha256(destination),"limitation":"No invented or recovered absent glyph detail. Full frame source-only fallback."}}
+
+
+def selective_text_master(source: Path, candidate: Path, destination: Path, regions: list) -> dict:
+    """Restore confirmed rectangles with a source-only core and outward feather.
+    The original scene QA must pass before this routine is called.
+    """
+    import math
+    from PIL import ImageChops
+    if not isinstance(regions,list) or not 1<=len(regions)<=48:
+        raise ValueError("TEXT_REGIONS_REQUIRED")
+    with Image.open(source) as decoded:
+        if decoded.width*decoded.height>MAX_SOURCE_PIXELS or getattr(decoded,"n_frames",1)!=1:
+            raise ValueError("TEXT_SOURCE_LOCK_UNSUPPORTED_SIZE_OR_FRAMES")
+        icc=decoded.info.get("icc_profile")
+        oriented=ImageOps.exif_transpose(decoded)
+        if oriented.mode not in ("RGB","L"):
+            raise ValueError("TEXT_SELECTIVE_UNSUPPORTED_PIXEL_MODE")
+        original=oriented.convert("RGB")
+    with Image.open(candidate) as decoded:
+        if decoded.width*decoded.height>MAX_PIXELS or getattr(decoded,"n_frames",1)!=1:
+            raise ValueError("TEXT_CANDIDATE_SIZE_HOLD")
+        result=ImageOps.exif_transpose(decoded).convert("RGB")
+    w,h=original.size
+    tw,th=result.size
+    if min(w,h,tw,th)<2 or max(tw,th)<min(3840,max(w,h)) or abs(tw*h-th*w)>max(w,h)*2:
+        raise ValueError("TEXT_CANDIDATE_GEOMETRY_HOLD")
+    # Do not silently reinterpret color profiles when restoring source pixels.
+    if icc:
+        with Image.open(candidate) as decoded:
+            if decoded.info.get("icc_profile")!=icc:
+                raise ValueError("TEXT_CANDIDATE_COLOR_PROFILE_HOLD")
+    base=original.resize((tw,th),Image.Resampling.BICUBIC)
+    alpha=Image.new("L",(tw,th),0)
+    cores=[]
+    for box in regions:
+        if not isinstance(box,list) or len(box)!=4 or any(type(v) not in (int,float) or not math.isfinite(v) or not 0<=v<=10000 or int(v)!=v for v in box):
+            raise ValueError("TEXT_REGION_INVALID")
+        x0,y0,x1,y1=box
+        if x1<=x0 or y1<=y0: raise ValueError("TEXT_REGION_INVALID")
+        l,t=max(0,math.floor(x0*tw/10000)),max(0,math.floor(y0*th/10000))
+        r,b=min(tw,math.ceil(x1*tw/10000)),min(th,math.ceil(y1*th/10000))
+        # Core includes the whole confirmed sign plus 1% local padding (minimum 3 px).
+        pad=max(3,round(min(tw,th)*.003))
+        l,t,r,b=max(0,l-pad),max(0,t-pad),min(tw,r+pad),min(th,b+pad)
+        cores.append((l,t,r,b))
+        feather=max(3,round(min(tw,th)*.004))
+        L,T,R,B=max(0,l-feather),max(0,t-feather),min(tw,r+feather),min(th,b+feather)
+        xx=np.arange(L,R,dtype=np.float32);yy=np.arange(T,B,dtype=np.float32)
+        dx=np.maximum(np.maximum(l-xx,xx-(r-1)),0)
+        dy=np.maximum(np.maximum(t-yy,yy-(b-1)),0)
+        weights=np.rint(255*np.clip(1-np.maximum(dx[None,:],dy[:,None])/feather,0,1)).astype(np.uint8)
+        patch=Image.fromarray(weights)
+        alpha.paste(ImageChops.lighter(alpha.crop((L,T,R,B)),patch),(L,T))
+    merged=Image.composite(base,result,alpha)
+    destination.parent.mkdir(parents=True,exist_ok=True)
+    tmp=destination.with_suffix(".partial.png")
+    merged.save(tmp,format="PNG",**({"icc_profile":icc} if icc else {}))
+    with Image.open(tmp) as verify:
+        verify.load()
+        checks={"lossless_png":verify.format=="PNG","source_core_exact":all(
+            verify.crop(box).tobytes()==base.crop(box).tobytes() for box in cores),
+            "candidate_outside_mask_exact":all(
+                ImageChops.difference(verify.crop((0,y,tw,min(y+128,th))),result.crop((0,y,tw,min(y+128,th)))).convert("RGB").getbbox() is None
+                if alpha.crop((0,y,tw,min(y+128,th))).getbbox() is None else
+                not np.any((np.asarray(verify.crop((0,y,tw,min(y+128,th))))!=np.asarray(result.crop((0,y,tw,min(y+128,th))))) & (np.asarray(alpha.crop((0,y,tw,min(y+128,th))))==0)[...,None])
+                for y in range(0,th,128)),
+            "full_frame_dimensions":verify.size==(tw,th),"source_color_profile_preserved":verify.info.get("icc_profile")==icc}
+        if not all(checks.values()):
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError("TEXT_SELECTIVE_VALIDATION_FAILED")
+    tmp.replace(destination)
+    return {"version":1,"method":"confirmed_regions_source_composite","regions":regions,"core_boxes":cores,
+            "source_sha256":_sha256(source),"result_sha256":_sha256(destination),"checks":checks,
+            "source_size":[w,h],"result_size":[tw,th],"human_visual_qa_required":True,
+            "limitation":"Only confirmed regions are pixel-verified; undetected or newly generated text requires visual review."}
