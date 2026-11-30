@@ -1371,56 +1371,103 @@ async function encodeTextMasks(masks){
  if(data.length>6000)throw Error("Слишком сложная маска: используйте полный LOCK или уменьшите число областей.");
  return data;
 }
+// Coordinates returned for a crop are always relative to that crop.
+function mapTextRegions(data,crop){
+ const boxes=Array.isArray(data?.text_regions)?data.text_regions:[];
+ const [x,y,w,h]=crop;
+ return boxes.filter(b=>Array.isArray(b)&&b.length===4&&b.every(v=>Number.isInteger(v)&&v>=0&&v<=10000)&&b[2]>b[0]&&b[3]>b[1]).map(b=>[Math.round(x+w*b[0]/10000),Math.round(y+h*b[1]/10000),Math.round(x+w*b[2]/10000),Math.round(y+h*b[3]/10000)]);
+}
+function mergeTextRegions(boxes){
+ const out=[];
+ const area=b=>Math.max(0,b[2]-b[0])*Math.max(0,b[3]-b[1]);
+ for(const b of boxes.filter(b=>area(b)>0).sort((a,b)=>area(b)-area(a))){
+  if(out.some(a=>area([Math.max(a[0],b[0]),Math.max(a[1],b[1]),Math.min(a[2],b[2]),Math.min(a[3],b[3])])/area(b)>.85))continue;
+  out.push(b);
+ }
+ return out;
+}
 function confirmTextRegions(item){
  return new Promise(resolve=>{
-  const validRegions=data=>(Array.isArray(data?.text_regions)?data.text_regions:[]).filter(b=>Array.isArray(b)&&b.length===4&&b.every(v=>Number.isInteger(v)&&v>=0&&v<=10000)&&b[2]>b[0]&&b[3]>b[1]).slice(0,48).map(b=>[...b]);
-  let regions=validRegions(item.sceneAnalysis);
+  let regions=[],masks=[],invalid=0,settled=false,encoding=false,searching=true,scanComplete=false,zoom=1,controller=null;
   const dlg=document.createElement("dialog");dlg.className="billing-dialog";dlg.dataset.textLockDialog="1";dlg.style.width="min(900px,calc(100vw - 24px))";dlg.style.padding="16px";
-  const title=document.createElement("strong");title.textContent="Защита текста";
-  const hint=document.createElement("p");hint.style.fontSize="13px";hint.setAttribute("role","status");hint.setAttribute("aria-live","polite");hint.textContent="Загружаем исходник для проверки надписей…";
-  const viewport=document.createElement("div");viewport.style.cssText="width:100%;max-height:46vh;overflow:auto;overscroll-behavior:contain;border:1px solid #35536b;border-radius:6px;touch-action:pan-x pan-y";
-  const wrap=document.createElement("div");wrap.style.cssText="position:relative;width:100%;margin:0;line-height:0;user-select:none";viewport.append(wrap);
-  const img=document.createElement("img");img.alt="Исходник";img.draggable=false;img.style.cssText="display:block;width:100%;height:auto;max-width:none;pointer-events:none";
-  const overlay=document.createElementNS("http://www.w3.org/2000/svg","svg");overlay.setAttribute("viewBox","0 0 10000 10000");overlay.setAttribute("preserveAspectRatio","none");overlay.style.cssText="position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair";
-  wrap.append(img,overlay);
-  const footer=document.createElement("div");footer.style.cssText="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px";
-  const button=(label,fn)=>{const b=document.createElement("button");b.type="button";b.className="btn";b.textContent=label;b.onclick=fn;footer.append(b);return b};
-  let origin=null,draft=null,settled=false,masks=[],invalid=0,encoding=false,searching=false,zoom=1,pan=false,readError=false;
+  const title=document.createElement("strong");title.textContent="Автоматическая защита текста";
+  const hint=document.createElement("p");hint.style.fontSize="13px";hint.setAttribute("role","status");hint.setAttribute("aria-live","polite");hint.textContent="Загружаем исходник…";
+  const progress=document.createElement("progress");progress.max=5;progress.value=0;progress.style.cssText="width:100%;height:8px;accent-color:#38d5ff";
   const toolbar=document.createElement("div");toolbar.style.cssText="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;align-items:center";
-  const tool=(label,fn)=>{const b=document.createElement("button");b.type="button";b.className="btn";b.textContent=label;b.style.cssText="padding:8px 12px;min-height:40px";b.onclick=fn;toolbar.append(b);return b};
-  const zoomLabel=document.createElement("span");zoomLabel.textContent="1×";zoomLabel.style.minWidth="28px";
+  const viewport=document.createElement("div");viewport.style.cssText="width:100%;max-height:46vh;overflow:auto;overscroll-behavior:contain;border:1px solid #35536b;border-radius:6px";
+  const wrap=document.createElement("div");wrap.style.cssText="position:relative;width:100%;margin:0;line-height:0";viewport.append(wrap);
+  const img=document.createElement("img");img.alt="Исходник";img.draggable=false;img.style.cssText="display:block;width:100%;height:auto;max-width:none;pointer-events:none";
+  const overlay=document.createElementNS("http://www.w3.org/2000/svg","svg");overlay.setAttribute("viewBox","0 0 10000 10000");overlay.setAttribute("preserveAspectRatio","none");overlay.style.cssText="position:absolute;inset:0;width:100%;height:100%;pointer-events:none";wrap.append(img,overlay);
+  const footer=document.createElement("div");footer.style.cssText="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px";
+  const button=(parent,label,fn)=>{const b=document.createElement("button");b.type="button";b.className="btn";b.textContent=label;b.onclick=fn;parent.append(b);return b};
+  const zoomLabel=document.createElement("span");zoomLabel.textContent="1×";
   function setZoom(v){zoom=Math.min(8,Math.max(1,v));const x=(viewport.scrollLeft+viewport.clientWidth/2)/Math.max(1,wrap.offsetWidth),y=(viewport.scrollTop+viewport.clientHeight/2)/Math.max(1,wrap.offsetHeight);wrap.style.width=(zoom*100)+"%";zoomLabel.textContent=zoom+"×";viewport.scrollLeft=x*wrap.offsetWidth-viewport.clientWidth/2;viewport.scrollTop=y*wrap.offsetHeight-viewport.clientHeight/2;}
-  tool("−",()=>setZoom(zoom/2));toolbar.append(zoomLabel);tool("+",()=>setZoom(zoom*2));
-  const panButton=tool("Перемещение",()=>{pan=!pan;origin=null;draft=null;overlay.style.pointerEvents=pan?"none":"auto";overlay.style.touchAction=pan?"auto":"none";panButton.textContent=pan?"Выделение текста":"Перемещение";panButton.setAttribute("aria-pressed",String(pan));paint();});
-  const guide=document.createElement("p");guide.style.cssText="font-size:12px;margin:6px 0;color:#a8bed0";guide.textContent="Увеличьте вывеску кнопкой +. Для прокрутки включите «Перемещение», для выделения — вернитесь к выделению текста.";
-  const findButton=tool("Найти надписи",async()=>{if(searching||encoding||settled)return;searching=true;findButton.disabled=true;paint();hint.textContent="Повторный поиск надписей…";try{const session=await startCloudSession();const file=await makeSceneAnalysisFile(item.file);const form=new FormData();form.append("file",file,file.name);const res=await fetch("/api/scene-analysis",{method:"POST",headers:{"X-Session-Id":session.id,"X-Session-Token":session.token},body:form,cache:"no-store"});const data=await res.json().catch(()=>({}));if(!res.ok)throw Error(data.error||"scene_analysis_failed");if(settled)return;const found=validRegions(data);if(found.length){for(const b of found){if(regions.length>=48)break;if(!regions.some(a=>a.every((v,i)=>Math.abs(v-b[i])<100)))regions.push(b);}item.sceneAnalysis={...(item.sceneAnalysis||{}),text_regions:found};}else{hint.textContent="AI не нашёл надписи. Выделите вывеску вручную или защитите весь кадр.";}}catch(e){if(!settled)log("warn","Поиск надписей: "+String(e.message||e));}finally{searching=false;findButton.disabled=false;if(!settled)rebuild();}});
-  const finish=value=>{if(settled)return;settled=true;dlg.close();dlg.remove();resolve(value)};
-  const approve=button("Подтвердить контуры",async()=>{if(invalid||!masks.length||encoding||searching||readError)return;encoding=true;approve.disabled=true;try{const data=await encodeTextMasks(masks);finish({mode:"selective_text_lock",regions,mask:data})}catch(e){hint.textContent=String(e.message||e);encoding=false;approve.disabled=false}});
-  const undo=button("Удалить последнюю",()=>{if(encoding||searching)return;regions.pop();rebuild()});
-  button("Защитить весь кадр",()=>{if(window.confirm("Полная защита сохранит весь кадр без генеративной перерисовки. Продолжить?"))finish({mode:"text_lock",regions:[]})});
-  button("Отмена",()=>finish(null));
-  function rect(b){const r=document.createElementNS(overlay.namespaceURI,"rect");for(const [k,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],fill:"none",stroke:"#d9ad6c","stroke-width":30,"stroke-dasharray":"80 50"}))r.setAttribute(k,String(v));return r}
+  button(toolbar,"−",()=>setZoom(zoom/2));toolbar.append(zoomLabel);button(toolbar,"+",()=>setZoom(zoom*2));
+  const maskToggle=button(toolbar,"Скрыть маску",()=>{const hide=overlay.style.visibility!=="hidden";overlay.style.visibility=hide?"hidden":"visible";maskToggle.textContent=hide?"Показать маску":"Скрыть маску"});
+  const finish=value=>{if(settled)return;settled=true;controller?.abort();dlg.close();dlg.remove();resolve(value)};
+  const approve=button(footer,"Подтвердить контуры",async()=>{if(!scanComplete||invalid||!masks.length||encoding||searching)return;encoding=true;paint();try{const data=await encodeTextMasks(masks);finish({mode:"selective_text_lock",regions,mask:data})}catch(e){hint.textContent=String(e.message||e);encoding=false;paint()}});
+  const retry=button(footer,"Повторить AI-поиск",()=>{if(!searching&&!encoding)void scan()});
+  button(footer,"Защитить весь кадр",()=>{if(window.confirm("Полная защита сохранит весь кадр без генеративной перерисовки. Продолжить?"))finish({mode:"text_lock",regions:[]})});
+  button(footer,"Отмена",()=>finish(null));
+  function rect(b){const r=document.createElementNS(overlay.namespaceURI,"rect");for(const [k,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],fill:"none",stroke:"#d9ad6c","stroke-width":25,"stroke-dasharray":"80 50"}))r.setAttribute(k,String(v));return r}
   function paint(){
    overlay.replaceChildren();
-   masks.forEach((m,k)=>{if(!m){overlay.append(rect(regions[k]));return;}const b=regions[k],c=document.createElement("canvas");c.width=m.w;c.height=m.h;c.getContext("2d").putImageData(new ImageData(m.preview,m.w,m.h),0,0);const im=document.createElementNS(overlay.namespaceURI,"image");for(const [key,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],preserveAspectRatio:"none",href:c.toDataURL("image/png")}))im.setAttribute(key,String(v));overlay.append(im);overlay.append(rect(b))});
-   if(draft)overlay.append(rect(draft));
-   approve.disabled=encoding||searching||readError||!regions.length||invalid>0||masks.length!==regions.length;undo.disabled=encoding||searching||!regions.length;
+   masks.forEach((m,k)=>{const b=regions[k];if(!m){overlay.append(rect(b));return;}const c=document.createElement("canvas");c.width=m.w;c.height=m.h;c.getContext("2d").putImageData(new ImageData(m.preview,m.w,m.h),0,0);const im=document.createElementNS(overlay.namespaceURI,"image");for(const [key,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],preserveAspectRatio:"none",href:c.toDataURL("image/png")}))im.setAttribute(key,String(v));overlay.append(im)});
+   approve.disabled=encoding||searching||!scanComplete||!regions.length||invalid>0||masks.length!==regions.length;
+   retry.disabled=encoding||searching||!img.naturalWidth;
+   progress.hidden=!searching;
   }
-  function rebuild(){
-   if(!img.naturalWidth)return;
-   readError=false;try{masks=regions.map(b=>{const sx=b[0]*img.naturalWidth/10000,sy=b[1]*img.naturalHeight/10000,sw=(b[2]-b[0])*img.naturalWidth/10000,sh=(b[3]-b[1])*img.naturalHeight/10000,scale=Math.min(1,512/Math.max(sw,sh)),w=Math.round(sw*scale),h=Math.round(sh*scale);if(Math.min(w,h)<6)return null;const c=document.createElement("canvas");c.width=w;c.height=h;const ctx=c.getContext("2d",{willReadFrequently:true});ctx.drawImage(img,sx,sy,sw,sh,0,0,w,h);return segmentTextPixels(ctx.getImageData(0,0,w,h).data,w,h)});}catch(e){readError=true;masks=[];invalid=regions.length;hint.textContent="Не удалось прочитать изображение для маски. Откройте исходник заново или выберите полную защиту.";log("warn","Маска текста: "+String(e.message||e));paint();return;}
+  function segment(b){
+   const sx=b[0]*img.naturalWidth/10000,sy=b[1]*img.naturalHeight/10000,sw=(b[2]-b[0])*img.naturalWidth/10000,sh=(b[3]-b[1])*img.naturalHeight/10000,scale=Math.min(1,512/Math.max(sw,sh)),w=Math.round(sw*scale),h=Math.round(sh*scale);
+   if(Math.min(w,h)<6)return null;
+   const c=document.createElement("canvas");c.width=w;c.height=h;const ctx=c.getContext("2d",{willReadFrequently:true});ctx.drawImage(img,sx,sy,sw,sh,0,0,w,h);return segmentTextPixels(ctx.getImageData(0,0,w,h).data,w,h);
+  }
+  // An imperfect box is expanded automatically to include surrounding background; it is never used as a pixel mask.
+  function buildMasks(boxes){
+   regions=[];masks=[];
+   for(const b of boxes){
+    let chosen=b,mask=null;
+    for(const factor of [0,.08,.16]){
+     const px=Math.max(8,Math.round((b[2]-b[0])*factor)),py=Math.max(8,Math.round((b[3]-b[1])*factor));
+     const candidate=factor===0?b:[Math.max(0,b[0]-px),Math.max(0,b[1]-py),Math.min(10000,b[2]+px),Math.min(10000,b[3]+py)];
+     mask=segment(candidate);chosen=candidate;if(mask)break;
+    }
+    regions.push(chosen);masks.push(mask);
+   }
    invalid=masks.filter(m=>!m).length;
-   hint.textContent=!regions.length?"Контуры не найдены. Нажмите «Найти надписи» или выделите вывеску пальцем: захватите буквы и небольшой участок фона.":invalid?"Областей: "+regions.length+". Не удалось отделить текст от фона: "+invalid+". Удалите сомнительную область и выделите заново либо защитите весь кадр.":"Контуры готовы: "+regions.length+". Проверьте голубую маску всех символов, включая края. Фон между ними не защищён.";
-   paint();
   }
-  const point=e=>{const r=overlay.getBoundingClientRect();return [Math.round(Math.max(0,Math.min(10000,(e.clientX-r.left)/r.width*10000))),Math.round(Math.max(0,Math.min(10000,(e.clientY-r.top)/r.height*10000)))]};
-  overlay.onpointerdown=e=>{if(encoding||searching||pan||!img.naturalWidth||regions.length>=48)return;origin=point(e);try{overlay.setPointerCapture(e.pointerId)}catch{}e.preventDefault()};
-  overlay.onpointermove=e=>{if(!origin)return;const q=point(e);draft=[Math.min(origin[0],q[0]),Math.min(origin[1],q[1]),Math.max(origin[0],q[0]),Math.max(origin[1],q[1])];paint()};
-  overlay.onpointerup=()=>{if(draft&&draft[2]-draft[0]>=20&&draft[3]-draft[1]>=20)regions.push(draft);origin=null;draft=null;rebuild()};
-  overlay.onpointercancel=()=>{origin=null;draft=null;paint()};
+  async function cropFile(crop){
+   const [x,y,w,h]=crop,sx=x*img.naturalWidth/10000,sy=y*img.naturalHeight/10000,sw=w*img.naturalWidth/10000,sh=h*img.naturalHeight/10000,scale=Math.min(1,1800/Math.max(sw,sh));
+   const c=document.createElement("canvas");c.width=Math.max(1,Math.round(sw*scale));c.height=Math.max(1,Math.round(sh*scale));c.getContext("2d",{alpha:false}).drawImage(img,sx,sy,sw,sh,0,0,c.width,c.height);
+   const blob=await new Promise(r=>c.toBlob(r,"image/jpeg",.94));c.width=c.height=1;if(!blob)throw Error("text_crop_failed");return new File([blob],"text-analysis.jpg",{type:"image/jpeg"});
+  }
+  async function scan(){
+   if(settled)return;searching=true;scanComplete=false;regions=[];masks=[];invalid=0;progress.value=0;controller=new AbortController();paint();
+   try{
+    const session=await startCloudSession();
+    const crops=[[0,0,10000,10000],[0,0,5800,5800],[4200,0,5800,5800],[0,4200,5800,5800],[4200,4200,5800,5800]];
+    const boxes=[];
+    for(let i=0;i<crops.length;i++){
+     if(settled)return;
+     hint.textContent="AI ищет надписи: "+(i+1)+" из "+crops.length+" — "+(i?"увеличенный фрагмент":"весь кадр")+"…";
+     const file=await cropFile(crops[i]),form=new FormData();form.append("file",file,file.name);form.append("purpose","text_localization");
+     const res=await fetch("/api/scene-analysis",{method:"POST",headers:{"X-Session-Id":session.id,"X-Session-Token":session.token},body:form,cache:"no-store",signal:controller.signal});
+     const data=await res.json().catch(()=>({}));if(!res.ok)throw Error(data.error||"text_localization_failed");
+     boxes.push(...mapTextRegions(data,crops[i]));progress.value=i+1;
+    }
+    if(settled)return;
+    const merged=mergeTextRegions(boxes);
+    if(merged.length>48)throw Error("Слишком много областей для безопасной защиты текста");
+    hint.textContent="Построение масок символов…";
+    buildMasks(merged);scanComplete=true;
+    hint.textContent=!regions.length?"AI не смог локализовать надписи. Выборочная генерация недоступна: повторите поиск или защитите весь кадр.":invalid?"Найдено областей: "+regions.length+". Не подтверждены маски: "+invalid+". Повторите AI-поиск или защитите весь кадр.":"AI построил маски: "+regions.length+". Голубым обозначены защищённые пиксели. Увеличьте изображение и проверьте все надписи.";
+    log(invalid||!regions.length?"warn":"info","Автоматическая защита текста: областей "+regions.length+", неподтверждённых "+invalid);
+   }catch(e){if(!settled){scanComplete=false;hint.textContent="Автоматическая защита не завершена: "+String(e.message||e)+". Повторите AI-поиск или защитите весь кадр.";log("warn","Автоматическая защита текста: "+String(e.message||e));}}
+   finally{if(!settled){searching=false;paint();}}
+  }
   dlg.addEventListener("cancel",e=>{e.preventDefault();finish(null)});
-  img.onload=rebuild;img.onerror=()=>{readError=true;hint.textContent="Исходник недоступен для построения маски.";paint()};
-  dlg.append(title,hint,toolbar,guide,viewport,footer);document.body.append(dlg);paint();dlg.showModal();img.src=item.objectUrl;
+  img.onload=()=>void scan();img.onerror=()=>{searching=false;hint.textContent="Исходник недоступен для построения маски.";paint()};
+  dlg.append(title,hint,progress,toolbar,viewport,footer);document.body.append(dlg);paint();dlg.showModal();img.src=item.objectUrl;
  });
 }
 
