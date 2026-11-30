@@ -90,3 +90,47 @@ def portrait_master(source: Path, destination: Path) -> dict:
             "human_visual_qa_required":True,
             "limitation":"No recovery of facial details absent from the source."}
     }
+
+
+def text_master(source: Path, destination: Path) -> dict:
+    """Full-frame strict text protection. No donor, no sharpen, no OCR or glyph synthesis."""
+    with Image.open(source) as decoded:
+        if decoded.width * decoded.height > MAX_SOURCE_PIXELS or getattr(decoded,"n_frames",1)!=1:
+            raise ValueError("TEXT_SOURCE_LOCK_UNSUPPORTED_SIZE_OR_FRAMES")
+        icc=decoded.info.get("icc_profile")
+        oriented=ImageOps.exif_transpose(decoded)
+        if oriented.mode not in ("L","RGB","RGBA"):
+            raise ValueError("TEXT_SOURCE_LOCK_UNSUPPORTED_PIXEL_MODE")
+        image=oriented.copy()
+    w,h=image.size
+    if min(w,h)<2:
+        raise ValueError("TEXT_SOURCE_LOCK_TOO_SMALL")
+    scale=max(1.0,LONG_EDGE/max(w,h))
+    tw,th=round(w*scale),round(h*scale)
+    if tw*th>MAX_PIXELS:
+        raise ValueError("TEXT_SOURCE_LOCK_OUTPUT_TOO_LARGE")
+    base=image.resize((tw,th),Image.Resampling.BICUBIC) if (tw,th)!=(w,h) else image
+    destination.parent.mkdir(parents=True,exist_ok=True)
+    tmp=destination.with_suffix(".partial.png")
+    base.save(tmp,format="PNG",**({"icc_profile":icc} if icc else {}))
+    with Image.open(tmp) as verify:
+        verify.load()
+        checks={
+            "full_frame_dimensions":verify.size==(tw,th),
+            "aspect_preserved":abs(tw-w*scale)<=.5 and abs(th-h*scale)<=.5,
+            "pixel_mode_preserved":verify.mode==image.mode,
+            "source_color_profile_preserved":verify.info.get("icc_profile")==icc,
+            "lossless_png":verify.format=="PNG",
+            "source_resample_exact":verify.size==base.size and all(
+                verify.crop((0,y,tw,min(y+128,th))).tobytes()==base.crop((0,y,tw,min(y+128,th))).tobytes()
+                for y in range(0,th,128)),
+        }
+        if not all(checks.values()):
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError("TEXT_SOURCE_LOCK_VALIDATION_FAILED")
+    tmp.replace(destination)
+    return {"passed":True,"decision":"TEXT_SOURCE_LOCK_PASS","checks":checks,"failed_checks":[],"mandatory_failures":[],
+            "text_lock":{"version":1,"method":"full_frame_source_only_bicubic","no_crop":True,"no_geometry_warp":True,
+                "no_generative_pixels":True,"no_colorization":True,"human_visual_qa_required":True,
+                "source_size":[w,h],"result_size":[tw,th],"source_sha256":_sha256(source),
+                "result_sha256":_sha256(destination),"limitation":"No invented or recovered absent glyph detail. Full frame source-only fallback."}}
