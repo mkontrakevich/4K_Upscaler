@@ -158,6 +158,8 @@ function sanitizeSceneAnalysis(raw) {
   }
   if (!seen.has("camera")) relevant.unshift({id:"camera",recommended_level:"hard",confidence:1,reason:"Ракурс и перспектива определяют соответствие исходнику."});
   if (!relevant.some(item => item.id === "composition")) relevant.splice(1,0,{id:"composition",recommended_level:"hard",confidence:1,reason:"Композицию и положение главного объекта следует сохранить."});
+  const textIndex=relevant.findIndex(item=>item.id==="text_signage");
+  if(textIndex>=14)relevant.splice(2,0,...relevant.splice(textIndex,1));
   return {
     scene_type: String(raw?.scene_type || "unknown").slice(0, 120),
     summary: String(raw?.summary || "").slice(0, 700),
@@ -1567,6 +1569,7 @@ async function handleApi(request, env, ctx, url) {
     const mode = String(form.get("mode") || "generative");
     if(!["generative","portrait_lock","text_lock"].includes(mode))return json({error:"unsupported_processing_mode"},400);
     if(mode==="portrait_lock")locks={...locks,camera:"hard",faces_identity:"hard"};
+    if(String(form.get("text_lock_policy")||"")==="strict-v1"&&String(locks.text_signage||"").toLowerCase()==="hard"&&mode!=="text_lock")return json({error:"text_lock_requires_source_mode"},409);
     if(mode==="text_lock")locks={...locks,camera:"hard",text_signage:"hard"};
     let promptOverride = mode==="text_lock"?"":String(form.get("prompt") || "").trim();
     if (promptOverride.length > 30000) return json({ error: "prompt_too_long", max_chars: 30000 }, 413);
@@ -1801,7 +1804,7 @@ async function handleApi(request, env, ctx, url) {
     try { body = await request.json(); } catch {}
     const action = String(body.action || "").toLowerCase();
     if (!["approve", "reject", "skip"].includes(action)) return json({ error: "invalid_decision" }, 400);
-    if(action==="approve"&&protectedSourceMode(job.mode)&&!protectedProofValid(job.mode,job.validation,job.source_sha256,job.result_checksum_sha256))return json({error:"portrait_lock_qa_required"},409);
+    if(action==="approve"&&protectedSourceMode(job.mode)&&!protectedProofValid(job.mode,job.validation,job.source_sha256,job.result_checksum_sha256))return json({error:job.mode==="text_lock"?"text_lock_qa_required":"portrait_lock_qa_required"},409);
 
     // The review pixels are already durable in R2. Container notification is
     // best-effort only, so a retired/stale Container can never hold the user's
@@ -2191,7 +2194,7 @@ async function handleApi(request, env, ctx, url) {
     const checksum = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
 
     if(protectedSourceMode(job.mode)){
-      if(!protectedProofValid(job.mode,validation,job.source_sha256,checksum)||resultContentType!=="image/png"||providerCost?.provider!=="local"||providerCost?.request_count!==0||providerCost?.cost_usd!==0)return json({error:"portrait_lock_qa_required"},409);
+      if(!protectedProofValid(job.mode,validation,job.source_sha256,checksum)||resultContentType!=="image/png"||providerCost?.provider!=="local"||providerCost?.request_count!==0||providerCost?.cost_usd!==0)return json({error:job.mode==="text_lock"?"text_lock_qa_required":"portrait_lock_qa_required"},409);
       if(requestedStatus==="done"&&(job.decision!=="approve"||job.result_checksum_sha256!==checksum))return json({error:"portrait_lock_explicit_approval_required"},409);
       if(!["review","done"].includes(requestedStatus))return json({error:"invalid_portrait_result_status"},400);
     }
