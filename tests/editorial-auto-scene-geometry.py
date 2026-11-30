@@ -48,6 +48,9 @@ assert scan["scene"]["intent"] in ("FRONT_CANDIDATE","UNKNOWN"),scan["scene"]
 assert scan["automatic_correction_applied"] is False
 assert scan["pixels_corrected"] is False
 assert len(scan["diagnostic_lines"])<=60
+assert len(scan["axis_diagnostic_lines"]["vertical"])>=6
+assert len(scan["axis_diagnostic_lines"]["horizontal"])>=6
+assert scan["horizontals"]["line_count"]>=6
 assert scan["lens_status"]=="UNCALIBRATED"
 assert scan["crop_status"]=="NOT_PERFORMED"
 assert scan["HDR_applied"] is False
