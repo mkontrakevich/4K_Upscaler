@@ -37,7 +37,7 @@ def _intersection(a, b):
 
 
 def _vertical_vp(analysis):
-    raw = analysis.get("diagnostic_lines") or []
+    raw = (analysis.get("axis_diagnostic_lines") or {}).get("vertical") or analysis.get("diagnostic_lines") or []
     lines = []
     for item in raw:
         p = item.get("xyxy_norm")
