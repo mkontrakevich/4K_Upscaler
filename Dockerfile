@@ -15,11 +15,14 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY requirements.txt /app/requirements.txt
+COPY requirements.txt requirements-ocr.txt /app/
 RUN python -m pip install --no-cache-dir --upgrade pip \
-    && python -m pip install --no-cache-dir -r /app/requirements.txt
+    && python -m pip install --no-cache-dir -r /app/requirements.txt -r /app/requirements-ocr.txt
 
 COPY . /app
+
+# Verify the packaged OCR weights and real inference before a new image can ship.
+RUN python /app/marins_text_vision.py
 
 RUN python -m py_compile \
       /app/v8_safe_appearance.py \
