@@ -12,6 +12,8 @@ import io
 import math
 import time
 from functools import lru_cache
+from pathlib import Path
+from importlib.util import find_spec
 
 import cv2
 import numpy as np
@@ -27,6 +29,13 @@ MAX_REGIONS = 96
 @lru_cache(maxsize=1)
 def _engine():
     from rapidocr import RapidOCR
+
+    # The pinned wheel ships the default models; missing files are a build
+    # error, not permission to download arbitrary weights at request time.
+    root = Path(find_spec("rapidocr").origin).parent / "models"
+    required = ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx", "ch_ppocr_mobile_v2.0_cls_mobile.onnx")
+    if not all((root / name).is_file() for name in required):
+        raise RuntimeError("ocr_bundled_models_missing")
 
     # These are config keys in the pinned 3.9.2 release. Model initialization
     # is verified during the image build, not deferred to an end-user download.
