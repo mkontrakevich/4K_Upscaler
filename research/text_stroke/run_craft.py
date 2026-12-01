@@ -105,6 +105,52 @@ def detect(engine,image):
     return region,affinity
 
 
+def detail_detect(engine,image,region,affinity,review_windows=()):
+    """Bounded multiscale discovery, independent of hard-coded building areas."""
+    h,w=region.shape
+    count,labels,stats,_=cv2.connectedComponentsWithStats(
+        ((region>.085)|(affinity>.12)).astype(np.uint8),connectivity=4)
+    weak=[]
+    for i in range(1,count):
+        x,y,bw,bh,ar=map(int,stats[i])
+        if float(region[labels==i].max(initial=0))<.17 or ar<4 or bh>48 or bw<3 or bh<2 or bw>400:
+            continue
+        cw=min(w,max(144,min(384,bw+80)));ch=min(h,max(96,min(192,bh+64)))
+        x0=max(0,min(w-cw,x+bw//2-cw//2));y0=max(0,min(h-ch,y+bh//2-ch//2))
+        if not any(abs(x0-q[0])<45 and abs(y0-q[1])<35 for q in weak):
+            weak.append([x0,y0,x0+cw,y0+ch])
+    if len(weak)>48:
+        raise ValueError("weak_candidate_budget_exceeded")
+    def merge(box,enhanced,target):
+        x,y,x1,y1=map(int,box)
+        if not (0<=x<x1<=w and 0<=y<y1<=h):
+            raise ValueError("detail_window_outside_source")
+        tile=image[y:y1,x:x1]
+        r,a=engine.infer(tile,target)
+        if enhanced:
+            lab=cv2.cvtColor(tile,cv2.COLOR_RGB2LAB)
+            lab[:,:,0]=cv2.createCLAHE(clipLimit=1.6,tileGridSize=(4,4)).apply(lab[:,:,0])
+            r2,a2=engine.infer(cv2.cvtColor(lab,cv2.COLOR_LAB2RGB),target)
+            r=np.maximum(r,r2*.96);a=np.maximum(a,a2*.96)
+        np.maximum(region[y:y1,x:x1],r,out=region[y:y1,x:x1])
+        np.maximum(affinity[y:y1,x:x1],a,out=affinity[y:y1,x:x1])
+    for box in weak:
+        merge(box,True,768)
+    dense=[(x,y,min(w,x+384),min(h,y+192))
+           for y in starts(h,192,144) for x in starts(w,384,288)]
+    if len(dense)>160:
+        raise ValueError("dense_candidate_budget_exceeded")
+    for box in dense:
+        merge(box,False,768)
+    if len(review_windows)>16:
+        raise ValueError("review_window_budget_exceeded")
+    for box in review_windows:
+        x,y,x1,y1=box
+        merge(box,True,min(1280,4*max(x1-x,y1-y)))
+    return region,affinity,{"weak_tiles":len(weak),"dense_tiles":len(dense),
+        "review_windows":len(review_windows)}
+
+
 def character_support(region):
     # A heat map is a soft character-location prior, never the final mask.
     binary=(region>=.30).astype(np.uint8)
@@ -168,18 +214,23 @@ def run(args):
             image=np.asarray(im.convert("RGB"))
         started=time.monotonic()
         region,affinity=detect(engine,image)
-        boxes=detection_boxes(region,affinity)
-        mask=guided_mask(image,region,boxes)
+        details=None
+        if args.detail:
+            windows=json.loads(args.review_windows.read_text()) if args.review_windows else []
+            region,affinity,details=detail_detect(engine,image,region,affinity,windows)
+        from refine_strokes import refine
+        mask,refined=refine(image,region,affinity)
+        boxes=[row["box_px"] for row in refined]
         rid=rec["id"]
         Image.fromarray(mask).save(args.output/(rid+".png"))
         Image.fromarray(np.round(region*255).astype(np.uint8)).save(args.output/(rid+".character.png"))
         Image.fromarray(np.round(affinity*255).astype(np.uint8)).save(args.output/(rid+".affinity.png"))
         row=dict(id=rid,source_sha256=rec["source_sha256"],boxes_px=boxes,
-                 seconds=round(time.monotonic()-started,3),mask_pixels=int(np.count_nonzero(mask)))
+                 seconds=round(time.monotonic()-started,3),mask_pixels=int(np.count_nonzero(mask)),detail=details,regions=refined)
         print(json.dumps(row),flush=True)
         result.append(row)
     report=dict(model=MODEL_REPOSITORY,revision=MODEL_REVISION,sha256=engine.digest,
-                vendor_hash_verified=bool(args.sha256),role="character localization; guided contrast segmentation is experimental",
+                vendor_hash_verified=bool(args.sha256),role="character-guided source-pixel refinement; semantic validation still required",
                 records=result)
     (args.output/"model_run.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
 
@@ -214,6 +265,8 @@ if __name__=="__main__":
     src.add_argument("--manifest",type=Path)
     src.add_argument("--image",type=Path)
     p.add_argument("--output",type=Path)
+    p.add_argument("--detail",action="store_true")
+    p.add_argument("--review-windows",type=Path,help="Explicit independent semantic-review search hints; not masks")
     args=p.parse_args()
     if args.selftest: selftest()
     else:
