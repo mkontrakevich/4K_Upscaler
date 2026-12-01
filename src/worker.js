@@ -170,10 +170,10 @@ function sanitizeSceneAnalysis(raw) {
   };
 }
 
-async function consumeSceneAnalysisBudget(env, sessionId) {
+async function consumeSceneAnalysisBudget(env, sessionId, signReview=false) {
   const sessionKey = `scene-analysis:session:${sessionId}`;
   const current = Number(await env.SESSION_STATE_R7.get(sessionKey) || 0);
-  if (current >= 20) return { ok:false, error:"scene_analysis_session_limit" };
+  if (current >= (signReview?40:20)) return { ok:false, error:"scene_analysis_session_limit" };
   await env.SESSION_STATE_R7.put(sessionKey, String(current + 1), { expirationTtl: SESSION_TTL });
 
   const hour = new Date().toISOString().slice(0, 13);
@@ -324,7 +324,7 @@ async function reviewTextMasksWithOpenRouter(env,file,count,coverage=false){
  const dataUrl="data:"+String(file.type||"image/png")+";base64,"+arrayBufferToBase64(await file.arrayBuffer());
  const models=[...new Set([String(env.TEXT_MASK_REVIEW_MODEL||"openai/gpt-4.1-mini").trim(),"google/gemini-2.5-flash",sceneAnalysisModel(env)].filter(Boolean))];
  const schema={type:"object",additionalProperties:false,required:["reviews"],properties:{reviews:{type:"array",minItems:count,maxItems:count,items:{type:"object",additionalProperties:false,required:["index","decision"],properties:{index:{type:"integer",minimum:1,maximum:count},decision:{type:"string",enum:["TEXT_MASK_MATCH","NO_TEXT","MASK_MISMATCH","UNCERTAIN"]}}}}}};
- const response=await fetch("https://openrouter.ai/api/v1/chat/completions",{method:"POST",headers:{authorization:"Bearer "+key,"content-type":"application/json","HTTP-Referer":"https://4k-upscaler.kontrakevich.workers.dev/","X-Title":"MG4K Text Mask Review"},body:JSON.stringify({models,provider:{allow_fallbacks:true,require_parameters:true},temperature:0,max_tokens:1200,response_format:{type:"json_schema",json_schema:{name:"mg4k_text_mask_review",strict:true,schema}},messages:[{role:"system",content:coverage?"Compare the left ORIGINAL half and the right half showing the same complete image tile with magenta protected pixels. Check every visible readable letter, number, decorative sign, logo and text stroke across the entire tile, including text outside all magenta regions. Do not assume detected regions are complete. TEXT_MASK_MATCH only if all visible text strokes are covered and no unrelated background is masked. NO_TEXT only if neither half has any actual visible text or mask. MASK_MISMATCH if any readable text or part of a word is unmasked, or unrelated background is masked. UNCERTAIN if the resolution or evidence is insufficient. Return one decision with index 1. Never guess.":"Review a contact sheet of numbered image crops. Each row has an ORIGINAL crop on the left and the exact same crop with a magenta candidate glyph mask on the right. Judge each row separately; do not assume there is text. TEXT_MASK_MATCH only when actual visible letters, numbers or identifiable logo strokes are present and magenta covers their contours without marking unrelated background; NO_TEXT only when the original crop clearly contains no text/logo, for example pure clouds or sky; MASK_MISMATCH when real text exists but mask misses strokes, marks the wrong pixels, or is absent; UNCERTAIN whenever resolution or evidence is insufficient. Return one decision for every numbered row, never guess. Do not treat the row number or labels outside crops as source lettering."},{role:"user",content:[{type:"text",text:coverage?"Audit the entire paired tile for any missed visible text.":"Review all "+count+" numbered crop pairs."},{type:"image_url",image_url:{url:dataUrl}}]}]})});
+ const response=await fetch("https://openrouter.ai/api/v1/chat/completions",{method:"POST",headers:{authorization:"Bearer "+key,"content-type":"application/json","HTTP-Referer":"https://4k-upscaler.kontrakevich.workers.dev/","X-Title":"MG4K Text Mask Review"},body:JSON.stringify({models,provider:{allow_fallbacks:true,require_parameters:true},temperature:0,max_tokens:1200,response_format:{type:"json_schema",json_schema:{name:"mg4k_text_mask_review",strict:true,schema}},messages:[{role:"system",content:coverage?"Compare the left ORIGINAL half and the right half showing the same complete image tile with magenta protected pixels. Check every visible component of signage artwork: lettering, digits, stars, brand waves, logos, emblems, pictograms and decorative graphic strokes, including artwork outside all magenta regions. Preserve intentional long graphic strokes; distinguish them from unrelated roof edges, mounts, cables and architecture. Do not assume detected regions are complete. TEXT_MASK_MATCH only if all visible signage artwork contours are covered and no unrelated background or mounting structure is masked. NO_TEXT only if neither half has visible signage artwork or mask. MASK_MISMATCH if any lettering or graphic component is missing or unrelated pixels are masked. UNCERTAIN if the resolution or evidence is insufficient. Return one decision with index 1. Never guess.":"Review a contact sheet of numbered image crops. Each row has an ORIGINAL crop on the left and the exact same crop with a magenta candidate glyph mask on the right. Judge each row separately; do not assume there is text. TEXT_MASK_MATCH only when visible letters, digits or signage artwork (stars, brand waves, logos, emblems, pictograms) are present and magenta covers their real contours without marking unrelated background, mounts, cables or architecture. Do not reject an intentional graphic stroke because it is long or linear. NO_TEXT only when the original crop clearly contains no lettering or signage artwork, for example pure clouds or sky; MASK_MISMATCH when artwork exists but mask misses any visible strokes, marks unrelated pixels, or is absent; UNCERTAIN whenever resolution or evidence is insufficient. Return one decision for every numbered row, never guess. Do not treat the row number or labels outside crops as source lettering."},{role:"user",content:[{type:"text",text:coverage?"Audit the entire paired tile for any missed visible text.":"Review all "+count+" numbered crop pairs."},{type:"image_url",image_url:{url:dataUrl}}]}]})});
  const payload=await response.json().catch(()=>({}));
  if(!response.ok||payload?.error||payload?.choices?.[0]?.finish_reason==="error")throw Error("text_mask_review_provider_error_HTTP_"+response.status);
  let raw;try{raw=JSON.parse(openRouterMessageText(payload?.choices?.[0]?.message));}catch{throw Error("text_mask_review_invalid_json");}
@@ -1493,9 +1493,6 @@ async function handleApi(request, env, ctx, url) {
     const session = await authorizeSession(request, url, env);
     if (!session) return json({ error:"session_required" }, 403);
 
-    const budget = await consumeSceneAnalysisBudget(env, session.id);
-    if (!budget.ok) return json({ error:budget.error }, 429);
-
     let form;
     try { form = await request.formData(); } catch { return json({ error:"invalid_form_data" }, 400); }
     const file = form.get("file");
@@ -1508,8 +1505,10 @@ async function handleApi(request, env, ctx, url) {
     const type = String(file.type || "");
     if (!type.startsWith("image/")) return json({ error:"unsupported_scene_analysis_type" }, 415);
 
+    const purpose=form.get("purpose");
+    const budget = await consumeSceneAnalysisBudget(env, session.id, purpose==="text_coverage_review"||purpose==="text_mask_review");
+    if (!budget.ok) return json({ error:budget.error }, 429);
     try {
-      const purpose=form.get("purpose");
       const analysis = purpose==="text_coverage_review"?await reviewTextMasksWithOpenRouter(env,file,1,true):form.get("purpose")==="text_mask_review"?await reviewTextMasksWithOpenRouter(env,file,Number(form.get("count"))):await analyzeSceneWithOpenRouter(env, file, form.get("purpose")==="text_localization");
       return json({
         ok:true,
