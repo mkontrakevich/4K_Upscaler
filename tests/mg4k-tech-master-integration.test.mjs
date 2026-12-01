@@ -319,8 +319,8 @@ test("text localization uses bounded provider fallback and keeps successful frag
  assert.ok(worker.includes('schema:textFocus?focusedSchema:schema'));
  assert.ok(worker.includes('MG4K_SCENE_PROVIDER_ERROR'));
  assert.ok(main.includes('const completedCrops=new Map()'));
- assert.ok(main.includes('if(completedCrops.has(i))continue'));
- assert.ok(main.includes('cropsComplete=completedCrops.size===crops.length'));
+ assert.ok(main.includes('if(completedCrops.has(i))return'));
+ assert.ok(main.includes('cropsComplete=crops.every((_,i)=>completedCrops.has(i))'));
 });
 
 test("TEXT LOCK 3 uses explicit coordinates and fails closed on incomplete visual review",()=>{
@@ -344,7 +344,7 @@ test("TEXT LOCK 3 uses explicit coordinates and fails closed on incomplete visua
  assert.ok(main.includes('if(!m?.reviewed)return'));
  assert.ok(main.includes('review.decision==="NO_TEXT"&&!m'));
  assert.ok(main.includes('review.decision==="TEXT_MASK_MATCH"&&m'));
- assert.ok(main.includes('await reviewMasks(session);scanComplete=true'));
+ assert.ok(main.includes('const missing=await reviewCoverage(session,scanCount)'));
 });
 test("local stroke segmentation rejects smooth cloud gradients and handles both polarities",()=>{
  const a=main.indexOf("function segmentTextPixels("),b=main.indexOf("async function encodeTextMasks(",a);
@@ -372,4 +372,38 @@ test("OCR locations use verified raster dimensions, content digest and pixel pol
  assert.ok(main.includes('OCR — области текста'));
  assert.ok(worker.includes('path === "/api/text-vision"'));
  assert.ok(worker.includes('requireOCR && health.text_vision_version!==1'));
+});
+
+test("coverage scan retains complete lines and has no spatial gaps",()=>{
+ const a=main.indexOf("function mapOCRRegions("),b=main.indexOf("function confirmTextRegions(",a);
+ const {mergeOCRRegions,groupOCRLines,ocrScanCrops,ocrRecoveryCrops,expandOCRLine}=new Function(main.slice(a,b)+";return {mergeOCRRegions,groupOCRLines,ocrScanCrops,ocrRecoveryCrops,expandOCRLine}")();
+ const merged=mergeOCRRegions([[100,100,600,300],[100,100,1600,300],[1500,100,2000,300]]);
+ assert.equal(merged.length,2);
+ const lines=groupOCRLines(merged,1);
+ assert.equal(lines.length,1);assert.deepEqual(Array.from(lines[0]),[100,100,2000,300]);
+ assert.equal(groupOCRLines([[100,100,600,300],[100,500,600,700]],1).length,2);
+ const crops=ocrScanCrops();assert.equal(crops.length,17);
+ for(let y=0;y<10000;y+=250)for(let x=0;x<10000;x+=250)
+  assert.ok(crops.slice(8).some(c=>x>=c[0]&&y>=c[1]&&x<c[0]+c[2]&&y<c[1]+c[3]));
+ const rec=ocrRecoveryCrops(lines,1);assert.equal(rec.length,1);
+ assert.ok(rec[0][0]+rec[0][2]>2000);
+ assert.ok(expandOCRLine(lines[0],1)[2]>2000);
+ assert.ok(main.includes('invalid+=missing'));
+ assert.ok(main.includes('purpose","text_coverage_review"'));
+ assert.ok(worker.includes('purpose==="text_coverage_review"'));
+ assert.ok(worker.includes('consumeTextVisionBudget(env, session.id)'));
+ assert.ok(worker.includes('if(current>=56)'));
+});
+test("thin antialiased glyph strokes recover connected faint edges without painting background",()=>{
+ const a=main.indexOf("function segmentTextPixels("),b=main.indexOf("async function encodeTextMasks(",a);
+ const seg=new Function(main.slice(a,b)+";return segmentTextPixels")();
+ const w=240,h=60,rgba=new Uint8ClampedArray(w*h*4);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const d=x%25;let g=220;
+  if(y>=15&&y<45&&x>20&&x<220){if(d===7||d===8)g=35;else if(d===6||d===9)g=165;}
+  rgba.set([g,g,g,255],(y*w+x)*4);
+ }
+ const m=seg(rgba,w,h,"dark");assert.ok(m);
+ const on=(x,y)=>Boolean(m.bits[(y*w+x)>>3]&(128>>((y*w+x)&7)));
+ assert.equal(on(32,30),true);assert.equal(on(31,30),true);assert.equal(on(20,5),false);
 });

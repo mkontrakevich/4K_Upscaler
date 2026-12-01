@@ -185,6 +185,21 @@ async function consumeSceneAnalysisBudget(env, sessionId) {
   return { ok:true };
 }
 
+// CPU OCR and paid vision review use distinct bounded budgets. Detailed OCR
+// must not exhaust the existing paid scene-analysis allowance.
+async function consumeTextVisionBudget(env, sessionId) {
+  const sessionKey=`text-vision:session:${sessionId}`;
+  const current=Number(await env.SESSION_STATE_R7.get(sessionKey)||0);
+  if(current>=56)return {ok:false,error:"text_vision_session_limit"};
+  const hour=new Date().toISOString().slice(0,13);
+  const globalKey=`text-vision:hour:${hour}`;
+  const globalCurrent=Number(await env.SESSION_STATE_R7.get(globalKey)||0);
+  const globalMax=Math.max(56,Math.min(1000,Number(env.TEXT_VISION_MAX_PER_HOUR||240)));
+  if(globalCurrent>=globalMax)return {ok:false,error:"text_vision_hourly_budget"};
+  await env.SESSION_STATE_R7.put(sessionKey,String(current+1),{expirationTtl:SESSION_TTL});
+  await env.SESSION_STATE_R7.put(globalKey,String(globalCurrent+1),{expirationTtl:7200});
+  return {ok:true};
+}
 async function consumePromptAssistantBudget(env, sessionId) {
   const sessionKey=`prompt-assistant:session:${sessionId}`;
   const current=Number(await env.SESSION_STATE_R7.get(sessionKey)||0);
@@ -303,13 +318,13 @@ function decodeTextMaskReview(raw,count){
  });
  return reviews.sort((a,b)=>a.index-b.index);
 }
-async function reviewTextMasksWithOpenRouter(env,file,count){
+async function reviewTextMasksWithOpenRouter(env,file,count,coverage=false){
  if(!Number.isInteger(count)||count<1||count>8)throw Error("text_mask_review_count_invalid");
  const key=String(env.OPENROUTER_API_KEY||"").trim();if(!key)throw Error("scene_analysis_openrouter_key_missing");
  const dataUrl="data:"+String(file.type||"image/png")+";base64,"+arrayBufferToBase64(await file.arrayBuffer());
  const models=[...new Set([String(env.TEXT_MASK_REVIEW_MODEL||"openai/gpt-4.1-mini").trim(),"google/gemini-2.5-flash",sceneAnalysisModel(env)].filter(Boolean))];
  const schema={type:"object",additionalProperties:false,required:["reviews"],properties:{reviews:{type:"array",minItems:count,maxItems:count,items:{type:"object",additionalProperties:false,required:["index","decision"],properties:{index:{type:"integer",minimum:1,maximum:count},decision:{type:"string",enum:["TEXT_MASK_MATCH","NO_TEXT","MASK_MISMATCH","UNCERTAIN"]}}}}}};
- const response=await fetch("https://openrouter.ai/api/v1/chat/completions",{method:"POST",headers:{authorization:"Bearer "+key,"content-type":"application/json","HTTP-Referer":"https://4k-upscaler.kontrakevich.workers.dev/","X-Title":"MG4K Text Mask Review"},body:JSON.stringify({models,provider:{allow_fallbacks:true,require_parameters:true},temperature:0,max_tokens:1200,response_format:{type:"json_schema",json_schema:{name:"mg4k_text_mask_review",strict:true,schema}},messages:[{role:"system",content:"Review a contact sheet of numbered image crops. Each row has an ORIGINAL crop on the left and the exact same crop with a magenta candidate glyph mask on the right. Judge each row separately; do not assume there is text. TEXT_MASK_MATCH only when actual visible letters, numbers or identifiable logo strokes are present and magenta covers their contours without marking unrelated background; NO_TEXT only when the original crop clearly contains no text/logo, for example pure clouds or sky; MASK_MISMATCH when real text exists but mask misses strokes, marks the wrong pixels, or is absent; UNCERTAIN whenever resolution or evidence is insufficient. Return one decision for every numbered row, never guess. Do not treat the row number or labels outside crops as source lettering."},{role:"user",content:[{type:"text",text:"Review all "+count+" numbered crop pairs."},{type:"image_url",image_url:{url:dataUrl}}]}]})});
+ const response=await fetch("https://openrouter.ai/api/v1/chat/completions",{method:"POST",headers:{authorization:"Bearer "+key,"content-type":"application/json","HTTP-Referer":"https://4k-upscaler.kontrakevich.workers.dev/","X-Title":"MG4K Text Mask Review"},body:JSON.stringify({models,provider:{allow_fallbacks:true,require_parameters:true},temperature:0,max_tokens:1200,response_format:{type:"json_schema",json_schema:{name:"mg4k_text_mask_review",strict:true,schema}},messages:[{role:"system",content:coverage?"Compare the left ORIGINAL half and the right half showing the same complete image tile with magenta protected pixels. Check every visible readable letter, number, decorative sign, logo and text stroke across the entire tile, including text outside all magenta regions. Do not assume detected regions are complete. TEXT_MASK_MATCH only if all visible text strokes are covered and no unrelated background is masked. NO_TEXT only if neither half has any actual visible text or mask. MASK_MISMATCH if any readable text or part of a word is unmasked, or unrelated background is masked. UNCERTAIN if the resolution or evidence is insufficient. Return one decision with index 1. Never guess.":"Review a contact sheet of numbered image crops. Each row has an ORIGINAL crop on the left and the exact same crop with a magenta candidate glyph mask on the right. Judge each row separately; do not assume there is text. TEXT_MASK_MATCH only when actual visible letters, numbers or identifiable logo strokes are present and magenta covers their contours without marking unrelated background; NO_TEXT only when the original crop clearly contains no text/logo, for example pure clouds or sky; MASK_MISMATCH when real text exists but mask misses strokes, marks the wrong pixels, or is absent; UNCERTAIN whenever resolution or evidence is insufficient. Return one decision for every numbered row, never guess. Do not treat the row number or labels outside crops as source lettering."},{role:"user",content:[{type:"text",text:coverage?"Audit the entire paired tile for any missed visible text.":"Review all "+count+" numbered crop pairs."},{type:"image_url",image_url:{url:dataUrl}}]}]})});
  const payload=await response.json().catch(()=>({}));
  if(!response.ok||payload?.error||payload?.choices?.[0]?.finish_reason==="error")throw Error("text_mask_review_provider_error_HTTP_"+response.status);
  let raw;try{raw=JSON.parse(openRouterMessageText(payload?.choices?.[0]?.message));}catch{throw Error("text_mask_review_invalid_json");}
@@ -1453,7 +1468,7 @@ async function handleApi(request, env, ctx, url) {
   if (path === "/api/text-vision" && method === "POST") {
     const session = await authorizeSession(request, url, env);
     if (!session) return json({error:"session_required"},403);
-    const budget = await consumeSceneAnalysisBudget(env, session.id);
+    const budget = await consumeTextVisionBudget(env, session.id);
     if (!budget.ok) return json({error:budget.error},429);
     let form;try {form=await request.formData();}catch{return json({error:"invalid_form_data"},400);}
     const file=form.get("file");
@@ -1494,7 +1509,8 @@ async function handleApi(request, env, ctx, url) {
     if (!type.startsWith("image/")) return json({ error:"unsupported_scene_analysis_type" }, 415);
 
     try {
-      const analysis = form.get("purpose")==="text_mask_review"?await reviewTextMasksWithOpenRouter(env,file,Number(form.get("count"))):await analyzeSceneWithOpenRouter(env, file, form.get("purpose")==="text_localization");
+      const purpose=form.get("purpose");
+      const analysis = purpose==="text_coverage_review"?await reviewTextMasksWithOpenRouter(env,file,1,true):form.get("purpose")==="text_mask_review"?await reviewTextMasksWithOpenRouter(env,file,Number(form.get("count"))):await analyzeSceneWithOpenRouter(env, file, form.get("purpose")==="text_localization");
       return json({
         ok:true,
         ...analysis,
