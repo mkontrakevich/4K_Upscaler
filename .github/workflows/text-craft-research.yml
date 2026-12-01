@@ -32,6 +32,19 @@ jobs:
           mkdir -p /tmp/craft-model
           curl --fail --location --silent --show-error --retry 2 --max-time 180 --max-filesize 120000000 'https://huggingface.co/inference4j/craft-mlt-25k/resolve/290e4d5e3abcaf319e20289816ae75532b4556a6/model.onnx' -o /tmp/craft-model/model.onnx
           sha256sum /tmp/craft-model/model.onnx
+      - name: Prepare temporary offline research bundle
+        run: |
+          mkdir -p /tmp/craft-offline
+          cp /tmp/craft-model/model.onnx /tmp/craft-offline/
+          curl --fail --location --silent --show-error --max-time 60 'https://huggingface.co/inference4j/craft-mlt-25k/raw/290e4d5e3abcaf319e20289816ae75532b4556a6/README.md' -o /tmp/craft-offline/MODEL_CARD.md
+          curl --fail --location --silent --show-error --max-time 60 'https://raw.githubusercontent.com/clovaai/CRAFT-pytorch/master/LICENSE' -o /tmp/craft-offline/LICENSE
+          python -m pip download --only-binary=:all: --platform manylinux_2_27_x86_64 --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 --python-version 3.13 --implementation cp --abi cp313 --no-deps onnxruntime==1.23.2 -d /tmp/craft-offline
+          (cd /tmp/craft-offline && sha256sum model.onnx *.whl > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: craft-offline-research
+          path: /tmp/craft-offline
+          retention-days: 1
       - name: Generate the exact synthetic fixtures
         run: python research/text_stroke/benchmark.py --selftest --generate /tmp/text-stroke-fixtures
       - name: Run CRAFT detection and experimental mask
