@@ -199,6 +199,15 @@ async function consumePromptAssistantBudget(env, sessionId) {
   return {ok:true};
 }
 
+// The text-localization contract is intentionally distinct from the legacy scene schema.
+function decodeTextLocalization(raw) {
+  if(raw?.coordinate_space!=="current_image_xy_0_1000"||!Array.isArray(raw.regions)||raw.regions.length>48)throw Error("text_localization_invalid_coordinate_space");
+  return raw.regions.map(r=>{
+    const v=[r?.left,r?.top,r?.right,r?.bottom];
+    if(!v.every(n=>Number.isInteger(n)&&n>=0&&n<=1000)||v[2]<=v[0]||v[3]<=v[1]||typeof r.text!=="string"||!r.text.trim()||!["dark","light","mixed"].includes(r.polarity))throw Error("text_localization_invalid_region");
+    return {box:v.map(n=>n*10),text:r.text.trim().slice(0,120),polarity:r.polarity};
+  });
+}
 async function analyzeSceneWithOpenRouter(env, file, textFocus=false) {
   const key = String(env.OPENROUTER_API_KEY || "").trim();
   if (!key) throw new Error("scene_analysis_openrouter_key_missing");
@@ -236,7 +245,8 @@ async function analyzeSceneWithOpenRouter(env, file, textFocus=false) {
   };
 
   const models=[...new Set([sceneAnalysisModel(env),String(env.SCENE_ANALYSIS_FALLBACK_MODEL||"openai/gpt-4.1-mini").trim(),"google/gemini-2.5-flash"].filter(Boolean))];
-  const focusedSchema={type:"object",additionalProperties:false,required:["text_regions"],properties:{text_regions:schema.properties.text_regions}};
+  const coord={type:"integer",minimum:0,maximum:1000};
+  const focusedSchema={type:"object",additionalProperties:false,required:["coordinate_space","regions"],properties:{coordinate_space:{type:"string",enum:["current_image_xy_0_1000"]},regions:{type:"array",maxItems:48,items:{type:"object",additionalProperties:false,required:["left","top","right","bottom","text","polarity"],properties:{left:coord,top:coord,right:coord,bottom:coord,text:{type:"string"},polarity:{type:"string",enum:["dark","light","mixed"]}}}}}};
   const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method:"POST",
     headers:{
@@ -252,9 +262,9 @@ async function analyzeSceneWithOpenRouter(env, file, textFocus=false) {
       max_tokens:textFocus?1800:2200,
       response_format:{type:"json_schema",json_schema:{name:textFocus?"mg4k_text_regions":"mg4k_scene_lock_analysis",strict:true,schema:textFocus?focusedSchema:schema}},
       messages:[
-        {role:"system",content:textFocus?`You are a precise image text localization service. TEXT LOCALIZATION PASS: prioritize exhaustive spatial detection of visible lettering, logos, numerals and signs. Inspect small distant lettering as carefully as foreground lettering. Return separate tight line/word/logo boxes, not one large box containing unrelated background. Coordinates refer to THIS supplied image or crop, not another image. Include a small margin around the complete glyph strokes; never invent a box. No text visible means []. Return only the text_regions JSON property.`:sceneAnalysisPrompt()},
+        {role:"system",content:textFocus?`Detect only actual visible text, numbers and identifiable logos in THIS image. First locate glyph strokes, then bound each entire word or line tightly with a small background margin. Do not mark clouds, branches, shadows, windows, facade texture or decorative noise. Do not invent text or coordinates. For each region report the visible text (use [unreadable text] only if actual strokes are visible, [logo] only for an identifiable logo), and whether strokes are dark, light or mixed relative to the background. Use named left/right horizontal x coordinates and top/bottom vertical y coordinates, integers from 0 to 1000, relative to this exact supplied image: top-left is (0,0), bottom-right is (1000,1000). Do NOT use pixels, 0..10000, or coordinates relative to another image. Return coordinate_space current_image_xy_0_1000 and regions; empty regions if no actual glyphs. Include distant rooftop signage, but never confuse sky with text.`:sceneAnalysisPrompt()},
         {role:"user",content:[
-          {type:"text",text:textFocus?"Locate every visible text line, word, logo and number in this image or crop. Report accurate normalized coordinates for text_regions.":"Analyze this SOURCE image and propose only the relevant LOCK controls and their initial levels."},
+          {type:"text",text:textFocus?"Locate every visible text line, word, logo and number in this image or crop. Return named left/top/right/bottom coordinates on the explicitly specified 0..1000 scale.":"Analyze this SOURCE image and propose only the relevant LOCK controls and their initial levels."},
           {type:"image_url",image_url:{url:dataUrl}},
         ]},
       ],
@@ -270,16 +280,40 @@ async function analyzeSceneWithOpenRouter(env, file, textFocus=false) {
   const text = openRouterMessageText(payload?.choices?.[0]?.message);
   let parsed;
   try { parsed = JSON.parse(text); } catch { throw new Error("scene_analysis_invalid_json"); }
-  if(textFocus&&(!Array.isArray(parsed?.text_regions)||(parsed.text_regions.length>0&&!validTextRegions(parsed.text_regions))))throw new Error("text_localization_invalid_coordinates");
-  const result = sanitizeSceneAnalysis(parsed);
+  const localized=textFocus?decodeTextLocalization(parsed):null;
+  const result = sanitizeSceneAnalysis(textFocus?{text_regions:localized.map(r=>r.box)}:parsed);
   const rawCost = payload?.usage?.cost;
   const cost = rawCost === null || rawCost === undefined ? null : Number(rawCost);
   return {
     ...result,
+    ...(textFocus?{text_coordinate_space:"current_image_xy_0_10000",text_candidates:localized}:{}),
     model: String(payload?.model || sceneAnalysisModel(env)),
     provider: String(payload?.provider || "").slice(0,80),
     analysis_cost_usd: Number.isFinite(cost) && cost >= 0 ? cost : null,
   };
+}
+
+
+function decodeTextMaskReview(raw,count){
+ if(!Number.isInteger(count)||count<1||count>8||!Array.isArray(raw?.reviews)||raw.reviews.length!==count)throw Error("text_mask_review_incomplete");
+ const seen=new Set(),allowed=new Set(["TEXT_MASK_MATCH","NO_TEXT","MASK_MISMATCH","UNCERTAIN"]);
+ const reviews=raw.reviews.map(r=>{
+  if(!Number.isInteger(r?.index)||r.index<1||r.index>count||seen.has(r.index)||!allowed.has(r.decision))throw Error("text_mask_review_invalid");
+  seen.add(r.index);return {index:r.index,decision:r.decision};
+ });
+ return reviews.sort((a,b)=>a.index-b.index);
+}
+async function reviewTextMasksWithOpenRouter(env,file,count){
+ if(!Number.isInteger(count)||count<1||count>8)throw Error("text_mask_review_count_invalid");
+ const key=String(env.OPENROUTER_API_KEY||"").trim();if(!key)throw Error("scene_analysis_openrouter_key_missing");
+ const dataUrl="data:"+String(file.type||"image/png")+";base64,"+arrayBufferToBase64(await file.arrayBuffer());
+ const models=[...new Set([String(env.TEXT_MASK_REVIEW_MODEL||"openai/gpt-4.1-mini").trim(),"google/gemini-2.5-flash",sceneAnalysisModel(env)].filter(Boolean))];
+ const schema={type:"object",additionalProperties:false,required:["reviews"],properties:{reviews:{type:"array",minItems:count,maxItems:count,items:{type:"object",additionalProperties:false,required:["index","decision"],properties:{index:{type:"integer",minimum:1,maximum:count},decision:{type:"string",enum:["TEXT_MASK_MATCH","NO_TEXT","MASK_MISMATCH","UNCERTAIN"]}}}}}};
+ const response=await fetch("https://openrouter.ai/api/v1/chat/completions",{method:"POST",headers:{authorization:"Bearer "+key,"content-type":"application/json","HTTP-Referer":"https://4k-upscaler.kontrakevich.workers.dev/","X-Title":"MG4K Text Mask Review"},body:JSON.stringify({models,provider:{allow_fallbacks:true,require_parameters:true},temperature:0,max_tokens:1200,response_format:{type:"json_schema",json_schema:{name:"mg4k_text_mask_review",strict:true,schema}},messages:[{role:"system",content:"Review a contact sheet of numbered image crops. Each row has an ORIGINAL crop on the left and the exact same crop with a magenta candidate glyph mask on the right. Judge each row separately; do not assume there is text. TEXT_MASK_MATCH only when actual visible letters, numbers or identifiable logo strokes are present and magenta covers their contours without marking unrelated background; NO_TEXT only when the original crop clearly contains no text/logo, for example pure clouds or sky; MASK_MISMATCH when real text exists but mask misses strokes, marks the wrong pixels, or is absent; UNCERTAIN whenever resolution or evidence is insufficient. Return one decision for every numbered row, never guess. Do not treat the row number or labels outside crops as source lettering."},{role:"user",content:[{type:"text",text:"Review all "+count+" numbered crop pairs."},{type:"image_url",image_url:{url:dataUrl}}]}]})});
+ const payload=await response.json().catch(()=>({}));
+ if(!response.ok||payload?.error||payload?.choices?.[0]?.finish_reason==="error")throw Error("text_mask_review_provider_error_HTTP_"+response.status);
+ let raw;try{raw=JSON.parse(openRouterMessageText(payload?.choices?.[0]?.message));}catch{throw Error("text_mask_review_invalid_json");}
+ return {reviews:decodeTextMaskReview(raw,count),model:String(payload?.model||""),provider:String(payload?.provider||"")};
 }
 
 function processorContainer(env) {
@@ -1435,7 +1469,7 @@ async function handleApi(request, env, ctx, url) {
     if (!type.startsWith("image/")) return json({ error:"unsupported_scene_analysis_type" }, 415);
 
     try {
-      const analysis = await analyzeSceneWithOpenRouter(env, file, form.get("purpose")==="text_localization");
+      const analysis = form.get("purpose")==="text_mask_review"?await reviewTextMasksWithOpenRouter(env,file,Number(form.get("count"))):await analyzeSceneWithOpenRouter(env, file, form.get("purpose")==="text_localization");
       return json({
         ok:true,
         ...analysis,

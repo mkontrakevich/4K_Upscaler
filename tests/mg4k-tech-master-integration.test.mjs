@@ -319,5 +319,39 @@ test("text localization uses bounded provider fallback and keeps successful frag
  assert.ok(worker.includes('MG4K_SCENE_PROVIDER_ERROR'));
  assert.ok(main.includes('const completedCrops=new Map()'));
  assert.ok(main.includes('if(completedCrops.has(i))continue'));
- assert.ok(main.includes('scanComplete=completedCrops.size===crops.length'));
+ assert.ok(main.includes('cropsComplete=completedCrops.size===crops.length'));
+});
+
+test("TEXT LOCK 3 uses explicit coordinates and fails closed on incomplete visual review",()=>{
+ const a=worker.indexOf("function decodeTextLocalization("),b=worker.indexOf("async function analyzeSceneWithOpenRouter(",a);
+ const decode=new Function(worker.slice(a,b)+";return decodeTextLocalization;")();
+ const data=decode({coordinate_space:"current_image_xy_0_1000",regions:[{left:100,top:200,right:800,bottom:400,text:"SIGN",polarity:"dark"}]});
+ assert.deepEqual(data,[{box:[1000,2000,8000,4000],text:"SIGN",polarity:"dark"}]);
+ assert.throws(()=>decode({coordinate_space:"unknown",regions:[]}));
+ assert.throws(()=>decode({coordinate_space:"current_image_xy_0_1000",regions:[{left:100,top:200,right:8000,bottom:400,text:"SIGN",polarity:"dark"}]}));
+ const x=main.indexOf("function mapTextRegions("),y=main.indexOf("function confirmTextRegions(",x);
+ const map=new Function(main.slice(x,y)+";return mapTextCandidates;")();
+ const mapped=map({text_coordinate_space:"current_image_xy_0_10000",text_candidates:data,text_regions:data.map(r=>r.box)},[4200,0,5800,5800]);
+ assert.deepEqual(Array.from(mapped[0]),[4780,1160,8840,2320]);
+ assert.equal(mapped[0].polarity,"dark");
+ assert.throws(()=>map({text_regions:[[1000,2000,8000,4000]]},[0,0,10000,10000]));
+ const c=worker.indexOf("function decodeTextMaskReview("),d=worker.indexOf("async function reviewTextMasksWithOpenRouter(",c);
+ const review=new Function(worker.slice(c,d)+";return decodeTextMaskReview;")();
+ assert.deepEqual(review({reviews:[{index:2,decision:"NO_TEXT"},{index:1,decision:"TEXT_MASK_MATCH"}]},2),[{index:1,decision:"TEXT_MASK_MATCH"},{index:2,decision:"NO_TEXT"}]);
+ assert.throws(()=>review({reviews:[{index:1,decision:"NO_TEXT"},{index:1,decision:"TEXT_MASK_MATCH"}]},2));
+ assert.throws(()=>review({reviews:[]},1));
+ assert.ok(main.includes('if(!m?.reviewed)return'));
+ assert.ok(main.includes('review.decision==="NO_TEXT"&&!m'));
+ assert.ok(main.includes('review.decision==="TEXT_MASK_MATCH"&&m'));
+ assert.ok(main.includes('await reviewMasks(session);scanComplete=true'));
+});
+test("local stroke segmentation rejects smooth cloud gradients and handles both polarities",()=>{
+ const a=main.indexOf("function segmentTextPixels("),b=main.indexOf("async function encodeTextMasks(",a);
+ const segment=new Function(main.slice(a,b)+";return segmentTextPixels;")();
+ const w=120,h=48;
+ function make(cloud,light=false){const rgba=new Uint8ClampedArray(w*h*4);for(let y=0;y<h;y++)for(let x=0;x<w;x++){let g=cloud?Math.round(160+30*Math.sin(x/23)*Math.cos(y/18)):light?25:225;if(!cloud&&y>=12&&y<36&&x>=15&&x<105&&((x-15)%18<4||y<16||y>=32))g=light?225:25;rgba.set([g,g,g,255],(y*w+x)*4)}return rgba}
+ assert.ok(segment(make(false),w,h,"dark"));
+ assert.ok(segment(make(false,true),w,h,"light"));
+ assert.equal(segment(make(true),w,h,"dark"),null);
+ assert.equal(segment(make(true),w,h,"light"),null);
 });
