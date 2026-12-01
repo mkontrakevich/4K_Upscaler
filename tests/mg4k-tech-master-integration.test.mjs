@@ -311,3 +311,13 @@ test("automatic text protection maps crop coordinates and does not require manua
  assert.ok(!dialog.includes('onpointerdown'));
  assert.ok(worker.includes('form.get("purpose")==="text_localization"'));
 });
+
+test("text localization uses bounded provider fallback and keeps successful fragments",()=>{
+ assert.ok(worker.includes('SCENE_ANALYSIS_FALLBACK_MODEL||"openai/gpt-4.1-mini"'));
+ assert.ok(worker.includes('provider:{allow_fallbacks:true,require_parameters:true}'));
+ assert.ok(worker.includes('schema:textFocus?focusedSchema:schema'));
+ assert.ok(worker.includes('MG4K_SCENE_PROVIDER_ERROR'));
+ assert.ok(main.includes('const completedCrops=new Map()'));
+ assert.ok(main.includes('if(completedCrops.has(i))continue'));
+ assert.ok(main.includes('scanComplete=completedCrops.size===crops.length'));
+});
