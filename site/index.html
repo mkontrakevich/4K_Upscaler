@@ -1348,26 +1348,41 @@ function portraitLockActive(){
 }
 function textLockActive(){return !!currentSourceItem()&&String(locks.text_signage||"").toLowerCase()==="hard";}
 // Text boxes are search windows only. The confirmed artifact is a binary glyph mask.
-function segmentTextPixels(rgba,w,h,polarity="mixed"){
+function segmentTextPixels(rgba,w,h,polarity="mixed",support=null){
  // Local contrast rejects broad illumination changes rather than treating sky gradients as ink.
- const n=w*h;if(w<6||h<6||rgba.length!==n*4)return null;
+ const n=w*h;if(w<6||h<6||rgba.length!==n*4||(support&&support.length!==n))return null;
  const gray=new Float32Array(n),stride=w+1,integral=new Float64Array((w+1)*(h+1));
  for(let y=0;y<h;y++){let row=0;for(let x=0;x<w;x++){const k=y*w+x;gray[k]=.299*rgba[k*4]+.587*rgba[k*4+1]+.114*rgba[k*4+2];row+=gray[k];integral[(y+1)*stride+x+1]=integral[y*stride+x+1]+row;}}
  const radius=Math.max(3,Math.round(Math.min(w,h)*.15)),signed=new Float32Array(n);
  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const x0=Math.max(0,x-radius),y0=Math.max(0,y-radius),x1=Math.min(w,x+radius+1),y1=Math.min(h,y+radius+1);signed[y*w+x]=(integral[y1*stride+x1]-integral[y0*stride+x1]-integral[y1*stride+x0]+integral[y0*stride+x0])/((x1-x0)*(y1-y0))-gray[y*w+x];}
  function candidate(sign){
-  const values=Array.from(signed,v=>Math.max(0,v*sign)).sort((a,b)=>a-b);
-  const peak=Math.max(values[Math.floor((n-1)*.98)],values[Math.floor((n-1)*.995)]*.8),threshold=Math.max(12,peak*.35),weak=Math.max(9,threshold*.45);if(peak<16)return null;
+  const values=[];for(let i=0;i<n;i++)if(!support||support[i])values.push(Math.max(0,signed[i]*sign));
+  if(!values.length)return null;values.sort((a,b)=>a-b);
+  const vn=values.length;
+  const peak=Math.max(values[Math.floor((vn-1)*.98)],values[Math.floor((vn-1)*.995)]*.8),threshold=Math.max(12,peak*.35),weak=Math.max(9,threshold*.45);if(peak<16)return null;
   const seen=new Uint8Array(n),selected=new Uint8Array(n),queue=new Int32Array(n);
+  // A continuous straight run many character heights long is a structural
+  // edge, not a letter stroke. Remove its pixels BEFORE component growth,
+  // so a roof edge cannot pull a connected glyph mask into the facade.
+  const excluded=new Uint8Array(n);
+  const allowed=i=>(!support||support[i])&&signed[i]*sign>=weak;
+  if(support){
+   const minRun=Math.max(24,Math.ceil(h*3.2),Math.ceil(w*.52));
+   for(let y=0;y<h;y++){let start=-1;for(let x=0;x<=w;x++){
+    if(x<w&&allowed(y*w+x)){if(start<0)start=x;continue;}
+    if(start>=0&&x-start>=minRun)for(let k=start;k<x;k++)excluded[y*w+k]=1;
+    start=-1;
+   }}
+  }
   let count=0,components=0,edge=0;
-  for(let k=0;k<n;k++){if(seen[k]||signed[k]*sign<threshold)continue;
+  for(let k=0;k<n;k++){if(seen[k]||excluded[k]||(support&&!support[k])||signed[k]*sign<threshold)continue;
    let head=0,tail=1;queue[0]=k;seen[k]=1;let minX=w,maxX=0,minY=h,maxY=0,touches=0,strong=0;
    while(head<tail){const q=queue[head++],x=q%w,y=Math.floor(q/w);minX=Math.min(minX,x);maxX=Math.max(maxX,x);minY=Math.min(minY,y);maxY=Math.max(maxY,y);if(signed[q]*sign>=threshold)strong++;if(x===0||x===w-1||y===0||y===h-1)touches++;
-    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const xx=x+dx,yy=y+dy;if(xx<0||xx>=w||yy<0||yy>=h)continue;const j=yy*w+xx;if(!seen[j]&&signed[j]*sign>=weak){seen[j]=1;queue[tail++]=j;}}}
+    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const xx=x+dx,yy=y+dy;if(xx<0||xx>=w||yy<0||yy>=h)continue;const j=yy*w+xx;if(!seen[j]&&!excluded[j]&&allowed(j)){seen[j]=1;queue[tail++]=j;}}}
    const cw=maxX-minX+1,ch=maxY-minY+1,fill=tail/(cw*ch);
    if(strong<Math.max(1,tail*.06)||tail<Math.max(3,n*.00004)||tail>n*.60||Math.max(cw,ch)<3||fill<.045||touches>Math.max(2,tail*.08))continue;
    // Long uninterrupted bands and low-profile patches are not glyph components.
-   if(cw>w*.88&&ch<h*.12||ch>h*.94&&cw<w*.035)continue;
+   if(cw>w*.88&&ch<h*.12||ch>h*.94&&cw<w*.035||(support&&cw/ch>8&&cw>w*.50&&ch<h*.27))continue;
    components++;count+=tail;edge+=touches;for(let j=0;j<tail;j++)selected[queue[j]]=1;
   }
   if(!components||count<8||count/n<.001||count/n>.60||edge/count>.06)return null;
@@ -1418,15 +1433,16 @@ function mapOCRRegions(data,crop,raster){
   const b=r.box_px,q=r.polygon_px;
   if(!Array.isArray(b)||b.length!==4||!b.every(Number.isInteger)||b[0]<0||b[1]<0||b[2]>W||b[3]>H||b[2]<=b[0]||b[3]<=b[1]||!Array.isArray(q)||q.length!==4||q.some(p=>!Array.isArray(p)||p.length!==2||!p.every(Number.isFinite)||p[0]<b[0]||p[1]<b[1]||p[0]>=b[2]||p[1]>=b[3]))throw Error("ocr_invalid_region");
   const mapped=[Math.floor(x+w*b[0]/W),Math.floor(y+h*b[1]/H),Math.ceil(x+w*b[2]/W),Math.ceil(y+h*b[3]/H)];
-  mapped.polygon=q.map(p=>[x+w*p[0]/W,y+h*p[1]/H]);mapped.polarity="mixed";mapped.detScore=r.det_score;return mapped;
+  mapped.polygon=q.map(p=>[x+w*p[0]/W,y+h*p[1]/H]);mapped.supports=[mapped.polygon];mapped.polarity="mixed";mapped.detScore=r.det_score;return mapped;
  });
 }
 // Preserve the union of detections; smaller tile fragments must not erase a longer line.
 function ocrArea(b){return Math.max(0,b[2]-b[0])*Math.max(0,b[3]-b[1])}
 function ocrOverlap(a,b){return ocrArea([Math.max(a[0],b[0]),Math.max(a[1],b[1]),Math.min(a[2],b[2]),Math.min(a[3],b[3])])}
+function ocrPolygons(b){return b.supports||[b.polygon||[[b[0],b[1]],[b[2],b[1]],[b[2],b[3]],[b[0],b[3]]]]}
 function ocrUnion(a,b){
  const q=[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[2],b[2]),Math.max(a[3],b[3])];
- q.polygon=[[q[0],q[1]],[q[2],q[1]],[q[2],q[3]],[q[0],q[3]]];q.polarity="mixed";q.detScore=Math.max(a.detScore||0,b.detScore||0);return q;
+ q.polygon=[[q[0],q[1]],[q[2],q[1]],[q[2],q[3]],[q[0],q[3]]];q.supports=[...ocrPolygons(a),...ocrPolygons(b)];q.polarity="mixed";q.detScore=Math.max(a.detScore||0,b.detScore||0);return q;
 }
 function mergeOCRRegions(boxes){
  const out=[];
@@ -1471,10 +1487,36 @@ function ocrRecoveryCrops(lines,aspect=1){
   return [x,y,right-x,bottom-y];
  }).filter(c=>c[2]>=20&&c[3]>=20);
 }
+// Rasterize ONLY detector polygons. Grouped line rectangles are useful
+// for search and display, but never authorize additional protected pixels.
+function ocrPolygonSupport(polygons,b,w,h){
+ const result=new Uint8Array(w*h),bw=b[2]-b[0],bh=b[3]-b[1];
+ for(const poly of polygons){
+  const q=poly.map(p=>[(p[0]-b[0])*w/bw,(p[1]-b[1])*h/bh]);
+  const top=Math.max(0,Math.floor(Math.min(...q.map(p=>p[1])))),bottom=Math.min(h,Math.ceil(Math.max(...q.map(p=>p[1]))));
+  const left=Math.max(0,Math.floor(Math.min(...q.map(p=>p[0])))),right=Math.min(w,Math.ceil(Math.max(...q.map(p=>p[0]))));
+  for(let y=top;y<bottom;y++)for(let x=left;x<right;x++){let inside=false;for(let i=0,j=q.length-1;i<q.length;j=i++){const a=q[i],c=q[j];if((a[1]>y+.5)!==(c[1]>y+.5)&&(x+.5)<(c[0]-a[0])*(y+.5-a[1])/(c[1]-a[1])+a[0])inside=!inside;}if(inside)result[y*w+x]=1;}
+ }
+ // A one-raster-pixel margin retains antialiasing without opening a
+ // rectangular band below or between detector polygons.
+ const padded=result.slice();for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(result[y*w+x])for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const xx=x+dx,yy=y+dy;if(xx>=0&&xx<w&&yy>=0&&yy<h)padded[yy*w+xx]=1;}
+ return padded;
+}
+function ocrMissingDetailCrops(failed){
+ const out=[],seen=new Set();
+ for(const b of failed){
+  const w=b[2]-b[0],h=b[3]-b[1];if(w<=0||h<=0)continue;
+  for(const yy of [0,.42])for(const xx of [0,.42]){
+   const x=Math.floor(b[0]+w*xx),y=Math.floor(b[1]+h*yy),right=Math.min(10000,Math.ceil(x+w*.58)),bottom=Math.min(10000,Math.ceil(y+h*.58));
+   const c=[x,y,right-x,bottom-y],key=c.join(",");if(c[2]<20||c[3]<20||seen.has(key))continue;seen.add(key);out.push(c);
+  }
+ }
+ return out.slice(0,16);
+}
 function confirmTextRegions(item){
  return new Promise(resolve=>{
   let regions=[],ocrRegions=[],rawOCRRegions=[],masks=[],invalid=0,settled=false,encoding=false,searching=true,scanComplete=false,zoom=1,controller=null;
-  const completedCrops=new Map();let recoveryPlan=null,coverageFailures=[];
+  const completedCrops=new Map();let recoveryPlan=null,coverageFailures=[],maskFailures=[],detailPlan=null;
   const dlg=document.createElement("dialog");dlg.className="billing-dialog";dlg.dataset.textLockDialog="1";dlg.style.width="min(900px,calc(100vw - 24px))";dlg.style.padding="16px";
   const title=document.createElement("strong");title.textContent="MARINS TEXT VISION — защита текста";
   const hint=document.createElement("p");hint.style.fontSize="13px";hint.setAttribute("role","status");hint.setAttribute("aria-live","polite");hint.textContent="Загружаем исходник…";
@@ -1495,7 +1537,7 @@ function confirmTextRegions(item){
   view.onchange=()=>{updateView();paint()};opacity.oninput=updateView;updateView();
   const finish=value=>{if(settled)return;settled=true;controller?.abort();dlg.close();dlg.remove();resolve(value)};
   const approve=button(footer,"Подтвердить контуры",async()=>{if(!scanComplete||invalid||!masks.length||encoding||searching)return;encoding=true;paint();try{const data=await encodeTextMasks(masks);finish({mode:"selective_text_lock",regions,mask:data})}catch(e){hint.textContent=String(e.message||e);encoding=false;paint()}});
-  const retry=button(footer,"Повторить OCR-поиск",()=>{if(!searching&&!encoding){if(scanComplete){completedCrops.clear();recoveryPlan=null;}void scan()}});
+  const retry=button(footer,"Повторить OCR-поиск",()=>{if(!searching&&!encoding){if(scanComplete){if(coverageFailures.length||maskFailures.length){const first=ocrScanCrops().length+(recoveryPlan?.length||0);for(const k of completedCrops.keys())if(k>=first)completedCrops.delete(k);detailPlan=ocrMissingDetailCrops([...coverageFailures,...maskFailures]);}else{completedCrops.clear();recoveryPlan=null;detailPlan=null;}}void scan()}});
   button(footer,"Защитить весь кадр",()=>{if(window.confirm("Полная защита сохранит весь кадр без генеративной перерисовки. Продолжить?"))finish({mode:"text_lock",regions:[]})});
   button(footer,"Отмена",()=>finish(null));
   function rect(b){const r=document.createElementNS(overlay.namespaceURI,"rect");for(const [k,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],fill:"none",stroke:"#d9ad6c","stroke-width":25,"stroke-dasharray":"80 50"}))r.setAttribute(k,String(v));return r}
@@ -1503,26 +1545,23 @@ function confirmTextRegions(item){
    overlay.replaceChildren();
    if(view.value==="ocr"||view.value==="raw"){for(const b of (view.value==="raw"?rawOCRRegions:ocrRegions)){const q=document.createElementNS(overlay.namespaceURI,"polygon");q.setAttribute("points",(b.polygon||[[b[0],b[1]],[b[2],b[1]],[b[2],b[3]],[b[0],b[3]]]).map(p=>p.join(",")).join(" "));q.setAttribute("fill","rgba(0,255,170,.15)");q.setAttribute("stroke","#00ffaa");q.setAttribute("stroke-width","2");q.setAttribute("vector-effect","non-scaling-stroke");overlay.append(q)}}
    else masks.forEach((m,k)=>{const b=regions[k];if(!m?.reviewed)return;const c=document.createElement("canvas");c.width=m.w;c.height=m.h;c.getContext("2d").putImageData(new ImageData(m.preview,m.w,m.h),0,0);const im=document.createElementNS(overlay.namespaceURI,"image");for(const [key,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],preserveAspectRatio:"none",href:c.toDataURL("image/png")}))im.setAttribute(key,String(v));overlay.append(im)});
-   if(view.value==="ocr"||view.value==="raw"){for(const b of coverageFailures)overlay.append(rect(b));}
+   if(view.value==="ocr"||view.value==="raw"){for(const b of [...coverageFailures,...maskFailures])overlay.append(rect(b));}
    approve.disabled=encoding||searching||!scanComplete||!regions.length||invalid>0||masks.length!==regions.length;
    retry.disabled=encoding||searching||!img.naturalWidth;
    progress.hidden=!searching;
   }
-  function segment(b,polarity="mixed"){
+  function segment(b,polarity="mixed",polygons=[]){
    const sx=b[0]*img.naturalWidth/10000,sy=b[1]*img.naturalHeight/10000,sw=(b[2]-b[0])*img.naturalWidth/10000,sh=(b[3]-b[1])*img.naturalHeight/10000,scale=Math.min(1,1024/Math.max(sw,sh),Math.sqrt(262144/(sw*sh))),w=Math.round(sw*scale),h=Math.round(sh*scale);
    if(Math.min(w,h)<6)return null;
-   const c=document.createElement("canvas");c.width=w;c.height=h;const ctx=c.getContext("2d",{willReadFrequently:true});ctx.drawImage(img,sx,sy,sw,sh,0,0,w,h);return segmentTextPixels(ctx.getImageData(0,0,w,h).data,w,h,polarity);
+   const c=document.createElement("canvas");c.width=w;c.height=h;const ctx=c.getContext("2d",{willReadFrequently:true});ctx.drawImage(img,sx,sy,sw,sh,0,0,w,h);const support=ocrPolygonSupport(polygons,b,w,h);return segmentTextPixels(ctx.getImageData(0,0,w,h).data,w,h,polarity,support);
   }
   // An imperfect box is expanded automatically to include surrounding background; it is never used as a pixel mask.
-  function buildMasks(boxes){
+  function buildMasks(boxes,aspect){
    regions=[];masks=[];
    for(const b of boxes){
-    let chosen=b,mask=null;
-    for(const factor of [0,.08,.16]){
-     const px=Math.max(8,Math.round((b[2]-b[0])*factor)),py=Math.max(8,Math.round((b[3]-b[1])*factor));
-     const candidate=factor===0?b:[Math.max(0,b[0]-px),Math.max(0,b[1]-py),Math.min(10000,b[2]+px),Math.min(10000,b[3]+py)];
-     mask=segment(candidate,b.polarity||"mixed");chosen=candidate;if(mask)break;
-    }
+    const polygons=ocrPolygons(b);
+    const chosen=expandOCRLine(b,aspect); // context only, NOT support
+    const mask=segment(chosen,b.polarity||"mixed",polygons);
     regions.push(chosen);masks.push(mask);
    }
    invalid=masks.filter(m=>!m).length;
@@ -1535,11 +1574,11 @@ function confirmTextRegions(item){
    return {file:new File([blob],blob.type==="image/png"?"text-analysis.png":"text-analysis.jpg",{type:blob.type}),width,height,sha256};
   }
   async function reviewMasks(session){
-   const keepRegions=[],keepMasks=[];let rejected=0,unresolved=0;
+   const keepRegions=[],keepMasks=[];let rejected=0,unresolved=0;maskFailures=[];
    const total=regions.length;
    for(let offset=0;offset<total;offset+=8){
     if(settled)throw Error("cancelled");
-    const count=Math.min(8,total-offset),tileW=440,tileH=130,rowH=tileH+32;
+    const count=Math.min(8,total-offset),tileW=640,tileH=200,rowH=tileH+32;
     const c=document.createElement("canvas");c.width=tileW*2;c.height=rowH*count;
     const ctx=c.getContext("2d",{alpha:false});ctx.fillStyle="#151515";ctx.fillRect(0,0,c.width,c.height);ctx.fillStyle="#fff";ctx.font="bold 16px sans-serif";
     for(let i=0;i<count;i++){
@@ -1558,7 +1597,7 @@ function confirmTextRegions(item){
      if(review?.index!==i+1)throw Error("text_mask_review_index_mismatch");
      if(review.decision==="NO_TEXT"&&!m){rejected++;continue;}
      keepRegions.push(b);
-     if(review.decision==="TEXT_MASK_MATCH"&&m){m.reviewed=true;keepMasks.push(m);}else{unresolved++;keepMasks.push(null);}
+     if(review.decision==="TEXT_MASK_MATCH"&&m){m.reviewed=true;keepMasks.push(m);}else{unresolved++;maskFailures.push(b);keepMasks.push(null);}
     }
    }
    regions=keepRegions;masks=keepMasks;invalid=unresolved;
@@ -1597,7 +1636,7 @@ function confirmTextRegions(item){
     async function runCrop(i,crop,recovery=false){
      if(settled)return;
      if(completedCrops.has(i))return;
-     hint.textContent=recovery?"OCR — добор тонких надписей: "+(i-crops.length+1)+" из "+recoveryPlan.length+"…":"OCR ищет надписи: "+(i+1)+" из "+crops.length+" — "+(i?"увеличенный фрагмент":"весь кадр")+"…";
+     hint.textContent=recovery?"OCR — детальный добор, фрагмент "+(i+1)+"…":"OCR ищет надписи: "+(i+1)+" из "+crops.length+" — "+(i?"увеличенный фрагмент":"весь кадр")+"…";
      try{const raster=await cropFile(crop,recovery),form=new FormData();form.append("file",raster.file,raster.file.name);
      const res=await fetch("/api/text-vision",{method:"POST",headers:{"X-Session-Id":session.id,"X-Session-Token":session.token},body:form,cache:"no-store",signal:controller.signal});
      const data=await res.json().catch(()=>({}));if(!res.ok)throw Error(data.error||"text_localization_failed");
@@ -1608,23 +1647,30 @@ function confirmTextRegions(item){
     const cropsComplete=crops.every((_,i)=>completedCrops.has(i));
     if(cropsComplete){
      if(recoveryPlan===null)recoveryPlan=ocrRecoveryCrops(groupOCRLines(mergeOCRRegions([...completedCrops.values()].flat()),aspect),aspect);
-     progress.max=crops.length+recoveryPlan.length+4;
+     progress.max=crops.length+recoveryPlan.length+(detailPlan?.length||0)+4;
      for(let i=0;i<recoveryPlan.length;i++){await runCrop(crops.length+i,recoveryPlan[i],true);if(settled)return;}
+     if(detailPlan)for(let i=0;i<detailPlan.length;i++){await runCrop(crops.length+recoveryPlan.length+i,detailPlan[i],true);if(settled)return;}
     }
     const boxes=[...completedCrops.values()].flat();
     rawOCRRegions=boxes;const merged=groupOCRLines(mergeOCRRegions(boxes),aspect);ocrRegions=merged;paint();
     if(merged.length>48)throw Error("Слишком много областей для безопасной защиты текста");
-    const scanCount=crops.length+(recoveryPlan?.length||0);
+    const scanCount=crops.length+(recoveryPlan?.length||0)+(detailPlan?.length||0);
     if(!cropsComplete||completedCrops.size!==scanCount){hint.textContent="Не завершены фрагменты: "+failures.map(x=>x.fragment).join(", ")+". Повторный поиск продолжит с них. Генерация защищена от неполной маски.";return;}
     hint.textContent="Проверка штрихов и построение масок символов…";
-    buildMasks(merged.map(b=>expandOCRLine(b,aspect)));
+    buildMasks(merged,aspect);
     const rejected=await reviewMasks(session);
     // Full-frame audit is independent of the detected crops. The previous
     // review could only reject bad masks, not discover a wholly missed sign.
     const missing=await reviewCoverage(session,scanCount);
     invalid+=missing;
+    // One bounded automatic recovery pass. Existing successful OCR scans
+    // are reused, and no incomplete masks can reach generation.
+    if(invalid&&!detailPlan){
+     const extra=ocrMissingDetailCrops([...coverageFailures,...maskFailures]);
+     if(extra.length){detailPlan=extra;hint.textContent="Добираем непокрытые надписи: "+extra.length+" увеличенных фрагментов…";paint();return await scan();}
+    }
     scanComplete=true;
-    hint.textContent=!regions.length?"OCR не обнаружил надписи. Выборочная генерация недоступна: повторите поиск или защитите весь кадр.":invalid?"OCR-областей: "+ocrRegions.length+". Не подтверждены маски/фрагменты кадра: "+invalid+". Посмотрите слои OCR — жёлтые рамки обозначают фрагменты, где не подтверждена полнота; генерация заблокирована.":"OCR-областей: "+rawOCRRegions.length+". Строк: "+ocrRegions.length+". Масок: "+regions.length+". AI-контроль пройден; визуально проверьте все надписи.";
+    hint.textContent=!regions.length?"OCR не обнаружил надписи. Выборочная генерация недоступна: повторите поиск или защитите весь кадр.":invalid?"OCR-областей: "+ocrRegions.length+". Не подтверждены маски/фрагменты кадра: "+invalid+". Жёлтые рамки — неполное покрытие. Повторить OCR-поиск — детальный добор именно этих фрагментов.":"OCR-областей: "+rawOCRRegions.length+". Строк: "+ocrRegions.length+". Масок: "+regions.length+". AI-контроль пройден; визуально проверьте все надписи.";
     log(invalid||!regions.length?"warn":"info","Автоматическая защита текста: областей "+regions.length+", неподтверждённых "+invalid+", исключено фона "+rejected);
    }catch(e){if(!settled){scanComplete=false;hint.textContent="Автоматическая защита не завершена: "+String(e.message||e)+". Повторите AI-поиск или защитите весь кадр.";log("warn","Автоматическая защита текста: "+String(e.message||e));}}
    finally{if(!settled){searching=false;paint();}}

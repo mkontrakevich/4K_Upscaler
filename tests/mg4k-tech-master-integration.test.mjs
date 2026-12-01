@@ -407,3 +407,32 @@ test("thin antialiased glyph strokes recover connected faint edges without paint
  const on=(x,y)=>Boolean(m.bits[(y*w+x)>>3]&(128>>((y*w+x)&7)));
  assert.equal(on(32,30),true);assert.equal(on(31,30),true);assert.equal(on(20,5),false);
 });
+
+test("grouped OCR geometry never authorizes background between detector polygons",()=>{
+ const a=main.indexOf("function mapOCRRegions("),b=main.indexOf("function confirmTextRegions(",a);
+ const {groupOCRLines,ocrPolygons,ocrPolygonSupport,ocrMissingDetailCrops}=new Function(main.slice(a,b)+";return {groupOCRLines,ocrPolygons,ocrPolygonSupport,ocrMissingDetailCrops}")();
+ const q=groupOCRLines([[100,100,500,300],[600,100,1000,300]],1);
+ assert.equal(q.length,1);assert.equal(ocrPolygons(q[0]).length,2);
+ const w=120,h=60,st=ocrPolygonSupport(ocrPolygons(q[0]),[0,0,1200,600],w,h);
+ assert.equal(st[20*w+20],1);assert.equal(st[20*w+55],0);assert.equal(st[20*w+80],1);assert.equal(st[42*w+45],0);
+ const detail=ocrMissingDetailCrops([[0,0,5800,5800],[4200,4200,10000,10000]]);
+ assert.equal(detail.length,8);
+ assert.ok(detail.every(c=>c[0]>=0&&c[1]>=0&&c[0]+c[2]<=10000&&c[1]+c[3]<=10000));
+ assert.ok(main.includes('segment(chosen,b.polarity||"mixed",polygons)'));
+ assert.ok(main.includes('detailPlan=ocrMissingDetailCrops([...coverageFailures,...maskFailures])'));
+});
+test("polygon-supported glyphs reject a long structural band and outside background",()=>{
+ const a=main.indexOf("function segmentTextPixels("),b=main.indexOf("async function encodeTextMasks(",a);
+ const seg=new Function(main.slice(a,b)+";return segmentTextPixels")();
+ const w=360,h=60,rgba=new Uint8ClampedArray(w*h*4),support=new Uint8Array(w*h);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const letter=x>20&&x<330&&y>=10&&y<39&&((x%32)>=9&&(x%32)<=12||y===11&&x%32>=9&&x%32<=23);
+  const beam=y>=40&&y<48&&x>=15&&x<345;
+  let g=letter||beam?25:220;
+  rgba.set([g,g,g,255],(y*w+x)*4);
+  if(x>=10&&x<350&&y>=5&&y<50)support[y*w+x]=1;
+ }
+ const m=seg(rgba,w,h,"dark",support);assert.ok(m);
+ const on=(x,y)=>Boolean(m.bits[(y*w+x)>>3]&(128>>((y*w+x)&7)));
+ assert.equal(on(42,25),true);assert.equal(on(180,43),false);assert.equal(on(4,43),false);
+});
