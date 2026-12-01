@@ -1348,7 +1348,7 @@ function portraitLockActive(){
 }
 function textLockActive(){return !!currentSourceItem()&&String(locks.text_signage||"").toLowerCase()==="hard";}
 // Text boxes are search windows only. The confirmed artifact is a binary glyph mask.
-function segmentTextPixels(rgba,w,h,polarity="mixed",support=null){
+function segmentTextPixels(rgba,w,h,polarity="mixed",support=null,graphic=false){
  // Local contrast rejects broad illumination changes rather than treating sky gradients as ink.
  const n=w*h;if(w<6||h<6||rgba.length!==n*4||(support&&support.length!==n))return null;
  const gray=new Float32Array(n),stride=w+1,integral=new Float64Array((w+1)*(h+1));
@@ -1366,7 +1366,7 @@ function segmentTextPixels(rgba,w,h,polarity="mixed",support=null){
   // so a roof edge cannot pull a connected glyph mask into the facade.
   const excluded=new Uint8Array(n);
   const allowed=i=>(!support||support[i])&&signed[i]*sign>=weak;
-  if(support){
+  if(support&&!graphic){
    const minRun=Math.max(24,Math.ceil(h*3.2),Math.ceil(w*.52));
    for(let y=0;y<h;y++){let start=-1;for(let x=0;x<=w;x++){
     if(x<w&&allowed(y*w+x)){if(start<0)start=x;continue;}
@@ -1382,7 +1382,7 @@ function segmentTextPixels(rgba,w,h,polarity="mixed",support=null){
    const cw=maxX-minX+1,ch=maxY-minY+1,fill=tail/(cw*ch);
    if(strong<Math.max(1,tail*.06)||tail<Math.max(3,n*.00004)||tail>n*.60||Math.max(cw,ch)<3||fill<.045||touches>Math.max(2,tail*.08))continue;
    // Long uninterrupted bands and low-profile patches are not glyph components.
-   if(cw>w*.88&&ch<h*.12||ch>h*.94&&cw<w*.035||(support&&cw/ch>8&&cw>w*.50&&ch<h*.27))continue;
+   if(!graphic&&(cw>w*.88&&ch<h*.12||ch>h*.94&&cw<w*.035||(support&&cw/ch>8&&cw>w*.50&&ch<h*.27)))continue;
    components++;count+=tail;edge+=touches;for(let j=0;j<tail;j++)selected[queue[j]]=1;
   }
   if(!components||count<8||count/n<.001||count/n>.60||edge/count>.06)return null;
@@ -1513,12 +1513,52 @@ function ocrMissingDetailCrops(failed){
  }
  return out.slice(0,16);
 }
+// Brush coordinates are in the same 0..10000 source space as protected regions.
+function signStrokeBounds(s){
+ const x=s.points.map(p=>p[0]),y=s.points.map(p=>p[1]);
+ return [Math.max(0,Math.floor(Math.min(...x)-s.rx)),Math.max(0,Math.floor(Math.min(...y)-s.ry)),Math.min(10000,Math.ceil(Math.max(...x)+s.rx)),Math.min(10000,Math.ceil(Math.max(...y)+s.ry))];
+}
+function signDrawStroke(ctx,s,b,w,h,color,erase=false){
+ const sx=w/(b[2]-b[0]),sy=h/(b[3]-b[1]),ratio=s.ry/s.rx;
+ ctx.save();ctx.setTransform(sx,0,0,sy*ratio,-b[0]*sx,-b[1]*sy);
+ ctx.globalCompositeOperation=erase?"destination-out":"source-over";
+ ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=2*s.rx;ctx.lineCap="round";ctx.lineJoin="round";
+ ctx.beginPath();ctx.moveTo(s.points[0][0],s.points[0][1]/ratio);
+ for(const p of s.points.slice(1))ctx.lineTo(p[0],p[1]/ratio);
+ if(s.points.length===1){ctx.arc(s.points[0][0],s.points[0][1]/ratio,s.rx,0,Math.PI*2);ctx.fill()}else ctx.stroke();
+ ctx.restore();
+}
+function signStrokeRaster(strokes,b,w,h,kind){
+ const c=document.createElement("canvas");c.width=w;c.height=h;const ctx=c.getContext("2d",{willReadFrequently:true});
+ for(const s of strokes)if(ocrOverlap(signStrokeBounds(s),b)>0)signDrawStroke(ctx,s,b,w,h,"#fff",s.kind!==kind);
+ const rgba=ctx.getImageData(0,0,w,h).data,out=new Uint8Array(w*h);
+ for(let i=0;i<out.length;i++)out[i]=rgba[4*i+3]>=128?1:0;
+ c.width=c.height=1;return out;
+}
+function signHintRegions(strokes){
+ const out=[];
+ for(const s of strokes.filter(s=>s.kind==="add")){
+  let b=signStrokeBounds(s);
+  for(let i=0;i<out.length;){if(ocrOverlap(b,out[i])>0){const a=out[i];b=[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[2],b[2]),Math.max(a[3],b[3])];out.splice(i,1);i=0;}else i++}
+  out.push(b);
+ }
+ return out;
+}
+function signEraseMask(mask,erase){
+ if(!mask)return null;
+ if(erase.length!==mask.w*mask.h)throw Error("sign_mask_geometry");
+ const bits=mask.bits.slice(),preview=mask.preview.slice();let count=0,changed=false;
+ for(let i=0;i<erase.length;i++){const bit=128>>(i&7);if(erase[i]&&(bits[i>>3]&bit)){bits[i>>3]&=~bit;preview.fill(0,i*4,i*4+4);changed=true;}if(bits[i>>3]&bit)count++}
+ if(!count)return null;
+ return changed?{...mask,bits,preview,coverage:count/erase.length,reviewed:false}:mask;
+}
 function confirmTextRegions(item){
  return new Promise(resolve=>{
   let regions=[],ocrRegions=[],rawOCRRegions=[],masks=[],invalid=0,settled=false,encoding=false,searching=true,scanComplete=false,zoom=1,controller=null;
   const completedCrops=new Map();let recoveryPlan=null,coverageFailures=[],maskFailures=[],detailPlan=null;
+  let strokes=[],redoStrokes=[],activeStroke=null,editMode="pan",baseRegions=null,baseMasks=null,editsPending=false;
   const dlg=document.createElement("dialog");dlg.className="billing-dialog";dlg.dataset.textLockDialog="1";dlg.style.width="min(900px,calc(100vw - 24px))";dlg.style.padding="16px";
-  const title=document.createElement("strong");title.textContent="MARINS TEXT VISION — защита текста";
+  const title=document.createElement("strong");title.textContent="MARINS SIGN LOCK — защита вывесок";
   const hint=document.createElement("p");hint.style.fontSize="13px";hint.setAttribute("role","status");hint.setAttribute("aria-live","polite");hint.textContent="Загружаем исходник…";
   const progress=document.createElement("progress");progress.max=ocrScanCrops().length+6+4;progress.value=0;progress.style.cssText="width:100%;height:8px;accent-color:#38d5ff";
   const toolbar=document.createElement("div");toolbar.style.cssText="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;align-items:center";
@@ -1526,6 +1566,7 @@ function confirmTextRegions(item){
   const wrap=document.createElement("div");wrap.style.cssText="position:relative;width:100%;margin:0;line-height:0";viewport.append(wrap);
   const img=document.createElement("img");img.alt="Исходник";img.draggable=false;img.style.cssText="display:block;width:100%;height:auto;max-width:none;pointer-events:none";
   const overlay=document.createElementNS("http://www.w3.org/2000/svg","svg");overlay.setAttribute("viewBox","0 0 10000 10000");overlay.setAttribute("preserveAspectRatio","none");overlay.style.cssText="position:absolute;inset:0;width:100%;height:100%;pointer-events:none";wrap.append(img,overlay);
+  const brushLayer=document.createElement("canvas");brushLayer.style.cssText="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;touch-action:none";brushLayer.setAttribute("aria-label","Кисть подсказок защиты вывесок");wrap.append(brushLayer);
   const footer=document.createElement("div");footer.style.cssText="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px";
   const button=(parent,label,fn)=>{const b=document.createElement("button");b.type="button";b.className="btn";b.textContent=label;b.onclick=fn;parent.append(b);return b};
   const zoomLabel=document.createElement("span");zoomLabel.textContent="1×";
@@ -1535,18 +1576,60 @@ function confirmTextRegions(item){
   const opacity=document.createElement("input");opacity.type="range";opacity.min="20";opacity.max="100";opacity.value="100";opacity.style.width="90px";opacity.setAttribute("aria-label","Непрозрачность маски");toolbar.append(opacity);
   function updateView(){img.style.opacity=view.value==="mask"?"0":"1";wrap.style.background="#090909";overlay.style.visibility=view.value==="photo"?"hidden":"visible";overlay.style.opacity=view.value==="mask"?"1":String(Number(opacity.value)/100);}
   view.onchange=()=>{updateView();paint()};opacity.oninput=updateView;updateView();
+  const editbar=document.createElement("div");editbar.style.cssText="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0";
+  const pan=button(editbar,"Перемещение",()=>setEditMode("pan")),brush=button(editbar,"Кисть",()=>setEditMode("add")),eraser=button(editbar,"Ластик",()=>setEditMode("erase"));
+  const brushSize=document.createElement("input");brushSize.type="range";brushSize.min="6";brushSize.max="100";brushSize.value="28";brushSize.style.width="100px";brushSize.setAttribute("aria-label","Размер кисти или ластика");editbar.append(brushSize);
+  const sizeLabel=document.createElement("span");sizeLabel.textContent="28 px";editbar.append(sizeLabel);brushSize.oninput=()=>{sizeLabel.textContent=brushSize.value+" px"};
+  const undo=button(editbar,"Отменить",()=>{if(strokes.length){redoStrokes.push(strokes.pop());markEdit()}});
+  const redo=button(editbar,"Вернуть",()=>{if(redoStrokes.length){strokes.push(redoStrokes.pop());markEdit()}});
+  const clear=button(editbar,"Очистить правки",()=>{strokes=[];redoStrokes=[];markEdit()});
+  const refine=button(editbar,"Уточнить контуры",()=>void refineHints());
+  const editNote=document.createElement("p");editNote.style.cssText="font-size:12px;margin:6px 0;color:#9ebdce";editNote.textContent="Зелёная кисть — подсказка для поиска букв, звёзд, волн и логотипов. Ластик стирает подсказку и исключает отмеченные пиксели из маски. Пурпурный — предварительная или проверенная маска. Уточните контуры перед подтверждением.";
+  function setEditMode(mode){
+   editMode=mode;for(const [el,v] of [[pan,"pan"],[brush,"add"],[eraser,"erase"]])el.setAttribute("aria-pressed",String(mode===v));
+   brushLayer.style.pointerEvents=mode==="pan"?"none":"auto";brushLayer.style.cursor=mode==="pan"?"default":"crosshair";
+   if(mode!=="pan"&&(view.value==="ocr"||view.value==="raw"||view.value==="mask")){view.value="both";updateView();paint()}
+   paintHints();
+  }
+  function paintHints(){
+   if(!img.naturalWidth)return;
+   const scale=Math.min(1,1800/Math.max(img.naturalWidth,img.naturalHeight)),w=Math.max(1,Math.round(img.naturalWidth*scale)),h=Math.max(1,Math.round(img.naturalHeight*scale));
+   if(brushLayer.width!==w||brushLayer.height!==h){brushLayer.width=w;brushLayer.height=h}
+   const ctx=brushLayer.getContext("2d");ctx.clearRect(0,0,w,h);
+   for(const s of [...strokes,...(activeStroke?[activeStroke]:[])])signDrawStroke(ctx,s,[0,0,10000,10000],w,h,"#00dc8b",s.kind==="erase");
+   brushLayer.style.opacity=editsPending||activeStroke?"0.42":"0";
+   brushLayer.style.visibility=view.value==="mask"||view.value==="ocr"||view.value==="raw"?"hidden":"visible";
+  }
+  function markEdit(){editsPending=true;scanComplete=false;hint.textContent="Правки не проверены. Нажмите «Уточнить контуры».";paint()}
+  function pointerPoint(e){const r=brushLayer.getBoundingClientRect();return [Math.max(0,Math.min(10000,(e.clientX-r.left)*10000/r.width)),Math.max(0,Math.min(10000,(e.clientY-r.top)*10000/r.height))]}
+  brushLayer.addEventListener("pointerdown",e=>{
+   if(searching||encoding||editMode==="pan"||activeStroke||!img.naturalWidth||e.button!==0||strokes.length>=80)return;
+   e.preventDefault();const r=brushLayer.getBoundingClientRect(),radius=Number(brushSize.value)/2;
+   activeStroke={kind:editMode,rx:radius*10000/r.width,ry:radius*10000/r.height,points:[pointerPoint(e)],pointer:e.pointerId};
+   brushLayer.setPointerCapture(e.pointerId);paintHints();
+  });
+  brushLayer.addEventListener("pointermove",e=>{
+   if(!activeStroke||activeStroke.pointer!==e.pointerId)return;e.preventDefault();
+   const p=pointerPoint(e),last=activeStroke.points.at(-1);
+   if(activeStroke.points.length<2048&&Math.hypot((p[0]-last[0])/activeStroke.rx,(p[1]-last[1])/activeStroke.ry)>.10){activeStroke.points.push(p);paintHints()}
+  });
+  brushLayer.addEventListener("pointerup",e=>{if(activeStroke?.pointer!==e.pointerId)return;strokes.push(activeStroke);activeStroke=null;redoStrokes=[];markEdit()});
+  brushLayer.addEventListener("pointercancel",()=>{activeStroke=null;paintHints()});
+  setEditMode("pan");
   const finish=value=>{if(settled)return;settled=true;controller?.abort();dlg.close();dlg.remove();resolve(value)};
-  const approve=button(footer,"Подтвердить контуры",async()=>{if(!scanComplete||invalid||!masks.length||encoding||searching)return;encoding=true;paint();try{const data=await encodeTextMasks(masks);finish({mode:"selective_text_lock",regions,mask:data})}catch(e){hint.textContent=String(e.message||e);encoding=false;paint()}});
-  const retry=button(footer,"Повторить OCR-поиск",()=>{if(!searching&&!encoding){if(scanComplete){if(coverageFailures.length||maskFailures.length){const first=ocrScanCrops().length+(recoveryPlan?.length||0);for(const k of completedCrops.keys())if(k>=first)completedCrops.delete(k);detailPlan=ocrMissingDetailCrops([...coverageFailures,...maskFailures]);}else{completedCrops.clear();recoveryPlan=null;detailPlan=null;}}void scan()}});
+  const approve=button(footer,"Подтвердить контуры",async()=>{if(!scanComplete||editsPending||invalid||!masks.length||masks.some(m=>!m?.reviewed)||encoding||searching)return;encoding=true;paint();try{const data=await encodeTextMasks(masks);finish({mode:"selective_text_lock",regions,mask:data})}catch(e){hint.textContent=String(e.message||e);encoding=false;paint()}});
+  const retry=button(footer,"Повторить OCR-поиск",()=>{if(!searching&&!encoding){if(strokes.length&&!window.confirm("Повторный OCR сбросит правки кистью. Продолжить?"))return;strokes=[];redoStrokes=[];editsPending=false;baseRegions=null;baseMasks=null;if(scanComplete){if(coverageFailures.length||maskFailures.length){const first=ocrScanCrops().length+(recoveryPlan?.length||0);for(const k of completedCrops.keys())if(k>=first)completedCrops.delete(k);detailPlan=ocrMissingDetailCrops([...coverageFailures,...maskFailures]);}else{completedCrops.clear();recoveryPlan=null;detailPlan=null;}}void scan()}});
   button(footer,"Защитить весь кадр",()=>{if(window.confirm("Полная защита сохранит весь кадр без генеративной перерисовки. Продолжить?"))finish({mode:"text_lock",regions:[]})});
   button(footer,"Отмена",()=>finish(null));
   function rect(b){const r=document.createElementNS(overlay.namespaceURI,"rect");for(const [k,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],fill:"none",stroke:"#d9ad6c","stroke-width":25,"stroke-dasharray":"80 50"}))r.setAttribute(k,String(v));return r}
   function paint(){
    overlay.replaceChildren();
    if(view.value==="ocr"||view.value==="raw"){for(const b of (view.value==="raw"?rawOCRRegions:ocrRegions)){const q=document.createElementNS(overlay.namespaceURI,"polygon");q.setAttribute("points",(b.polygon||[[b[0],b[1]],[b[2],b[1]],[b[2],b[3]],[b[0],b[3]]]).map(p=>p.join(",")).join(" "));q.setAttribute("fill","rgba(0,255,170,.15)");q.setAttribute("stroke","#00ffaa");q.setAttribute("stroke-width","2");q.setAttribute("vector-effect","non-scaling-stroke");overlay.append(q)}}
-   else masks.forEach((m,k)=>{const b=regions[k];if(!m?.reviewed)return;const c=document.createElement("canvas");c.width=m.w;c.height=m.h;c.getContext("2d").putImageData(new ImageData(m.preview,m.w,m.h),0,0);const im=document.createElementNS(overlay.namespaceURI,"image");for(const [key,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],preserveAspectRatio:"none",href:c.toDataURL("image/png")}))im.setAttribute(key,String(v));overlay.append(im)});
+   else masks.forEach((m,k)=>{const b=regions[k];if(!m)return;const c=document.createElement("canvas");c.width=m.w;c.height=m.h;c.getContext("2d").putImageData(new ImageData(m.preview,m.w,m.h),0,0);const im=document.createElementNS(overlay.namespaceURI,"image");for(const [key,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],preserveAspectRatio:"none",href:c.toDataURL("image/png")}))im.setAttribute(key,String(v));overlay.append(im)});
    if(view.value==="ocr"||view.value==="raw"){for(const b of [...coverageFailures,...maskFailures])overlay.append(rect(b));}
-   approve.disabled=encoding||searching||!scanComplete||!regions.length||invalid>0||masks.length!==regions.length;
+   approve.disabled=encoding||searching||!scanComplete||!regions.length||invalid>0||masks.length!==regions.length||editsPending||masks.some(m=>!m?.reviewed);
+   for(const el of [pan,brush,eraser,brushSize])el.disabled=searching||encoding||!img.naturalWidth;
+   undo.disabled=searching||encoding||!strokes.length;redo.disabled=searching||encoding||!redoStrokes.length;clear.disabled=searching||encoding||(!strokes.length&&!redoStrokes.length&&!editsPending);refine.disabled=searching||encoding||!img.naturalWidth||!editsPending;paintHints();
    retry.disabled=encoding||searching||!img.naturalWidth;
    progress.hidden=!searching;
   }
@@ -1597,7 +1680,7 @@ function confirmTextRegions(item){
      if(review?.index!==i+1)throw Error("text_mask_review_index_mismatch");
      if(review.decision==="NO_TEXT"&&!m){rejected++;continue;}
      keepRegions.push(b);
-     if(review.decision==="TEXT_MASK_MATCH"&&m){m.reviewed=true;keepMasks.push(m);}else{unresolved++;maskFailures.push(b);keepMasks.push(null);}
+     if(review.decision==="TEXT_MASK_MATCH"&&m){m.reviewed=true;keepMasks.push(m);}else{unresolved++;maskFailures.push(b);if(m)m.reviewed=false;keepMasks.push(m); }
     }
    }
    regions=keepRegions;masks=keepMasks;invalid=unresolved;
@@ -1626,6 +1709,46 @@ function confirmTextRegions(item){
    }
    log(missing?"warn":"info","Контроль полноты: непокрытых фрагментов "+missing+(missing?" ("+failures.join(", ")+")":""));
    return missing;
+  }
+  // Rebuild only from the last automatic result plus ordered brush hints.
+  // A hint is never a mask: even a uniform green stroke over blank sky
+  // cannot authorize original-pixel compositing.
+  function segmentHint(b){
+   const sx=b[0]*img.naturalWidth/10000,sy=b[1]*img.naturalHeight/10000,sw=(b[2]-b[0])*img.naturalWidth/10000,sh=(b[3]-b[1])*img.naturalHeight/10000,scale=Math.min(1,1024/Math.max(sw,sh),Math.sqrt(262144/(sw*sh))),w=Math.round(sw*scale),h=Math.round(sh*scale);
+   if(Math.min(w,h)<6)return null;
+   const c=document.createElement("canvas");c.width=w;c.height=h;const ctx=c.getContext("2d",{willReadFrequently:true});ctx.drawImage(img,sx,sy,sw,sh,0,0,w,h);
+   const support=signStrokeRaster(strokes,b,w,h,"add"),m=segmentTextPixels(ctx.getImageData(0,0,w,h).data,w,h,"mixed",support,true);c.width=c.height=1;
+   return signEraseMask(m,signStrokeRaster(strokes,b,w,h,"erase"));
+  }
+  async function refineHints(){
+   if(searching||encoding||!editsPending||settled)return;
+   searching=true;scanComplete=false;controller=new AbortController();progress.max=5;progress.value=0;paint();
+   try{
+    if(!baseRegions){baseRegions=regions.map(b=>b.slice());baseMasks=masks.map(m=>m?{...m}:null)}
+    const rr=[],mm=[];let unresolvedHints=0;
+    for(let i=0;i<baseRegions.length;i++){
+     const b=baseRegions[i],old=baseMasks[i];
+     if(!old)continue;
+     const m=signEraseMask(old,signStrokeRaster(strokes,b,old.w,old.h,"erase"));
+     if(m){rr.push(b);mm.push({...m,reviewed:false})}
+    }
+    const aspect=img.naturalWidth/img.naturalHeight;
+    for(const bounds of signHintRegions(strokes)){
+     const b=expandOCRLine(bounds,aspect);
+     // A completely erased hint requires no inference.
+     if(!signStrokeRaster(strokes,b,Math.max(6,Math.round((b[2]-b[0])*.025)),Math.max(6,Math.round((b[3]-b[1])*.025)),"add").some(Boolean))continue;
+     const m=segmentHint(b);if(m){rr.push(b);mm.push(m)}else{unresolvedHints++;rr.push(b);mm.push(null)}
+    }
+    if(rr.length>48)throw Error("Больше 48 областей. Объедините соседние подсказки или защитите весь кадр.");
+    regions=rr;masks=mm;invalid=unresolvedHints;editsPending=false;paint();
+    const session=await startCloudSession();
+    await reviewMasks(session);
+    progress.value=1;
+    const missing=await reviewCoverage(session,1);
+    invalid+=missing;scanComplete=true;
+    hint.textContent=invalid?"Не подтверждены маски/фрагменты: "+invalid+". Уточните зелёной кистью или ластиком.":"Контуры проверены. Визуально проверьте весь текст и графику, затем подтвердите.";
+   }catch(e){if(!settled){editsPending=true;scanComplete=false;hint.textContent="Уточнение не завершено: "+String(e.message||e)+". Правки сохранены. Повторите уточнение.";log("warn","SIGN LOCK: "+String(e.message||e))}}
+   finally{if(!settled){searching=false;paint()}}
   }
   async function scan(){
    if(settled)return;searching=true;scanComplete=false;regions=[];ocrRegions=[];rawOCRRegions=[];masks=[];invalid=0;progress.value=completedCrops.size;controller=new AbortController();paint();
@@ -1673,11 +1796,11 @@ function confirmTextRegions(item){
     hint.textContent=!regions.length?"OCR не обнаружил надписи. Выборочная генерация недоступна: повторите поиск или защитите весь кадр.":invalid?"OCR-областей: "+ocrRegions.length+". Не подтверждены маски/фрагменты кадра: "+invalid+". Жёлтые рамки — неполное покрытие. Повторить OCR-поиск — детальный добор именно этих фрагментов.":"OCR-областей: "+rawOCRRegions.length+". Строк: "+ocrRegions.length+". Масок: "+regions.length+". AI-контроль пройден; визуально проверьте все надписи.";
     log(invalid||!regions.length?"warn":"info","Автоматическая защита текста: областей "+regions.length+", неподтверждённых "+invalid+", исключено фона "+rejected);
    }catch(e){if(!settled){scanComplete=false;hint.textContent="Автоматическая защита не завершена: "+String(e.message||e)+". Повторите AI-поиск или защитите весь кадр.";log("warn","Автоматическая защита текста: "+String(e.message||e));}}
-   finally{if(!settled){searching=false;paint();}}
+   finally{if(!settled){baseRegions=regions.map(b=>b.slice());baseMasks=masks.map(m=>m?{...m}:null);searching=false;paint();}}
   }
   dlg.addEventListener("cancel",e=>{e.preventDefault();finish(null)});
   img.onload=()=>void scan();img.onerror=()=>{searching=false;hint.textContent="Исходник недоступен для построения маски.";paint()};
-  dlg.append(title,hint,progress,toolbar,viewport,footer);document.body.append(dlg);paint();dlg.showModal();img.src=item.objectUrl;
+  dlg.append(title,hint,progress,toolbar,editbar,editNote,viewport,footer);document.body.append(dlg);paint();dlg.showModal();img.src=item.objectUrl;
  });
 }
 
