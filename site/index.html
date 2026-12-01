@@ -1391,6 +1391,15 @@ function mapTextRegions(data,crop){
  const [x,y,w,h]=crop;
  return boxes.filter(b=>Array.isArray(b)&&b.length===4&&b.every(v=>Number.isInteger(v)&&v>=0&&v<=10000)&&b[2]>b[0]&&b[3]>b[1]).map(b=>[Math.round(x+w*b[0]/10000),Math.round(y+h*b[1]/10000),Math.round(x+w*b[2]/10000),Math.round(y+h*b[3]/10000)]);
 }
+function mapTextCandidates(data,crop){
+ if(data?.text_coordinate_space!=="current_image_xy_0_10000"||!Array.isArray(data.text_candidates)||!Array.isArray(data.text_regions)||data.text_candidates.length!==data.text_regions.length)throw Error("text_coordinate_contract_mismatch");
+ return data.text_candidates.map((r,i)=>{
+  if(JSON.stringify(r.box)!==JSON.stringify(data.text_regions[i])||!["dark","light","mixed"].includes(r.polarity)||typeof r.text!=="string"||!r.text.trim())throw Error("text_candidate_contract_mismatch");
+  const mapped=mapTextRegions({text_regions:[r.box]},crop)[0];
+  if(!mapped)throw Error("text_candidate_invalid_box");
+  mapped.polarity=r.polarity;mapped.text=r.text;return mapped;
+ });
+}
 function mergeTextRegions(boxes){
  const out=[];
  const area=b=>Math.max(0,b[2]-b[0])*Math.max(0,b[3]-b[1]);
@@ -1430,7 +1439,7 @@ function confirmTextRegions(item){
   function rect(b){const r=document.createElementNS(overlay.namespaceURI,"rect");for(const [k,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],fill:"none",stroke:"#d9ad6c","stroke-width":25,"stroke-dasharray":"80 50"}))r.setAttribute(k,String(v));return r}
   function paint(){
    overlay.replaceChildren();
-   masks.forEach((m,k)=>{const b=regions[k];if(!m)return;const c=document.createElement("canvas");c.width=m.w;c.height=m.h;c.getContext("2d").putImageData(new ImageData(m.preview,m.w,m.h),0,0);const im=document.createElementNS(overlay.namespaceURI,"image");for(const [key,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],preserveAspectRatio:"none",href:c.toDataURL("image/png")}))im.setAttribute(key,String(v));overlay.append(im);const outline=rect(b);outline.setAttribute("stroke","#ffcc00");outline.setAttribute("vector-effect","non-scaling-stroke");outline.setAttribute("stroke-width","1");overlay.append(outline)});
+   masks.forEach((m,k)=>{const b=regions[k];if(!m)return;const c=document.createElement("canvas");c.width=m.w;c.height=m.h;c.getContext("2d").putImageData(new ImageData(m.preview,m.w,m.h),0,0);const im=document.createElementNS(overlay.namespaceURI,"image");for(const [key,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],preserveAspectRatio:"none",href:c.toDataURL("image/png")}))im.setAttribute(key,String(v));overlay.append(im)});
    approve.disabled=encoding||searching||!scanComplete||!regions.length||invalid>0||masks.length!==regions.length;
    retry.disabled=encoding||searching||!img.naturalWidth;
    progress.hidden=!searching;
@@ -1448,7 +1457,7 @@ function confirmTextRegions(item){
     for(const factor of [0,.08,.16]){
      const px=Math.max(8,Math.round((b[2]-b[0])*factor)),py=Math.max(8,Math.round((b[3]-b[1])*factor));
      const candidate=factor===0?b:[Math.max(0,b[0]-px),Math.max(0,b[1]-py),Math.min(10000,b[2]+px),Math.min(10000,b[3]+py)];
-     mask=segment(candidate);chosen=candidate;if(mask)break;
+     mask=segment(candidate,b.polarity||"mixed");chosen=candidate;if(mask)break;
     }
     regions.push(chosen);masks.push(mask);
    }
@@ -1472,8 +1481,7 @@ function confirmTextRegions(item){
      try{const file=await cropFile(crops[i]),form=new FormData();form.append("file",file,file.name);form.append("purpose","text_localization");
      const res=await fetch("/api/scene-analysis",{method:"POST",headers:{"X-Session-Id":session.id,"X-Session-Token":session.token},body:form,cache:"no-store",signal:controller.signal});
      const data=await res.json().catch(()=>({}));if(!res.ok)throw Error(data.error||"text_localization_failed");
-     if(data.text_coordinate_space!=="current_image_xy_0_10000"||!Array.isArray(data.text_candidates)||data.text_candidates.length!==data.text_regions?.length)throw Error("text_coordinate_contract_mismatch");
-     completedCrops.set(i,mapTextRegions(data,crops[i]));progress.value=completedCrops.size;
+     completedCrops.set(i,mapTextCandidates(data,crops[i]));progress.value=completedCrops.size;
      }catch(e){if(settled)return;failures.push({fragment:i+1,error:String(e.message||e)});log("warn","AI-защита, фрагмент "+(i+1)+": "+String(e.message||e));}
     }
     if(settled)return;
