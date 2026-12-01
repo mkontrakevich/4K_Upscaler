@@ -1,0 +1,6 @@
+# MARINS TEXT VISION: pinned pilot runtime, Apache-2.0 models
+rapidocr==3.9.2
+onnxruntime==1.23.2
+
+# Only this OpenCV distribution is installed in the OCR-enabled container.
+opencv-python==4.12.0.88

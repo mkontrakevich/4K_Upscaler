@@ -306,7 +306,8 @@ test("automatic text protection maps crop coordinates and does not require manua
  assert.equal(mergeTextRegions([[100,100,1000,1000],[105,105,995,995],[3000,3000,4000,4000]]).length,2);
  const dialog=main.slice(end,main.indexOf("function renderLocks(",end));
  assert.ok(dialog.includes('img.onload=()=>void scan()'));
- assert.ok(dialog.includes('form.append("purpose","text_localization")'));
+ assert.ok(dialog.includes('fetch("/api/text-vision"'));
+ assert.ok(!dialog.includes('form.append("purpose","text_localization")'));
  assert.ok(dialog.includes('!scanComplete||!regions.length||invalid>0'));
  assert.ok(!dialog.includes('onpointerdown'));
  assert.ok(worker.includes('form.get("purpose")==="text_localization"'));
@@ -354,4 +355,21 @@ test("local stroke segmentation rejects smooth cloud gradients and handles both 
  assert.ok(segment(make(false,true),w,h,"light"));
  assert.equal(segment(make(true),w,h,"dark"),null);
  assert.equal(segment(make(true),w,h,"light"),null);
+});
+
+test("OCR locations use verified raster dimensions, content digest and pixel polygons",()=>{
+ const a=main.indexOf("function mapOCRRegions("),b=main.indexOf("function confirmTextRegions(",a);
+ const {mapOCRRegions,mergeOCRRegions}=new Function(main.slice(a,b)+";return {mapOCRRegions,mergeOCRRegions}")();
+ const raster={width:1000,height:500,sha256:"a".repeat(64)};
+ const data={text_vision_version:1,coordinate_space:"current_raster_xy_pixels",...raster,regions:[{box_px:[100,100,800,250],polygon_px:[[100,100],[799,100],[799,249],[100,249]],det_score:.92}]};
+ const mapped=mapOCRRegions(data,[4200,0,5800,5800],raster);
+ assert.deepEqual(Array.from(mapped[0]),[4780,1160,8840,2900]);
+ assert.equal(mapped[0].polygon.length,4);
+ assert.throws(()=>mapOCRRegions({...data,width:2000},[0,0,10000,10000],raster));
+ assert.throws(()=>mapOCRRegions({...data,sha256:"wrong"},[0,0,10000,10000],raster));
+ assert.throws(()=>mapOCRRegions({...data,regions:[{...data.regions[0],polygon_px:[[10,10],[900,100],[800,250],[100,250]]}]},[0,0,10000,10000],raster));
+ assert.equal(mergeOCRRegions([[100,100,1000,1000],[105,105,995,995],[3000,3000,4000,4000]]).length,2);
+ assert.ok(main.includes('OCR — области текста'));
+ assert.ok(worker.includes('path === "/api/text-vision"'));
+ assert.ok(worker.includes('requireOCR && health.text_vision_version!==1'));
 });

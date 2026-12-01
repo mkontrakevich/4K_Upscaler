@@ -1,0 +1,25 @@
+name: MARINS TEXT VISION — OCR pilot
+on:
+  pull_request:
+    paths:
+      - 'marins_text_vision.py'
+      - 'requirements-ocr.txt'
+      - 'Dockerfile'
+      - 'cloud_processor_service.py'
+      - 'tests/test_marins_text_vision.py'
+      - '.github/workflows/marins-text-vision.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ocr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build production-compatible image (includes actual OCR smoke)
+        run: docker build -t marins-text-vision-ci .
+      - name: Verify actual model inference offline as runtime user
+        run: docker run --rm --network none --entrypoint python marins-text-vision-ci /app/marins_text_vision.py
+      - name: Verify coordinate and input contracts offline
+        run: docker run --rm --network none -e PYTHONPATH=/app --entrypoint python marins-text-vision-ci /app/tests/test_marins_text_vision.py

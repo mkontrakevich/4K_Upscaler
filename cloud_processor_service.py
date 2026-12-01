@@ -632,6 +632,7 @@ class ProcessorHandler(BaseHTTPRequestHandler):
                 "portrait_lock_version": 1,
                 "text_lock_version": 1,
                 "selective_text_lock_version": 2,
+                "text_vision_version": 1,
                 "ephemeral_jobs": True,
                 "persistent_user_database": False,
                 "transport": "worker-push-runner-watchdog",
@@ -676,6 +677,36 @@ class ProcessorHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         if editorial_tech_service.route(self, "POST"):
+            return
+        if self.path == "/text-vision/detect":
+            # Never run OCR concurrently with the generation processing slot.
+            if not _PROCESSING_LOCK.acquire(blocking=False):
+                self._json(409, {"error": "ocr_processor_busy", "retryable": True})
+                return
+            try:
+                from marins_text_vision import MAX_BYTES, detect_text
+                try:
+                    length = int(self.headers.get("content-length") or self.headers.get("x-mg4k-source-size") or "0")
+                except ValueError:
+                    length = 0
+                if not 0 < length <= MAX_BYTES:
+                    self._json(413 if length > MAX_BYTES else 400, {"error": "ocr_invalid_bytes"})
+                    return
+                self.connection.settimeout(30)
+                data = self.rfile.read(length)
+                if len(data) != length:
+                    self._json(400, {"error": "ocr_incomplete_upload"})
+                    return
+                self._json(200, detect_text(data))
+            except ValueError as exc:
+                code = str(exc)
+                self._json(422, {"error": code if code.startswith("ocr_") and len(code) < 80 else "ocr_invalid_raster"})
+            except Exception as exc:
+                # Do not log source images, text or credentials.
+                print("MARINS_TEXT_VISION_ERROR", type(exc).__name__, flush=True)
+                self._json(503, {"error": "ocr_inference_failed", "retryable": True})
+            finally:
+                _PROCESSING_LOCK.release()
             return
         job_id = self._job_id("start")
         if job_id:
