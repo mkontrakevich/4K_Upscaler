@@ -10,7 +10,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     MG4K_HEALTH_PORT=8080
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates libglib2.0-0 libgomp1 libgl1 libxcb1 libx11-6 libxext6 libxrender1 tini \
+    && apt-get install -y --no-install-recommends ca-certificates libglib2.0-0 libgomp1 tini libgl1 libxcb1 libx11-6 libxext6 libxrender1 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
