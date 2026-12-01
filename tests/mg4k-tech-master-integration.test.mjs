@@ -309,7 +309,8 @@ test("automatic text protection maps crop coordinates and does not require manua
  assert.ok(dialog.includes('fetch("/api/text-vision"'));
  assert.ok(!dialog.includes('form.append("purpose","text_localization")'));
  assert.ok(dialog.includes('!scanComplete||!regions.length||invalid>0'));
- assert.ok(!dialog.includes('onpointerdown'));
+ assert.ok(dialog.includes('brushLayer.addEventListener("pointerdown"'));
+ assert.ok(dialog.includes('img.onload=()=>void scan()'));
  assert.ok(worker.includes('form.get("purpose")==="text_localization"'));
 });
 
@@ -341,7 +342,8 @@ test("TEXT LOCK 3 uses explicit coordinates and fails closed on incomplete visua
  assert.deepEqual(review({reviews:[{index:2,decision:"NO_TEXT"},{index:1,decision:"TEXT_MASK_MATCH"}]},2),[{index:1,decision:"TEXT_MASK_MATCH"},{index:2,decision:"NO_TEXT"}]);
  assert.throws(()=>review({reviews:[{index:1,decision:"NO_TEXT"},{index:1,decision:"TEXT_MASK_MATCH"}]},2));
  assert.throws(()=>review({reviews:[]},1));
- assert.ok(main.includes('if(!m?.reviewed)return'));
+ assert.ok(main.includes('masks.some(m=>!m?.reviewed)'));
+ assert.ok(main.includes('if(!m?.reviewed||ocrOverlap'));
  assert.ok(main.includes('review.decision==="NO_TEXT"&&!m'));
  assert.ok(main.includes('review.decision==="TEXT_MASK_MATCH"&&m'));
  assert.ok(main.includes('const missing=await reviewCoverage(session,scanCount)'));
@@ -435,4 +437,37 @@ test("polygon-supported glyphs reject a long structural band and outside backgro
  const m=seg(rgba,w,h,"dark",support);assert.ok(m);
  const on=(x,y)=>Boolean(m.bits[(y*w+x)>>3]&(128>>((y*w+x)&7)));
  assert.equal(on(42,25),true);assert.equal(on(180,43),false);assert.equal(on(4,43),false);
+});
+
+test("sign brush is an editable hint, preserves artwork strokes and cannot authorize flat background",()=>{
+ const a=main.indexOf("function segmentTextPixels("),b=main.indexOf("async function encodeTextMasks(",a);
+ const segment=new Function(main.slice(a,b)+";return segmentTextPixels")();
+ const w=360,h=60,rgba=new Uint8ClampedArray(w*h*4),support=new Uint8Array(w*h);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const artwork=y>=28&&y<33&&x>=20&&x<340;
+  rgba.set([artwork?25:220,artwork?25:220,artwork?25:220,255],(y*w+x)*4);
+  if(x>=15&&x<345&&y>=22&&y<39)support[y*w+x]=1;
+ }
+ assert.equal(segment(rgba,w,h,"dark",support),null);
+ const m=segment(rgba,w,h,"dark",support,true);assert.ok(m);
+ const on=(x,y)=>Boolean(m.bits[(y*w+x)>>3]&(128>>((y*w+x)&7)));
+ assert.equal(on(180,30),true);assert.equal(on(180,10),false);
+ assert.equal(segment(new Uint8ClampedArray(w*h*4).fill(255),w,h,"mixed",support,true),null);
+ const x=main.indexOf("function ocrArea("),y=main.indexOf("function confirmTextRegions(",x);
+ const {signStrokeBounds,signHintRegions,signEraseMask}=new Function(main.slice(x,y)+";return {signStrokeBounds,signHintRegions,signEraseMask}")();
+ const add={kind:"add",rx:100,ry:200,points:[[50,100],[500,600]]};
+ assert.deepEqual(signStrokeBounds(add),[0,0,600,800]);
+ assert.deepEqual(signHintRegions([add,{kind:"add",rx:100,ry:100,points:[[550,700],[750,900]]},{kind:"erase",rx:10,ry:10,points:[[9999,9999]]}]),[[0,0,850,1000]]);
+ const e=new Uint8Array(w*h);e[30*w+180]=1;
+ const edited=signEraseMask({...m,reviewed:true},e);
+ assert.ok(edited);assert.equal(edited.reviewed,false);assert.equal(Boolean(edited.bits[(30*w+180)>>3]&(128>>((30*w+180)&7))),false);assert.equal(on(180,30),true);
+ assert.equal(signEraseMask(m,new Uint8Array(w*h).fill(1)),null);
+ assert.ok(main.includes('segmentTextPixels(ctx.getImageData(0,0,w,h).data,w,h,"mixed",support,true)'));
+ assert.ok(main.includes('omit[k]|=replace[k]'));
+ assert.ok(main.includes('await reviewMasks(session,true)'));
+ assert.ok(main.includes('await reviewCoverage(session,1)'));
+ assert.ok(main.includes('editsPending||masks.some(m=>!m?.reviewed)'));
+ assert.ok(main.includes('brushLayer.setPointerCapture(e.pointerId)'));
+ assert.ok(worker.includes('stars, brand waves'));
+ assert.ok(worker.includes('signReview?40:20'));
 });
