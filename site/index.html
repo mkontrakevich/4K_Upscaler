@@ -1421,23 +1421,51 @@ function mapOCRRegions(data,crop,raster){
   mapped.polygon=q.map(p=>[x+w*p[0]/W,y+h*p[1]/H]);mapped.polarity="mixed";mapped.detScore=r.det_score;return mapped;
  });
 }
+// Preserve the union of detections; smaller tile fragments must not erase a longer line.
+function ocrArea(b){return Math.max(0,b[2]-b[0])*Math.max(0,b[3]-b[1])}
+function ocrOverlap(a,b){return ocrArea([Math.max(a[0],b[0]),Math.max(a[1],b[1]),Math.min(a[2],b[2]),Math.min(a[3],b[3])])}
+function ocrUnion(a,b){
+ const q=[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[2],b[2]),Math.max(a[3],b[3])];
+ q.polygon=[[q[0],q[1]],[q[2],q[1]],[q[2],q[3]],[q[0],q[3]]];q.polarity="mixed";q.detScore=Math.max(a.detScore||0,b.detScore||0);return q;
+}
 function mergeOCRRegions(boxes){
- const area=b=>Math.max(0,b[2]-b[0])*Math.max(0,b[3]-b[1]);
  const out=[];
- for(const b of boxes.filter(b=>area(b)>0).sort((a,b)=>area(b)-area(a))){
-  if(out.some(a=>{const intersection=area([Math.max(a[0],b[0]),Math.max(a[1],b[1]),Math.min(a[2],b[2]),Math.min(a[3],b[3])]);return intersection/(area(a)+area(b)-intersection)>.65||(intersection/area(b)>.92&&area(b)/area(a)>.5)}))continue;
+ for(let b of boxes.filter(b=>ocrArea(b)>0).sort((a,b)=>ocrArea(b)-ocrArea(a))){
+  for(let i=0;i<out.length;){const a=out[i],v=ocrOverlap(a,b);if(v/Math.min(ocrArea(a),ocrArea(b))>=.75){b=ocrUnion(a,b);out.splice(i,1);i=0;}else i++;}
   out.push(b);
  }
  return out;
 }
+function groupOCRLines(boxes,aspect=1){
+ const out=[];
+ const comparable=(a,b)=>{
+  const ah=a[3]-a[1],bh=b[3]-b[1],h=Math.min(ah,bh);
+  const y=Math.min(a[3],b[3])-Math.max(a[1],b[1]),gap=Math.max(0,a[0]-b[2],b[0]-a[2])*aspect;
+  return h>0&&Math.max(ah,bh)/h<1.9&&y/h>=.65&&gap<=h*.7;
+ };
+ for(let b of boxes.slice().sort((a,b)=>a[0]-b[0])){
+  for(let i=0;i<out.length;){if(comparable(out[i],b)){b=ocrUnion(out[i],b);out.splice(i,1);i=0;}else i++;}
+  out.push(b);
+ }
+ return out;
+}
+function ocrScanCrops(){
+ // Full view + overlapping quadrants + three high-detail horizontal bands.
+ // Bands cover the entire image, not just the roof of a particular hotel.
+ return [[0,0,10000,10000],[0,0,5800,5800],[4200,0,5800,5800],[0,4200,5800,5800],[4200,4200,5800,5800],[0,0,10000,3800],[0,3100,10000,3800],[0,6200,10000,3800],[0,0,3800,3800],[3100,0,3800,3800],[6200,0,3800,3800],[0,3100,3800,3800],[3100,3100,3800,3800],[6200,3100,3800,3800],[0,6200,3800,3800],[3100,6200,3800,3800],[6200,6200,3800,3800]];
+}
+function expandOCRLine(b,aspect=1){
+ const h=b[3]-b[1],px=Math.ceil(Math.max((b[2]-b[0])*.12,h*.8/aspect)),py=Math.ceil(h*.18);
+ return [Math.max(0,b[0]-px),Math.max(0,b[1]-py),Math.min(10000,b[2]+px),Math.min(10000,b[3]+py)];
+}
 function confirmTextRegions(item){
  return new Promise(resolve=>{
-  let regions=[],ocrRegions=[],masks=[],invalid=0,settled=false,encoding=false,searching=true,scanComplete=false,zoom=1,controller=null;
+  let regions=[],ocrRegions=[],rawOCRRegions=[],masks=[],invalid=0,settled=false,encoding=false,searching=true,scanComplete=false,zoom=1,controller=null;
   const completedCrops=new Map();
   const dlg=document.createElement("dialog");dlg.className="billing-dialog";dlg.dataset.textLockDialog="1";dlg.style.width="min(900px,calc(100vw - 24px))";dlg.style.padding="16px";
   const title=document.createElement("strong");title.textContent="MARINS TEXT VISION — защита текста";
   const hint=document.createElement("p");hint.style.fontSize="13px";hint.setAttribute("role","status");hint.setAttribute("aria-live","polite");hint.textContent="Загружаем исходник…";
-  const progress=document.createElement("progress");progress.max=5;progress.value=0;progress.style.cssText="width:100%;height:8px;accent-color:#38d5ff";
+  const progress=document.createElement("progress");progress.max=ocrScanCrops().length+4;progress.value=0;progress.style.cssText="width:100%;height:8px;accent-color:#38d5ff";
   const toolbar=document.createElement("div");toolbar.style.cssText="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;align-items:center";
   const viewport=document.createElement("div");viewport.style.cssText="width:100%;max-height:46vh;overflow:auto;overscroll-behavior:contain;border:1px solid #35536b;border-radius:6px";
   const wrap=document.createElement("div");wrap.style.cssText="position:relative;width:100%;margin:0;line-height:0";viewport.append(wrap);
@@ -1448,7 +1476,7 @@ function confirmTextRegions(item){
   const zoomLabel=document.createElement("span");zoomLabel.textContent="1×";
   function setZoom(v){zoom=Math.min(8,Math.max(1,v));const x=(viewport.scrollLeft+viewport.clientWidth/2)/Math.max(1,wrap.offsetWidth),y=(viewport.scrollTop+viewport.clientHeight/2)/Math.max(1,wrap.offsetHeight);wrap.style.width=(zoom*100)+"%";zoomLabel.textContent=zoom+"×";viewport.scrollLeft=x*wrap.offsetWidth-viewport.clientWidth/2;viewport.scrollTop=y*wrap.offsetHeight-viewport.clientHeight/2;}
   button(toolbar,"−",()=>setZoom(zoom/2));toolbar.append(zoomLabel);button(toolbar,"+",()=>setZoom(zoom*2));
-  const view=document.createElement("select");view.setAttribute("aria-label","Режим просмотра");for(const [v,t] of [["both","Фото + маска"],["ocr","OCR — области текста"],["photo","Фото"],["mask","Только маска"]]){const opt=document.createElement("option");opt.value=v;opt.textContent=t;view.append(opt)}view.style.cssText="background:#132538;color:#fff;border:1px solid #49667e;border-radius:6px;padding:8px";toolbar.append(view);
+  const view=document.createElement("select");view.setAttribute("aria-label","Режим просмотра");for(const [v,t] of [["both","Фото + маска"],["ocr","OCR — строки"],["raw","OCR — области текста"],["photo","Фото"],["mask","Только маска"]]){const opt=document.createElement("option");opt.value=v;opt.textContent=t;view.append(opt)}view.style.cssText="background:#132538;color:#fff;border:1px solid #49667e;border-radius:6px;padding:8px";toolbar.append(view);
   const opacity=document.createElement("input");opacity.type="range";opacity.min="20";opacity.max="100";opacity.value="100";opacity.style.width="90px";opacity.setAttribute("aria-label","Непрозрачность маски");toolbar.append(opacity);
   function updateView(){img.style.opacity=view.value==="mask"?"0":"1";wrap.style.background="#090909";overlay.style.visibility=view.value==="photo"?"hidden":"visible";overlay.style.opacity=view.value==="mask"?"1":String(Number(opacity.value)/100);}
   view.onchange=()=>{updateView();paint()};opacity.oninput=updateView;updateView();
@@ -1460,7 +1488,7 @@ function confirmTextRegions(item){
   function rect(b){const r=document.createElementNS(overlay.namespaceURI,"rect");for(const [k,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],fill:"none",stroke:"#d9ad6c","stroke-width":25,"stroke-dasharray":"80 50"}))r.setAttribute(k,String(v));return r}
   function paint(){
    overlay.replaceChildren();
-   if(view.value==="ocr"){for(const b of ocrRegions){const q=document.createElementNS(overlay.namespaceURI,"polygon");q.setAttribute("points",b.polygon.map(p=>p.join(",")).join(" "));q.setAttribute("fill","rgba(0,255,170,.15)");q.setAttribute("stroke","#00ffaa");q.setAttribute("stroke-width","2");q.setAttribute("vector-effect","non-scaling-stroke");overlay.append(q)}}
+   if(view.value==="ocr"||view.value==="raw"){for(const b of (view.value==="raw"?rawOCRRegions:ocrRegions)){const q=document.createElementNS(overlay.namespaceURI,"polygon");q.setAttribute("points",(b.polygon||[[b[0],b[1]],[b[2],b[1]],[b[2],b[3]],[b[0],b[3]]]).map(p=>p.join(",")).join(" "));q.setAttribute("fill","rgba(0,255,170,.15)");q.setAttribute("stroke","#00ffaa");q.setAttribute("stroke-width","2");q.setAttribute("vector-effect","non-scaling-stroke");overlay.append(q)}}
    else masks.forEach((m,k)=>{const b=regions[k];if(!m?.reviewed)return;const c=document.createElement("canvas");c.width=m.w;c.height=m.h;c.getContext("2d").putImageData(new ImageData(m.preview,m.w,m.h),0,0);const im=document.createElementNS(overlay.namespaceURI,"image");for(const [key,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],preserveAspectRatio:"none",href:c.toDataURL("image/png")}))im.setAttribute(key,String(v));overlay.append(im)});
    approve.disabled=encoding||searching||!scanComplete||!regions.length||invalid>0||masks.length!==regions.length;
    retry.disabled=encoding||searching||!img.naturalWidth;
@@ -1476,9 +1504,9 @@ function confirmTextRegions(item){
    regions=[];masks=[];
    for(const b of boxes){
     let chosen=b,mask=null;
-    for(const factor of [0,.08,.16]){
+    for(const factor of [.12,.22,.35]){
      const px=Math.max(8,Math.round((b[2]-b[0])*factor)),py=Math.max(8,Math.round((b[3]-b[1])*factor));
-     const candidate=factor===0?b:[Math.max(0,b[0]-px),Math.max(0,b[1]-py),Math.min(10000,b[2]+px),Math.min(10000,b[3]+py)];
+     const candidate=[Math.max(0,b[0]-px),Math.max(0,b[1]-py),Math.min(10000,b[2]+px),Math.min(10000,b[3]+py)];
      mask=segment(candidate,b.polarity||"mixed");chosen=candidate;if(mask)break;
     }
     regions.push(chosen);masks.push(mask);
@@ -1523,11 +1551,34 @@ function confirmTextRegions(item){
    log("info","AI-проверка масок: исключено областей без текста "+rejected+", не подтверждено "+unresolved);
    return rejected;
   }
+  async function reviewCoverage(session){
+   const crops=[[0,0,5800,5800],[4200,0,5800,5800],[0,4200,5800,5800],[4200,4200,5800,5800]];
+   let missing=0;const failures=[];
+   for(let i=0;i<crops.length;i++){
+    if(settled)throw Error("cancelled");
+    hint.textContent="Контроль полноты кадра: "+(i+1)+" из "+crops.length+"…";
+    const [x,y,w,h]=crops[i],sx=x*img.naturalWidth/10000,sy=y*img.naturalHeight/10000,sw=w*img.naturalWidth/10000,sh=h*img.naturalHeight/10000,scale=Math.min(1,1200/Math.max(sw,sh)),dw=Math.round(sw*scale),dh=Math.round(sh*scale);
+    const c=document.createElement("canvas");c.width=dw*2;c.height=dh;const ctx=c.getContext("2d",{alpha:false});
+    ctx.drawImage(img,sx,sy,sw,sh,0,0,dw,dh);ctx.drawImage(img,sx,sy,sw,sh,dw,0,dw,dh);
+    for(let k=0;k<regions.length;k++){const b=regions[k],m=masks[k];if(!m?.reviewed||ocrOverlap(b,[x,y,x+w,y+h])===0)continue;
+     const mc=document.createElement("canvas");mc.width=m.w;mc.height=m.h;mc.getContext("2d").putImageData(new ImageData(m.preview,m.w,m.h),0,0);
+     ctx.save();ctx.beginPath();ctx.rect(dw,0,dw,dh);ctx.clip();ctx.imageSmoothingEnabled=false;ctx.drawImage(mc,dw+(b[0]-x)*dw/w,(b[1]-y)*dh/h,(b[2]-b[0])*dw/w,(b[3]-b[1])*dh/h);ctx.restore();
+    }
+    const blob=await new Promise(r=>c.toBlob(r,"image/jpeg",.95));c.width=c.height=1;if(!blob)throw Error("coverage_sheet_failed");
+    const form=new FormData();form.append("file",blob,"coverage.jpg");form.append("purpose","text_coverage_review");form.append("count","1");
+    const res=await fetch("/api/scene-analysis",{method:"POST",headers:{"X-Session-Id":session.id,"X-Session-Token":session.token},body:form,cache:"no-store",signal:controller.signal});
+    const data=await res.json().catch(()=>({}));if(!res.ok||!Array.isArray(data.reviews)||data.reviews.length!==1||data.reviews[0]?.index!==1)throw Error(data.error||"coverage_review_incomplete");
+    if(!["TEXT_MASK_MATCH","NO_TEXT"].includes(data.reviews[0].decision)){missing++;failures.push(i+1)}
+    progress.value=ocrScanCrops().length+i+1;
+   }
+   log(missing?"warn":"info","Контроль полноты: непокрытых фрагментов "+missing+(missing?" ("+failures.join(", ")+")":""));
+   return missing;
+  }
   async function scan(){
-   if(settled)return;searching=true;scanComplete=false;regions=[];ocrRegions=[];masks=[];invalid=0;progress.value=completedCrops.size;controller=new AbortController();paint();
+   if(settled)return;searching=true;scanComplete=false;regions=[];ocrRegions=[];rawOCRRegions=[];masks=[];invalid=0;progress.value=completedCrops.size;controller=new AbortController();paint();
    try{
     const session=await startCloudSession();
-    const crops=[[0,0,10000,10000],[0,0,5800,5800],[4200,0,5800,5800],[0,4200,5800,5800],[4200,4200,5800,5800]];
+    const crops=ocrScanCrops();
     const boxes=[];const failures=[];
     for(let i=0;i<crops.length;i++){
      if(settled)return;
@@ -1541,13 +1592,18 @@ function confirmTextRegions(item){
     }
     if(settled)return;
     for(const found of completedCrops.values())boxes.push(...found);
-    const merged=mergeOCRRegions(boxes);ocrRegions=merged;paint();
+    rawOCRRegions=boxes;const aspect=img.naturalWidth/img.naturalHeight;const merged=groupOCRLines(mergeOCRRegions(boxes),aspect);ocrRegions=merged;paint();
     if(merged.length>48)throw Error("Слишком много областей для безопасной защиты текста");
     hint.textContent="Проверка штрихов и построение масок символов…";
-    buildMasks(merged);const cropsComplete=completedCrops.size===crops.length;
+    buildMasks(merged.map(b=>expandOCRLine(b,aspect)));const cropsComplete=completedCrops.size===crops.length;
     if(!cropsComplete){hint.textContent="Обработано "+completedCrops.size+" из "+crops.length+". Не завершены фрагменты: "+failures.map(x=>x.fragment).join(", ")+". Повторный поиск продолжит с них. Генерация защищена от неполной маски.";return;}
-    const rejected=await reviewMasks(session);scanComplete=true;
-    hint.textContent=!regions.length?"OCR не обнаружил надписи. Выборочная генерация недоступна: повторите поиск или защитите весь кадр.":invalid?"OCR-областей: "+ocrRegions.length+". Не подтверждены маски: "+invalid+". Посмотрите слой OCR для проверки локализации; генерация заблокирована.":"AI построил маски: "+regions.length+". Яркой пурпурной маской обозначены защищённые пиксели. Увеличьте изображение и проверьте все надписи.";
+    const rejected=await reviewMasks(session);
+    // Full-frame audit is independent of the detected crops. The previous
+    // review could only reject bad masks, not discover a wholly missed sign.
+    const missing=await reviewCoverage(session);
+    invalid+=missing;
+    scanComplete=true;
+    hint.textContent=!regions.length?"OCR не обнаружил надписи. Выборочная генерация недоступна: повторите поиск или защитите весь кадр.":invalid?"OCR-областей: "+ocrRegions.length+". Не подтверждены маски/фрагменты кадра: "+invalid+". Посмотрите слой OCR для проверки локализации; генерация заблокирована.":"AI построил маски: "+regions.length+". Яркой пурпурной маской обозначены защищённые пиксели. Увеличьте изображение и проверьте все надписи.";
     log(invalid||!regions.length?"warn":"info","Автоматическая защита текста: областей "+regions.length+", неподтверждённых "+invalid+", исключено фона "+rejected);
    }catch(e){if(!settled){scanComplete=false;hint.textContent="Автоматическая защита не завершена: "+String(e.message||e)+". Повторите AI-поиск или защитите весь кадр.";log("warn","Автоматическая защита текста: "+String(e.message||e));}}
    finally{if(!settled){searching=false;paint();}}
