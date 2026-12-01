@@ -1348,20 +1348,34 @@ function portraitLockActive(){
 }
 function textLockActive(){return !!currentSourceItem()&&String(locks.text_signage||"").toLowerCase()==="hard";}
 // Text boxes are search windows only. The confirmed artifact is a binary glyph mask.
-function segmentTextPixels(rgba,w,h){
- const border=[[],[],[]],edge=Math.max(1,Math.round(Math.min(w,h)*.06));
- for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(x<edge||y<edge||x>=w-edge||y>=h-edge){const k=(y*w+x)*4;for(let c=0;c<3;c++)border[c].push(rgba[k+c]);}
- const bg=border.map(a=>a.sort((x,y)=>x-y)[Math.floor(a.length/2)]);
- const d=new Uint8Array(w*h),hist=new Uint32Array(256);
- let sum=0;for(let k=0;k<d.length;k++){d[k]=Math.max(...bg.map((v,c)=>Math.abs(rgba[k*4+c]-v)));hist[d[k]]++;sum+=d[k]}
- let low=0,ls=0,best=-1,cut=0;
- for(let t=0;t<255;t++){low+=hist[t];ls+=t*hist[t];if(!low||low===d.length)continue;const score=low*(d.length-low)*Math.pow(ls/low-(sum-ls)/(d.length-low),2);if(score>best){best=score;cut=t}}
- const threshold=Math.max(12,Math.round(cut*.72));const bits=new Uint8Array(Math.ceil(d.length/8));let count=0,edgeCount=0,edgeTotal=0,fg=0,bkg=0;
- const preview=new Uint8ClampedArray(w*h*4);
- for(let y=0;y<h;y++)for(let x=0;x<w;x++){const k=y*w+x,on=d[k]>threshold,atEdge=x<edge||y<edge||x>=w-edge||y>=h-edge;if(atEdge){edgeTotal++;if(on)edgeCount++}if(on){bits[k>>3]|=128>>(k&7);count++;fg+=d[k];preview.set([56,213,255,190],k*4)}else bkg+=d[k]}
- const fraction=count/d.length;
- if(count<8||fraction>.65||fraction<.006||edgeCount/edgeTotal>.18||fg/Math.max(1,count)-bkg/Math.max(1,d.length-count)<20)return null;
- return {bits,preview,w,h};
+function segmentTextPixels(rgba,w,h,polarity="mixed"){
+ // Local contrast rejects broad illumination changes rather than treating sky gradients as ink.
+ const n=w*h;if(w<6||h<6||rgba.length!==n*4)return null;
+ const gray=new Float32Array(n),stride=w+1,integral=new Float64Array((w+1)*(h+1));
+ for(let y=0;y<h;y++){let row=0;for(let x=0;x<w;x++){const k=y*w+x;gray[k]=.299*rgba[k*4]+.587*rgba[k*4+1]+.114*rgba[k*4+2];row+=gray[k];integral[(y+1)*stride+x+1]=integral[y*stride+x+1]+row;}}
+ const radius=Math.max(3,Math.round(Math.min(w,h)*.15)),signed=new Float32Array(n);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){const x0=Math.max(0,x-radius),y0=Math.max(0,y-radius),x1=Math.min(w,x+radius+1),y1=Math.min(h,y+radius+1);signed[y*w+x]=(integral[y1*stride+x1]-integral[y0*stride+x1]-integral[y1*stride+x0]+integral[y0*stride+x0])/((x1-x0)*(y1-y0))-gray[y*w+x];}
+ function candidate(sign){
+  const values=Array.from(signed,v=>Math.max(0,v*sign)).sort((a,b)=>a-b);
+  const peak=values[Math.floor((n-1)*.98)],threshold=Math.max(12,peak*.35);if(peak<16)return null;
+  const seen=new Uint8Array(n),selected=new Uint8Array(n),queue=new Int32Array(n);
+  let count=0,components=0,edge=0;
+  for(let k=0;k<n;k++){if(seen[k]||signed[k]*sign<threshold)continue;
+   let head=0,tail=1;queue[0]=k;seen[k]=1;let minX=w,maxX=0,minY=h,maxY=0,touches=0;
+   while(head<tail){const q=queue[head++],x=q%w,y=Math.floor(q/w);minX=Math.min(minX,x);maxX=Math.max(maxX,x);minY=Math.min(minY,y);maxY=Math.max(maxY,y);if(x===0||x===w-1||y===0||y===h-1)touches++;
+    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const xx=x+dx,yy=y+dy;if(xx<0||xx>=w||yy<0||yy>=h)continue;const j=yy*w+xx;if(!seen[j]&&signed[j]*sign>=threshold){seen[j]=1;queue[tail++]=j;}}}
+   const cw=maxX-minX+1,ch=maxY-minY+1,fill=tail/(cw*ch);
+   if(tail<Math.max(3,n*.00006)||tail>n*.60||Math.max(cw,ch)<3||fill<.045||touches>Math.max(2,tail*.08))continue;
+   // Long uninterrupted bands and low-profile patches are not glyph components.
+   if(cw>w*.88&&ch<h*.12||ch>h*.94&&cw<w*.035)continue;
+   components++;count+=tail;edge+=touches;for(let j=0;j<tail;j++)selected[queue[j]]=1;
+  }
+  if(!components||count<8||count/n<.002||count/n>.60||edge/count>.06)return null;
+  const bits=new Uint8Array(Math.ceil(n/8)),preview=new Uint8ClampedArray(n*4);for(let k=0;k<n;k++)if(selected[k]){bits[k>>3]|=128>>(k&7);preview.set([255,0,180,255],k*4);}
+  return {bits,preview,w,h,components,coverage:count/n,score:peak*Math.sqrt(count/n)};
+ }
+ const dark=polarity==="light"?null:candidate(1),light=polarity==="dark"?null:candidate(-1);
+ return !dark?light:!light?dark:dark.score>=light.score?dark:light;
 }
 async function encodeTextMasks(masks){
  const items=masks.map(m=>({w:m.w,h:m.h,b:btoa(Array.from(m.bits,v=>String.fromCharCode(v)).join(""))}));
@@ -1404,7 +1418,10 @@ function confirmTextRegions(item){
   const zoomLabel=document.createElement("span");zoomLabel.textContent="1×";
   function setZoom(v){zoom=Math.min(8,Math.max(1,v));const x=(viewport.scrollLeft+viewport.clientWidth/2)/Math.max(1,wrap.offsetWidth),y=(viewport.scrollTop+viewport.clientHeight/2)/Math.max(1,wrap.offsetHeight);wrap.style.width=(zoom*100)+"%";zoomLabel.textContent=zoom+"×";viewport.scrollLeft=x*wrap.offsetWidth-viewport.clientWidth/2;viewport.scrollTop=y*wrap.offsetHeight-viewport.clientHeight/2;}
   button(toolbar,"−",()=>setZoom(zoom/2));toolbar.append(zoomLabel);button(toolbar,"+",()=>setZoom(zoom*2));
-  const maskToggle=button(toolbar,"Скрыть маску",()=>{const hide=overlay.style.visibility!=="hidden";overlay.style.visibility=hide?"hidden":"visible";maskToggle.textContent=hide?"Показать маску":"Скрыть маску"});
+  const view=document.createElement("select");view.setAttribute("aria-label","Режим просмотра");for(const [v,t] of [["both","Фото + маска"],["photo","Фото"],["mask","Только маска"]]){const opt=document.createElement("option");opt.value=v;opt.textContent=t;view.append(opt)}toolbar.append(view);
+  const opacity=document.createElement("input");opacity.type="range";opacity.min="20";opacity.max="100";opacity.value="100";opacity.style.width="90px";opacity.setAttribute("aria-label","Непрозрачность маски");toolbar.append(opacity);
+  function updateView(){img.style.opacity=view.value==="mask"?"0":"1";wrap.style.background="#090909";overlay.style.visibility=view.value==="photo"?"hidden":"visible";overlay.style.opacity=view.value==="mask"?"1":String(Number(opacity.value)/100);}
+  view.onchange=updateView;opacity.oninput=updateView;updateView();
   const finish=value=>{if(settled)return;settled=true;controller?.abort();dlg.close();dlg.remove();resolve(value)};
   const approve=button(footer,"Подтвердить контуры",async()=>{if(!scanComplete||invalid||!masks.length||encoding||searching)return;encoding=true;paint();try{const data=await encodeTextMasks(masks);finish({mode:"selective_text_lock",regions,mask:data})}catch(e){hint.textContent=String(e.message||e);encoding=false;paint()}});
   const retry=button(footer,"Повторить AI-поиск",()=>{if(!searching&&!encoding){if(scanComplete)completedCrops.clear();void scan()}});
@@ -1413,15 +1430,15 @@ function confirmTextRegions(item){
   function rect(b){const r=document.createElementNS(overlay.namespaceURI,"rect");for(const [k,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],fill:"none",stroke:"#d9ad6c","stroke-width":25,"stroke-dasharray":"80 50"}))r.setAttribute(k,String(v));return r}
   function paint(){
    overlay.replaceChildren();
-   masks.forEach((m,k)=>{const b=regions[k];if(!m){overlay.append(rect(b));return;}const c=document.createElement("canvas");c.width=m.w;c.height=m.h;c.getContext("2d").putImageData(new ImageData(m.preview,m.w,m.h),0,0);const im=document.createElementNS(overlay.namespaceURI,"image");for(const [key,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],preserveAspectRatio:"none",href:c.toDataURL("image/png")}))im.setAttribute(key,String(v));overlay.append(im)});
+   masks.forEach((m,k)=>{const b=regions[k];if(!m)return;const c=document.createElement("canvas");c.width=m.w;c.height=m.h;c.getContext("2d").putImageData(new ImageData(m.preview,m.w,m.h),0,0);const im=document.createElementNS(overlay.namespaceURI,"image");for(const [key,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],preserveAspectRatio:"none",href:c.toDataURL("image/png")}))im.setAttribute(key,String(v));overlay.append(im);const outline=rect(b);outline.setAttribute("stroke","#ffcc00");outline.setAttribute("vector-effect","non-scaling-stroke");outline.setAttribute("stroke-width","1");overlay.append(outline)});
    approve.disabled=encoding||searching||!scanComplete||!regions.length||invalid>0||masks.length!==regions.length;
    retry.disabled=encoding||searching||!img.naturalWidth;
    progress.hidden=!searching;
   }
-  function segment(b){
+  function segment(b,polarity="mixed"){
    const sx=b[0]*img.naturalWidth/10000,sy=b[1]*img.naturalHeight/10000,sw=(b[2]-b[0])*img.naturalWidth/10000,sh=(b[3]-b[1])*img.naturalHeight/10000,scale=Math.min(1,512/Math.max(sw,sh)),w=Math.round(sw*scale),h=Math.round(sh*scale);
    if(Math.min(w,h)<6)return null;
-   const c=document.createElement("canvas");c.width=w;c.height=h;const ctx=c.getContext("2d",{willReadFrequently:true});ctx.drawImage(img,sx,sy,sw,sh,0,0,w,h);return segmentTextPixels(ctx.getImageData(0,0,w,h).data,w,h);
+   const c=document.createElement("canvas");c.width=w;c.height=h;const ctx=c.getContext("2d",{willReadFrequently:true});ctx.drawImage(img,sx,sy,sw,sh,0,0,w,h);return segmentTextPixels(ctx.getImageData(0,0,w,h).data,w,h,polarity);
   }
   // An imperfect box is expanded automatically to include surrounding background; it is never used as a pixel mask.
   function buildMasks(boxes){
@@ -1455,6 +1472,7 @@ function confirmTextRegions(item){
      try{const file=await cropFile(crops[i]),form=new FormData();form.append("file",file,file.name);form.append("purpose","text_localization");
      const res=await fetch("/api/scene-analysis",{method:"POST",headers:{"X-Session-Id":session.id,"X-Session-Token":session.token},body:form,cache:"no-store",signal:controller.signal});
      const data=await res.json().catch(()=>({}));if(!res.ok)throw Error(data.error||"text_localization_failed");
+     if(data.text_coordinate_space!=="current_image_xy_0_10000"||!Array.isArray(data.text_candidates)||data.text_candidates.length!==data.text_regions?.length)throw Error("text_coordinate_contract_mismatch");
      completedCrops.set(i,mapTextRegions(data,crops[i]));progress.value=completedCrops.size;
      }catch(e){if(settled)return;failures.push({fragment:i+1,error:String(e.message||e)});log("warn","AI-защита, фрагмент "+(i+1)+": "+String(e.message||e));}
     }
@@ -1462,10 +1480,10 @@ function confirmTextRegions(item){
     for(const found of completedCrops.values())boxes.push(...found);
     const merged=mergeTextRegions(boxes);
     if(merged.length>48)throw Error("Слишком много областей для безопасной защиты текста");
-    hint.textContent="Построение масок символов…";
+    hint.textContent="Проверка штрихов и построение масок символов…";
     buildMasks(merged);scanComplete=completedCrops.size===crops.length;
     if(!scanComplete){hint.textContent="Обработано "+completedCrops.size+" из "+crops.length+". Не завершены фрагменты: "+failures.map(x=>x.fragment).join(", ")+". Повторный поиск продолжит с них. Генерация защищена от неполной маски.";return;}
-    hint.textContent=!regions.length?"AI не смог локализовать надписи. Выборочная генерация недоступна: повторите поиск или защитите весь кадр.":invalid?"Найдено областей: "+regions.length+". Не подтверждены маски: "+invalid+". Повторите AI-поиск или защитите весь кадр.":"AI построил маски: "+regions.length+". Голубым обозначены защищённые пиксели. Увеличьте изображение и проверьте все надписи.";
+    hint.textContent=!regions.length?"AI не смог локализовать надписи. Выборочная генерация недоступна: повторите поиск или защитите весь кадр.":invalid?"Найдено областей: "+regions.length+". Не подтверждены маски: "+invalid+". Повторите AI-поиск или защитите весь кадр.":"AI построил маски: "+regions.length+". Яркой пурпурной маской обозначены защищённые пиксели. Увеличьте изображение и проверьте все надписи.";
     log(invalid||!regions.length?"warn":"info","Автоматическая защита текста: областей "+regions.length+", неподтверждённых "+invalid);
    }catch(e){if(!settled){scanComplete=false;hint.textContent="Автоматическая защита не завершена: "+String(e.message||e)+". Повторите AI-поиск или защитите весь кадр.";log("warn","Автоматическая защита текста: "+String(e.message||e));}}
    finally{if(!settled){searching=false;paint();}}
