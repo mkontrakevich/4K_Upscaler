@@ -1575,7 +1575,7 @@ function confirmTextRegions(item){
   const view=document.createElement("select");view.setAttribute("aria-label","Режим просмотра");for(const [v,t] of [["both","Фото + маска"],["ocr","OCR — строки"],["raw","OCR — области текста"],["photo","Фото"],["mask","Только маска"]]){const opt=document.createElement("option");opt.value=v;opt.textContent=t;view.append(opt)}view.style.cssText="background:#132538;color:#fff;border:1px solid #49667e;border-radius:6px;padding:8px";toolbar.append(view);
   const opacity=document.createElement("input");opacity.type="range";opacity.min="20";opacity.max="100";opacity.value="100";opacity.style.width="90px";opacity.setAttribute("aria-label","Непрозрачность маски");toolbar.append(opacity);
   function updateView(){img.style.opacity=view.value==="mask"?"0":"1";wrap.style.background="#090909";overlay.style.visibility=view.value==="photo"?"hidden":"visible";overlay.style.opacity=view.value==="mask"?"1":String(Number(opacity.value)/100);}
-  view.onchange=()=>{updateView();paint()};opacity.oninput=updateView;updateView();
+  view.onchange=()=>{if(editMode!=="pan"&&(view.value==="ocr"||view.value==="raw"||view.value==="mask"))setEditMode("pan");updateView();paint()};opacity.oninput=updateView;updateView();
   const editbar=document.createElement("div");editbar.style.cssText="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0";
   const pan=button(editbar,"Перемещение",()=>setEditMode("pan")),brush=button(editbar,"Кисть",()=>setEditMode("add")),eraser=button(editbar,"Ластик",()=>setEditMode("erase"));
   const brushSize=document.createElement("input");brushSize.type="range";brushSize.min="6";brushSize.max="100";brushSize.value="28";brushSize.style.width="100px";brushSize.setAttribute("aria-label","Размер кисти или ластика");editbar.append(brushSize);
@@ -1656,8 +1656,9 @@ function confirmTextRegions(item){
    const sha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await blob.arrayBuffer())),b=>b.toString(16).padStart(2,"0")).join("");
    return {file:new File([blob],blob.type==="image/png"?"text-analysis.png":"text-analysis.jpg",{type:blob.type}),width,height,sha256};
   }
-  async function reviewMasks(session){
-   const keepRegions=[],keepMasks=[];let rejected=0,unresolved=0;maskFailures=[];
+  async function reviewMasks(session,onlyChanged=false){
+   const keepRegions=[],keepMasks=[];
+   if(onlyChanged){const pendingRegions=[],pendingMasks=[];for(let i=0;i<regions.length;i++){if(masks[i]?.reviewed){keepRegions.push(regions[i]);keepMasks.push(masks[i])}else{pendingRegions.push(regions[i]);pendingMasks.push(masks[i])}}regions=pendingRegions;masks=pendingMasks;}let rejected=0,unresolved=0;maskFailures=[];
    const total=regions.length;
    for(let offset=0;offset<total;offset+=8){
     if(settled)throw Error("cancelled");
@@ -1730,7 +1731,7 @@ function confirmTextRegions(item){
      const b=baseRegions[i],old=baseMasks[i];
      if(!old)continue;
      const m=signEraseMask(old,signStrokeRaster(strokes,b,old.w,old.h,"erase"));
-     if(m){rr.push(b);mm.push({...m,reviewed:false})}
+     if(m){rr.push(b);mm.push({...m})}
     }
     const aspect=img.naturalWidth/img.naturalHeight;
     for(const bounds of signHintRegions(strokes)){
@@ -1742,7 +1743,7 @@ function confirmTextRegions(item){
     if(rr.length>48)throw Error("Больше 48 областей. Объедините соседние подсказки или защитите весь кадр.");
     regions=rr;masks=mm;invalid=unresolvedHints;editsPending=false;paint();
     const session=await startCloudSession();
-    await reviewMasks(session);
+    await reviewMasks(session,true);
     progress.value=1;
     const missing=await reviewCoverage(session,1);
     invalid+=missing;scanComplete=true;
