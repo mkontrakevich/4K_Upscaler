@@ -989,7 +989,7 @@ async function cleanupOrphanedR2(env) {
   console.log("MG4K_CLEANUP", { sessionsCleaned, objectsDeleted });
 }
 
-async function ensureCloudProcessor(env, origin, requirePortrait=false,requireText=false,requireSelective=false) {
+async function ensureCloudProcessor(env, origin, requirePortrait=false,requireText=false,requireSelective=false,requireOCR=false) {
   const processorToken = String(env.PROCESSOR_SHARED_SECRET || "").trim();
   const openRouterKey = String(env.OPENROUTER_API_KEY || "").trim();
 
@@ -1090,13 +1090,13 @@ async function ensureCloudProcessor(env, origin, requirePortrait=false,requireTe
   await startWithCapacityRecovery();
   let { response: healthResponse, health } = await readHealth();
 
-  if (!healthResponse.ok || String(health.build_id || "") !== CONTAINER_BUILD_ID || (requirePortrait && health.portrait_lock_version!==1) || (requireText && health.text_lock_version!==1) || (requireSelective && health.selective_text_lock_version!==2)) {
+  if (!healthResponse.ok || String(health.build_id || "") !== CONTAINER_BUILD_ID || (requirePortrait && health.portrait_lock_version!==1) || (requireText && health.text_lock_version!==1) || (requireSelective && health.selective_text_lock_version!==2) || (requireOCR && health.text_vision_version!==1)) {
     await recycleCurrentInstance(`health_mismatch_upgrade_to_${CONTAINER_BUILD_ID}`);
     await startWithCapacityRecovery();
     ({ response: healthResponse, health } = await readHealth());
   }
 
-  if (!healthResponse.ok || String(health.build_id || "") !== CONTAINER_BUILD_ID || (requirePortrait && health.portrait_lock_version!==1) || (requireText && health.text_lock_version!==1) || (requireSelective && health.selective_text_lock_version!==2)) {
+  if (!healthResponse.ok || String(health.build_id || "") !== CONTAINER_BUILD_ID || (requirePortrait && health.portrait_lock_version!==1) || (requireText && health.text_lock_version!==1) || (requireSelective && health.selective_text_lock_version!==2) || (requireOCR && health.text_vision_version!==1)) {
     throw new Error(
       `container_build_mismatch:expected=${CONTAINER_BUILD_ID}:actual=${String(health.build_id || "unknown")}`
     );
@@ -1446,6 +1446,31 @@ async function handleApi(request, env, ctx, url) {
       prompt_assistant_enabled: promptAssistantEnabled(env),
       prompt_assistant_model: promptAssistantEnabled(env) ? promptAssistantModel(env) : null,
     });
+  }
+
+  // OCR does not depend on OpenRouter for localization. The existing session
+  // and rate budget still apply, and a missing container capability fails closed.
+  if (path === "/api/text-vision" && method === "POST") {
+    const session = await authorizeSession(request, url, env);
+    if (!session) return json({error:"session_required"},403);
+    const budget = await consumeSceneAnalysisBudget(env, session.id);
+    if (!budget.ok) return json({error:budget.error},429);
+    let form;try {form=await request.formData();}catch{return json({error:"invalid_form_data"},400);}
+    const file=form.get("file");
+    if(!file||typeof file.arrayBuffer!=="function"||!["image/png","image/jpeg","image/webp"].includes(file.type))return json({error:"ocr_raster_required"},400);
+    if(!file.size||file.size>8*1024*1024)return json({error:"ocr_invalid_bytes"},413);
+    try {
+      const container=await ensureCloudProcessor(env,url.origin,false,false,false,true);
+      const bytes=await file.arrayBuffer();
+      const response=await container.fetch(new Request("http://container/text-vision/detect",{method:"POST",headers:{"content-type":file.type,"x-mg4k-source-size":String(bytes.byteLength)},body:bytes}));
+      const output=await response.json().catch(()=>({error:"ocr_invalid_response"}));
+      if(!response.ok)return json({error:String(output.error||"ocr_inference_failed").slice(0,120),retryable:response.status===409||response.status>=500},response.status);
+      if(output.text_vision_version!==1||output.coordinate_space!=="current_raster_xy_pixels"||!Array.isArray(output.regions))return json({error:"ocr_invalid_response"},502);
+      return json(output);
+    } catch(error) {
+      console.warn("MARINS_TEXT_VISION_ROUTE_ERROR",String(error?.message||"ocr_unavailable").slice(0,200));
+      return json({error:"ocr_processor_unavailable",retryable:true},503);
+    }
   }
 
   if (path === "/api/scene-analysis" && method === "POST") {
