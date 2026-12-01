@@ -235,6 +235,8 @@ async function analyzeSceneWithOpenRouter(env, file, textFocus=false) {
     },
   };
 
+  const models=[...new Set([sceneAnalysisModel(env),String(env.SCENE_ANALYSIS_FALLBACK_MODEL||"openai/gpt-4.1-mini").trim(),"google/gemini-2.5-flash"].filter(Boolean))];
+  const focusedSchema={type:"object",additionalProperties:false,required:["text_regions"],properties:{text_regions:schema.properties.text_regions}};
   const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method:"POST",
     headers:{
@@ -244,12 +246,13 @@ async function analyzeSceneWithOpenRouter(env, file, textFocus=false) {
       "X-Title":"MG 4K Scene LOCK Analyzer",
     },
     body:JSON.stringify({
-      model:sceneAnalysisModel(env),
+      models,
+      provider:{allow_fallbacks:true,require_parameters:true},
       temperature:0.1,
-      max_tokens:textFocus?2800:1800,
-      response_format:{type:"json_schema",json_schema:{name:"mg4k_scene_lock_analysis",strict:true,schema}},
+      max_tokens:textFocus?1800:2200,
+      response_format:{type:"json_schema",json_schema:{name:textFocus?"mg4k_text_regions":"mg4k_scene_lock_analysis",strict:true,schema:textFocus?focusedSchema:schema}},
       messages:[
-        {role:"system",content:sceneAnalysisPrompt()+(textFocus?`\nTEXT LOCALIZATION PASS: prioritize exhaustive spatial detection of visible lettering, logos, numerals and signs. Inspect small distant lettering as carefully as foreground lettering. Return separate tight line/word/logo boxes, not one large box containing unrelated background. Coordinates refer to THIS supplied image or crop, not another image. Include a small margin around the complete glyph strokes; never invent a box. No text visible means [].`:"")},
+        {role:"system",content:textFocus?`You are a precise image text localization service. TEXT LOCALIZATION PASS: prioritize exhaustive spatial detection of visible lettering, logos, numerals and signs. Inspect small distant lettering as carefully as foreground lettering. Return separate tight line/word/logo boxes, not one large box containing unrelated background. Coordinates refer to THIS supplied image or crop, not another image. Include a small margin around the complete glyph strokes; never invent a box. No text visible means []. Return only the text_regions JSON property.`:sceneAnalysisPrompt()},
         {role:"user",content:[
           {type:"text",text:textFocus?"Locate every visible text line, word, logo and number in this image or crop. Report accurate normalized coordinates for text_regions.":"Analyze this SOURCE image and propose only the relevant LOCK controls and their initial levels."},
           {type:"image_url",image_url:{url:dataUrl}},
@@ -258,19 +261,23 @@ async function analyzeSceneWithOpenRouter(env, file, textFocus=false) {
     }),
   });
   const payload = await response.json().catch(()=>({}));
-  if (!response.ok) {
-    const detail = String(payload?.error?.message || payload?.error || `openrouter_http_${response.status}`).slice(0,300);
-    throw new Error("scene_analysis_failed:"+detail);
+  if (!response.ok || payload?.error || payload?.choices?.[0]?.finish_reason==="error") {
+    const err=payload?.error||payload?.choices?.[0]?.error||{};
+    const status=Number(response.status),code=String(err.code||status).replace(/[^a-zA-Z0-9_-]/g,"").slice(0,40),provider=String(err.metadata?.provider_name||payload?.provider||"unknown").replace(/[^a-zA-Z0-9 _.-]/g,"").slice(0,60);
+    console.warn("MG4K_SCENE_PROVIDER_ERROR",JSON.stringify({status,code,provider,models,textFocus}));
+    throw new Error("scene_analysis_failed:HTTP_"+status+"; code="+code+"; provider="+provider);
   }
   const text = openRouterMessageText(payload?.choices?.[0]?.message);
   let parsed;
   try { parsed = JSON.parse(text); } catch { throw new Error("scene_analysis_invalid_json"); }
+  if(textFocus&&(!Array.isArray(parsed?.text_regions)||(parsed.text_regions.length>0&&!validTextRegions(parsed.text_regions))))throw new Error("text_localization_invalid_coordinates");
   const result = sanitizeSceneAnalysis(parsed);
   const rawCost = payload?.usage?.cost;
   const cost = rawCost === null || rawCost === undefined ? null : Number(rawCost);
   return {
     ...result,
     model: String(payload?.model || sceneAnalysisModel(env)),
+    provider: String(payload?.provider || "").slice(0,80),
     analysis_cost_usd: Number.isFinite(cost) && cost >= 0 ? cost : null,
   };
 }
