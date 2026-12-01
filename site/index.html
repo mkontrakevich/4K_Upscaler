@@ -1545,7 +1545,7 @@ function confirmTextRegions(item){
    overlay.replaceChildren();
    if(view.value==="ocr"||view.value==="raw"){for(const b of (view.value==="raw"?rawOCRRegions:ocrRegions)){const q=document.createElementNS(overlay.namespaceURI,"polygon");q.setAttribute("points",(b.polygon||[[b[0],b[1]],[b[2],b[1]],[b[2],b[3]],[b[0],b[3]]]).map(p=>p.join(",")).join(" "));q.setAttribute("fill","rgba(0,255,170,.15)");q.setAttribute("stroke","#00ffaa");q.setAttribute("stroke-width","2");q.setAttribute("vector-effect","non-scaling-stroke");overlay.append(q)}}
    else masks.forEach((m,k)=>{const b=regions[k];if(!m?.reviewed)return;const c=document.createElement("canvas");c.width=m.w;c.height=m.h;c.getContext("2d").putImageData(new ImageData(m.preview,m.w,m.h),0,0);const im=document.createElementNS(overlay.namespaceURI,"image");for(const [key,v] of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1],preserveAspectRatio:"none",href:c.toDataURL("image/png")}))im.setAttribute(key,String(v));overlay.append(im)});
-   if(view.value==="ocr"||view.value==="raw"){for(const b of coverageFailures)overlay.append(rect(b));}
+   if(view.value==="ocr"||view.value==="raw"){for(const b of [...coverageFailures,...maskFailures])overlay.append(rect(b));}
    approve.disabled=encoding||searching||!scanComplete||!regions.length||invalid>0||masks.length!==regions.length;
    retry.disabled=encoding||searching||!img.naturalWidth;
    progress.hidden=!searching;
@@ -1663,6 +1663,12 @@ function confirmTextRegions(item){
     // review could only reject bad masks, not discover a wholly missed sign.
     const missing=await reviewCoverage(session,scanCount);
     invalid+=missing;
+    // One bounded automatic recovery pass. Existing successful OCR scans
+    // are reused, and no incomplete masks can reach generation.
+    if(invalid&&!detailPlan){
+     const extra=ocrMissingDetailCrops([...coverageFailures,...maskFailures]);
+     if(extra.length){detailPlan=extra;hint.textContent="Добираем непокрытые надписи: "+extra.length+" увеличенных фрагментов…";paint();return await scan();}
+    }
     scanComplete=true;
     hint.textContent=!regions.length?"OCR не обнаружил надписи. Выборочная генерация недоступна: повторите поиск или защитите весь кадр.":invalid?"OCR-областей: "+ocrRegions.length+". Не подтверждены маски/фрагменты кадра: "+invalid+". Жёлтые рамки — неполное покрытие. Повторить OCR-поиск — детальный добор именно этих фрагментов.":"OCR-областей: "+rawOCRRegions.length+". Строк: "+ocrRegions.length+". Масок: "+regions.length+". AI-контроль пройден; визуально проверьте все надписи.";
     log(invalid||!regions.length?"warn":"info","Автоматическая защита текста: областей "+regions.length+", неподтверждённых "+invalid+", исключено фона "+rejected);
