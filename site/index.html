@@ -1613,8 +1613,9 @@ function confirmTextRegions(item){
    const p=pointerPoint(e),last=activeStroke.points.at(-1);
    if(activeStroke.points.length<2048&&Math.hypot((p[0]-last[0])/activeStroke.rx,(p[1]-last[1])/activeStroke.ry)>.10){activeStroke.points.push(p);paintHints()}
   });
-  brushLayer.addEventListener("pointerup",e=>{if(activeStroke?.pointer!==e.pointerId)return;strokes.push(activeStroke);activeStroke=null;redoStrokes=[];markEdit()});
+  brushLayer.addEventListener("pointerup",e=>{if(activeStroke?.pointer!==e.pointerId)return;const p=pointerPoint(e);if(activeStroke.points.length<2048)activeStroke.points.push(p);strokes.push(activeStroke);activeStroke=null;redoStrokes=[];markEdit()});
   brushLayer.addEventListener("pointercancel",()=>{activeStroke=null;paintHints()});
+  brushLayer.addEventListener("lostpointercapture",()=>{if(activeStroke){activeStroke=null;paintHints()}});
   setEditMode("pan");
   const finish=value=>{if(settled)return;settled=true;controller?.abort();dlg.close();dlg.remove();resolve(value)};
   const approve=button(footer,"Подтвердить контуры",async()=>{if(!scanComplete||editsPending||invalid||!masks.length||masks.some(m=>!m?.reviewed)||encoding||searching)return;encoding=true;paint();try{const data=await encodeTextMasks(masks);finish({mode:"selective_text_lock",regions,mask:data})}catch(e){hint.textContent=String(e.message||e);encoding=false;paint()}});
@@ -1724,13 +1725,16 @@ function confirmTextRegions(item){
   async function refineHints(){
    if(searching||encoding||!editsPending||settled)return;
    searching=true;scanComplete=false;controller=new AbortController();progress.max=5;progress.value=0;paint();
+   let snapshot=null;
    try{
     if(!baseRegions){baseRegions=regions.map(b=>b.slice());baseMasks=masks.map(m=>m?{...m}:null)}
     const rr=[],mm=[];let unresolvedHints=0;
     for(let i=0;i<baseRegions.length;i++){
      const b=baseRegions[i],old=baseMasks[i];
      if(!old)continue;
-     const m=signEraseMask(old,signStrokeRaster(strokes,b,old.w,old.h,"erase"));
+     const omit=signStrokeRaster(strokes,b,old.w,old.h,"erase"),replace=signStrokeRaster(strokes,b,old.w,old.h,"add");
+     for(let k=0;k<omit.length;k++)omit[k]|=replace[k];
+     const m=signEraseMask(old,omit);
      if(m){rr.push(b);mm.push({...m})}
     }
     const aspect=img.naturalWidth/img.naturalHeight;
@@ -1741,14 +1745,14 @@ function confirmTextRegions(item){
      const m=segmentHint(b);if(m){rr.push(b);mm.push(m)}else{unresolvedHints++;rr.push(b);mm.push(null)}
     }
     if(rr.length>48)throw Error("Больше 48 областей. Объедините соседние подсказки или защитите весь кадр.");
-    regions=rr;masks=mm;invalid=unresolvedHints;editsPending=false;paint();
+    regions=rr;masks=mm;snapshot={regions:rr.slice(),masks:mm.map(m=>m?{...m}:null)};invalid=unresolvedHints;editsPending=false;paint();
     const session=await startCloudSession();
     await reviewMasks(session,true);
     progress.value=1;
     const missing=await reviewCoverage(session,1);
     invalid+=missing;scanComplete=true;
     hint.textContent=invalid?"Не подтверждены маски/фрагменты: "+invalid+". Уточните зелёной кистью или ластиком.":"Контуры проверены. Визуально проверьте весь текст и графику, затем подтвердите.";
-   }catch(e){if(!settled){editsPending=true;scanComplete=false;hint.textContent="Уточнение не завершено: "+String(e.message||e)+". Правки сохранены. Повторите уточнение.";log("warn","SIGN LOCK: "+String(e.message||e))}}
+   }catch(e){if(!settled){if(snapshot){regions=snapshot.regions;masks=snapshot.masks;}editsPending=true;scanComplete=false;hint.textContent="Уточнение не завершено: "+String(e.message||e)+". Правки сохранены. Повторите уточнение.";log("warn","SIGN LOCK: "+String(e.message||e))}}
    finally{if(!settled){searching=false;paint()}}
   }
   async function scan(){
