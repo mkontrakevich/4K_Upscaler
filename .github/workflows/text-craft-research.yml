@@ -1,0 +1,47 @@
+name: TEXT VISION — CRAFT character evidence
+on:
+  pull_request:
+    paths:
+      - 'research/text_stroke/**'
+      - '.github/workflows/text-craft-research.yml'
+permissions:
+  contents: read
+jobs:
+  craft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install research-only CPU runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y fonts-dejavu-core fonts-dejavu-extra
+          python -m pip install numpy==2.2.6 Pillow==11.3.0 opencv-python-headless==4.12.0.88 onnxruntime==1.23.2
+      - name: Verify coordinate transforms and character-only support
+        run: python research/text_stroke/run_craft.py --selftest
+      - name: Download pinned public ONNX conversion
+        run: |
+          mkdir -p /tmp/craft-model
+          curl --fail --location --silent --show-error --retry 2 --max-time 180 --max-filesize 120000000 'https://huggingface.co/inference4j/craft-mlt-25k/resolve/290e4d5e3abcaf319e20289816ae75532b4556a6/model.onnx' -o /tmp/craft-model/model.onnx
+          sha256sum /tmp/craft-model/model.onnx
+      - name: Generate the exact synthetic fixtures
+        run: python research/text_stroke/benchmark.py --selftest --generate /tmp/text-stroke-fixtures
+      - name: Run CRAFT detection and experimental mask
+        env:
+          OMP_NUM_THREADS: '2'
+        run: |
+          python research/text_stroke/run_craft.py --model /tmp/craft-model/model.onnx --manifest /tmp/text-stroke-fixtures/manifest.json --output /tmp/craft-results
+          python research/text_stroke/benchmark.py --manifest /tmp/text-stroke-fixtures/manifest.json --predictions /tmp/craft-results --output /tmp/craft-results/report.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-mask-craft
+          path: /tmp/craft-results
+          retention-days: 7
