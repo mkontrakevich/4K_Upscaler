@@ -1,0 +1,248 @@
+{
+  "schema_version": 1,
+  "source": {
+    "name": "загруженное11.png",
+    "sha256": "2a308e051676e4ad817d12db129f7a92ce0e7a4710db304ae4a2bbe90851a39c",
+    "width": 2048,
+    "height": 1041,
+    "provenance": "User-supplied panorama test raster; no source uploaded to GitHub."
+  },
+  "annotation": {
+    "kind": "human_visual_review_region_inventory",
+    "coordinate_space": "source_xyxy_pixels",
+    "scope": "Whole-frame legible text plus ambiguous candidates. Rectangles are review windows only, never masks or inference hints.",
+    "pixel_ground_truth_status": "pending_independent_pixel_annotation",
+    "acceptance_eligible": false,
+    "notes": "Small and occluded signs must not be reconstructed. Structural roof edge, wires, poles and rails are negative examples; decorative logos/stars/waves are a separate optional class."
+  },
+  "regions": [
+    {
+      "id": "roof_marins",
+      "label": "Marins",
+      "box": [
+        512,
+        218,
+        806,
+        289
+      ],
+      "status": "required"
+    },
+    {
+      "id": "roof_park",
+      "label": "Park",
+      "box": [
+        807,
+        215,
+        1002,
+        289
+      ],
+      "status": "required"
+    },
+    {
+      "id": "roof_hotel_script",
+      "label": "Hotel",
+      "box": [
+        1005,
+        216,
+        1235,
+        290
+      ],
+      "status": "required"
+    },
+    {
+      "id": "tower_hotel",
+      "label": "HOTEL",
+      "box": [
+        1400,
+        233,
+        1545,
+        266
+      ],
+      "status": "required"
+    },
+    {
+      "id": "facade_vkusno",
+      "label": "ВКУСНО — И ТОЧКА",
+      "box": [
+        322,
+        573,
+        409,
+        588
+      ],
+      "status": "required"
+    },
+    {
+      "id": "facade_shashlykoff",
+      "label": "ШашлыкоFF (partially occluded)",
+      "box": [
+        1018,
+        574,
+        1118,
+        598
+      ],
+      "status": "required"
+    },
+    {
+      "id": "facade_yellow",
+      "label": "жёлтая надпись, частично перекрытая деревом",
+      "box": [
+        1190,
+        599,
+        1353,
+        616
+      ],
+      "status": "required"
+    },
+    {
+      "id": "facade_24_7",
+      "label": "24/7",
+      "box": [
+        1353,
+        599,
+        1388,
+        615
+      ],
+      "status": "required"
+    },
+    {
+      "id": "car_delta",
+      "label": "DELTA",
+      "box": [
+        1662,
+        755,
+        1737,
+        781
+      ],
+      "status": "required"
+    },
+    {
+      "id": "facade_left_other",
+      "label": "мелкая вывеска рядом с круглым знаком",
+      "box": [
+        607,
+        556,
+        641,
+        577
+      ],
+      "status": "uncertain"
+    },
+    {
+      "id": "facade_central_left",
+      "label": "мелкая надпись на светлой полосе фасада",
+      "box": [
+        932,
+        577,
+        1010,
+        598
+      ],
+      "status": "uncertain"
+    },
+    {
+      "id": "facade_central_right",
+      "label": "надпись справа от ШашлыкоFF",
+      "box": [
+        1143,
+        576,
+        1185,
+        595
+      ],
+      "status": "uncertain"
+    },
+    {
+      "id": "facade_right_strip",
+      "label": "несколько мелких надписей на серой полосе",
+      "box": [
+        1580,
+        569,
+        1737,
+        590
+      ],
+      "status": "uncertain"
+    },
+    {
+      "id": "facade_right_dark_1",
+      "label": "надпись над витриной слева",
+      "box": [
+        1550,
+        599,
+        1615,
+        615
+      ],
+      "status": "uncertain"
+    },
+    {
+      "id": "facade_right_dark_2",
+      "label": "надпись над центральной витриной",
+      "box": [
+        1657,
+        599,
+        1735,
+        616
+      ],
+      "status": "uncertain"
+    },
+    {
+      "id": "facade_right_dark_3",
+      "label": "надпись над правой витриной",
+      "box": [
+        1830,
+        583,
+        1999,
+        605
+      ],
+      "status": "uncertain"
+    },
+    {
+      "id": "right_poster",
+      "label": "текст афиши справа",
+      "box": [
+        1915,
+        629,
+        2021,
+        677
+      ],
+      "status": "uncertain"
+    }
+  ],
+  "negative_review_windows": [
+    {
+      "id": "roof_edge",
+      "box": [
+        515,
+        303,
+        1237,
+        317
+      ],
+      "note": "roof cornice and supports; not letters"
+    },
+    {
+      "id": "sky_wire",
+      "box": [
+        363,
+        0,
+        515,
+        155
+      ],
+      "note": "wire; not text"
+    },
+    {
+      "id": "tower_roof_edge",
+      "box": [
+        1380,
+        269,
+        1553,
+        282
+      ],
+      "note": "edge of roof; not text"
+    }
+  ],
+  "criteria": {
+    "required_sign_recall": 1,
+    "foreground_precision": 0.98,
+    "foreground_recall": 0.98,
+    "structural_false_positive_pixels": 0,
+    "per_sign_results_required": true,
+    "unresolved_regions_must_report": true,
+    "synthetic_only_cannot_pass": true
+  }
+}
