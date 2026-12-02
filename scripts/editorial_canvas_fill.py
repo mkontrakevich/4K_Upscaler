@@ -25,11 +25,22 @@ def mask_from_proof(rgb,plan):
     valid=cv2.warpPerspective(np.ones((h,w),np.uint8),H,(w,h),flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=0)
     missing=valid==0
     fraction=float(missing.mean())
-    require(0<fraction<=.45 and abs(fraction-plan["background_fraction"])<.000002,"canvas_mask_fraction_mismatch")
+    require(0<fraction<=.45 and abs(fraction-plan["background_fraction"])<.00000005,"canvas_mask_fraction_mismatch")
     for y in range(0,h,128):
         r=rgb[y:y+128];m=missing[y:y+128]
         require(not np.any(r[m]!=GRAY),"canvas_mask_intersects_original_pixels")
+    if plan.get("mask_sha256"):
+        require(hashlib.sha256(valid.tobytes()).hexdigest()==plan["mask_sha256"],"canvas_mask_sha_mismatch")
     return missing
+
+def preflight(master,plan):
+    require(sha(master)==plan["master_sha256"],"parent_master_sha_mismatch")
+    with tifffile.TiffFile(master) as f:
+        require(len(f.pages)==1 and f.pages[0].dtype==np.uint16 and f.pages[0].photometric.name=="RGB","invalid_master_TIFF")
+        require(f.pages[0].shape==(plan["height"],plan["width"],3) and plan["width"]*plan["height"]<=50_000_000,"invalid_master_dimensions")
+        rgb=f.pages[0].asarray()
+    m=mask_from_proof(rgb,plan)
+    return {"mask_verified":True,"background_fraction":float(m.mean())}
 
 def proxy(image,max_edge=1600):
     h,w=image.shape[:2];s=min(1.,max_edge/max(h,w))
@@ -104,15 +115,18 @@ def complete(master,donor,plan,out):
     require(before<=38,"donor_boundary_color_or_structure_mismatch")
     # Full-resolution output: exact original TIFF sample values outside mask.
     resized=cv2.resize(d,(w,h),interpolation=cv2.INTER_CUBIC)
-    adjustment=cv2.resize(offsets,(w,h),interpolation=cv2.INTER_LINEAR)
     result=rgb.copy()
     for y in range(0,h,128):
         m=missing[y:y+128]
-        pix=np.clip(resized[y:y+128].astype(np.float32)+adjustment[y:y+128],0,255)/255.
+        # Remap only this strip of the low-resolution correction field.
+        mx=np.tile((np.arange(w,dtype=np.float32)+.5)*pw/w-.5,(m.shape[0],1))
+        my=np.broadcast_to(((np.arange(y,y+m.shape[0],dtype=np.float32)+.5)*ph/h-.5)[:,None],mx.shape).copy()
+        adjust=cv2.remap(offsets,mx,my,cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
+        pix=np.clip(resized[y:y+128].astype(np.float32)+adjust,0,255)/255.
         if kind=="CAMERA_RAW":pix=np.clip(pix**2.2*white/.96,0,1)
         vals=np.uint16(np.rint(pix*65535))
         result[y:y+128][m]=vals[m]
-    del adjustment,resized
+    del resized
     protected_hash=hashlib.sha256();result_hash=hashlib.sha256();remaining=0;changed=0
     for y in range(0,h,128):
         m=missing[y:y+128];a=rgb[y:y+128];b=result[y:y+128]
