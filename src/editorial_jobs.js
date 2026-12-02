@@ -57,6 +57,8 @@ async function verifiedTech(env,job) {
   const sourceKind=String(q?.source_kind||"RASTER");
   const expected=key(job.job_id,"technical/master16.tif");
   const geom=job.correction_plan?.type==="GEOMETRY_FACADE_QUAD_V1";
+  const parentPhoto=job.correction_plan?.photometric_policy==="EXPLICIT_PARENT_MASTER_V2";
+  const parentSpatial=parentPhoto&&job.correction_plan.parent_context?.geometry!=="IDENTITY_NO_CORRECTION";
   const ao=q.auto_optics_correction,ag=q.auto_geometry_correction;
   const ap=q.auto_vertical_perspective_correction,ph=q.auto_photometric_correction;
   const opticsDistortion=ao?.distortion, opticsCA=ao?.chromatic_aberration, opticsVignette=ao?.vignetting;
@@ -84,7 +86,7 @@ async function verifiedTech(env,job) {
      (geom?
        (q.qa_checks?.GEOMETRY_TRANSFORM_EVIDENCED!=="PASS"||
         q.qa_checks?.GEOMETRY_UNCHANGED!=="NOT_APPLICABLE"):
-       autoSpatial?
+       (autoSpatial||parentSpatial)?
        (q.qa_checks?.GEOMETRY_TRANSFORM_EVIDENCED!=="PASS"||
         q.qa_checks?.GEOMETRY_UNCHANGED!=="NOT_APPLICABLE"):
        q.qa_checks?.GEOMETRY_UNCHANGED!=="PASS")||
@@ -204,7 +206,14 @@ async function verifiedTech(env,job) {
                q.correction.max_normalized_displacement>.18))||
        q.correction?.generative_processing!==false
      ))||
-     q.geometry!==(geom?"CONTROLLED_PROJECTIVE_WARP":
+     (parentPhoto&&(q.correction?.photometric_policy!=="EXPLICIT_PARENT_MASTER_V2"||
+       q.correction?.geometry_reference!=="VERIFIED_PARENT_MASTER"||
+       JSON.stringify(q.correction?.photometric_parameters)!==JSON.stringify(job.correction_plan.photometric_parameters)||
+       !Number.isFinite(q.correction?.clipped_pixel_fraction)||q.correction.clipped_pixel_fraction>.001||
+       !Number.isFinite(q.correction?.new_black_fraction)||q.correction.new_black_fraction>.001||
+       q.parent_input_sha256!==job.correction_plan.parent_master_sha256||
+       q.width!==job.correction_plan.parent_context.width||q.height!==job.correction_plan.parent_context.height))||
+     q.geometry!==(parentPhoto?job.correction_plan.parent_context.geometry:geom?"CONTROLLED_PROJECTIVE_WARP":
         autoPerspective?"AUTO_VERTICAL_PERSPECTIVE_CORRECTION":
         autoRoll?"AUTO_CAMERA_ROLL_CORRECTION":
         autoOptics?"AUTO_LENS_PROFILE_CORRECTION":"IDENTITY_NO_CORRECTION")||
@@ -531,7 +540,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     // A frontal return must actually invoke the two-axis facade solver, not rerun an identical automatic pass.
     const front=a.q.auto_geometry_analysis?.scene?.intent==="FRONT_CANDIDATE";
     path=geometry?(front?"/api/editorial/job/rework/geometry":canGeometryRetry(job,a)?"/api/editorial/job/auto-geometry":"/api/editorial/job/rework/geometry"):"/api/editorial/job/rework/auto";
-    request=new Request(request.url,{method:"POST",headers:request.headers,body:JSON.stringify({anchor_mode:"AUTO_FRONT",frontality_requested:true})});
+    request=new Request(request.url,{method:"POST",headers:request.headers,body:JSON.stringify({anchor_mode:"AUTO_FRONT",frontality_requested:true,photometric_parameters:input.photometric_parameters})});
   }
 
   if(path==="/api/editorial/job/status"&&method==="GET")return json(state(job,a));
@@ -810,14 +819,31 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       return json({error:"free_technical_workflow_missing"},503);
     const version=(job.revision_num||1)+1;
     if(version>12)return json({error:"revision_limit_reached"},409);
+    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
+    const params=input?.photometric_parameters,cats=a.d.categories;
+    const valid=(x,lo,hi)=>typeof x==="number"&&Number.isFinite(x)&&x>=lo&&x<=hi;
+    if(!params||typeof params!=="object"||Array.isArray(params)||Object.keys(params).length!==cats.length||
+       Object.keys(params).some(k=>!cats.includes(k))||
+       (cats.includes("exposure")&&(!valid(params.exposure,-.65,.65)||Math.abs(params.exposure)<.05))||
+       (cats.includes("color")&&(!Array.isArray(params.color)||params.color.length!==3||!params.color.every(x=>valid(x,.92,1.08))||Math.max(...params.color.map(x=>Math.abs(x-1)))<.009999)))
+      return json({error:"explicit_photometric_parameters_required",message:"Укажите ненулевую экспокоррекцию в пределах ±0,65 EV и/или коэффициенты RGB 0,92–1,08."},422);
+    const parent=a.q;
+    if(measuredGeometryHold(parent))return json({error:"geometry_review_required_first",message:"Сначала исправьте геометрию мастера."},409);
+    const context={source_kind:parent.source_kind,source_signal_bits:parent.source_signal_bits,
+      width:parent.width,height:parent.height,geometry:parent.geometry,
+      raw_decoder:parent.raw_decoder||null,raw_camera_white_balance:parent.raw_camera_white_balance||null,
+      base_color_management:parent.base_color_management||null,
+      source_preview_sha256:parent.source_preview_sha256||null,source_preview_bytes:parent.source_preview_bytes||null,
+      display_white:parent.display_white||null};
     const noteHash=await hash(new TextEncoder().encode(a.d.note));
     const plan={schema:1,type:"DETERMINISTIC_TECH_REWORK",
       parent_job_id:id,parent_master_sha256:a.d.master_sha256,
       remarks_sha256:noteHash,categories:[...a.d.categories],
       HDR_allowed:false,geometry_transform:"IDENTITY",
-      allowed_algorithm:"BOUNDED_GLOBAL_PHOTOMETRY",human_approval_required:true};
-    // V2 derives its pixels from the same original immutable source. This is
-    // NOT a second user upload; only the corrected technical output differs.
+      allowed_algorithm:"BOUNDED_GLOBAL_PHOTOMETRY",human_approval_required:true,
+      photometric_policy:"EXPLICIT_PARENT_MASTER_V2",photometric_parameters:params,
+      parent_context:context,parent_master_bytes:parent.master_bytes,original_source_sha256:job.source_sha256};
+    // The verified parent TIFF is the pixel input; retain immutable original lineage.
     const child=await createEditorialIntakeJob(env,{id:job.owner_session_id},{
       filename:job.filename,mime:job.mime,source_key:job.source_key,
       source_sha256:job.source_sha256,bytes:job.source_bytes,
