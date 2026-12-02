@@ -24,6 +24,7 @@ PREVIEWS={}
 MUTEX=threading.RLock()
 PROCESS_SLOT=threading.Lock()
 MAX_SOURCE=90*1024*1024
+MAX_PARENT_TIFF=480_000_000+1024*1024
 
 def _path(job_id: str)->Path:
     return ROOT/job_id
@@ -52,11 +53,19 @@ def _start_worker(job_id: str,filename: str,expected_sha: str)->None:
             _set(job_id,status="PROCESSING",stage="technical_master",progress=20)
             jobdir=_path(job_id)
             source=jobdir/"source"
-            if not source.is_file() or hashlib.sha256(source.read_bytes()).hexdigest()!=expected_sha:
-                raise ValueError("source_sha256_mismatch")
+            if not source.is_file():raise ValueError("source_missing")
+            digest=hashlib.sha256()
+            with source.open("rb") as f:
+                for block in iter(lambda:f.read(1024*1024),b""):digest.update(block)
+            if digest.hexdigest()!=expected_sha:raise ValueError("source_sha256_mismatch")
+            correction_path=jobdir/"correction-plan.json"
+            plan=json.loads(correction_path.read_text(encoding="utf-8")) if correction_path.exists() else {}
+            parent_photo=plan.get("photometric_policy")=="EXPLICIT_PARENT_MASTER_V2"
+            original_sha=plan.get("original_source_sha256") if parent_photo else expected_sha
+            if not SHA.fullmatch(str(original_sha or "")):raise ValueError("original_source_sha256_invalid")
             script=Path(__file__).resolve().parent/"scripts"/"editorial_raster_technical_master.py"
             cmd=[sys.executable,str(script),"--input",str(source),"--out",str(jobdir/"technical"),
-                 "--job-id",job_id,"--source-sha256",expected_sha,"--progress-path",str(jobdir/"progress.json")]
+                 "--job-id",job_id,"--source-sha256",original_sha,"--progress-path",str(jobdir/"progress.json")]
             correction_path=jobdir/"correction-plan.json"
             if correction_path.exists():
                 cmd+=["--correction-plan",str(correction_path)]
@@ -69,7 +78,7 @@ def _start_worker(job_id: str,filename: str,expected_sha: str)->None:
             qa=json.loads((jobdir/"technical"/"qa.json").read_text(encoding="utf-8"))
             if qa.get("technical_status")!="TECHNICAL_QA_PASS" or qa.get("HDR_applied") is not False or qa.get("master_bit_depth")!=16:
                 raise RuntimeError("technical_qa_failed")
-            if qa.get("job_id")!=job_id or qa.get("source_sha256")!=expected_sha:
+            if qa.get("job_id")!=job_id or qa.get("source_sha256")!=original_sha or (parent_photo and qa.get("parent_input_sha256")!=expected_sha):
                 raise RuntimeError("technical_lineage_failed")
             if correction_path.exists():
                 p=json.loads(correction_path.read_text(encoding="utf-8"))
@@ -277,7 +286,11 @@ def route(handler,method:str)->bool:
         return True
     length=int(handler.headers.get("content-length") or handler.headers.get("x-mg4k-source-size") or 0)
     source_sha=str(handler.headers.get("x-source-sha256") or "").lower()
-    if not SHA.fullmatch(source_sha) or length<10000 or length>MAX_SOURCE:
+    parent_photo=bool(plan and plan.get("photometric_policy")=="EXPLICIT_PARENT_MASTER_V2")
+    if parent_photo and (plan.get("type")!="DETERMINISTIC_TECH_REWORK" or source_sha!=plan.get("parent_master_sha256") or length!=plan.get("parent_master_bytes") or not SHA.fullmatch(str(plan.get("original_source_sha256") or "")) or handler.headers.get("content-type")!="image/tiff"):
+        _json(handler,400,{"error":"parent_master_input_contract_invalid"})
+        return True
+    if not SHA.fullmatch(source_sha) or length<10000 or length>(MAX_PARENT_TIFF if parent_photo else MAX_SOURCE):
         _json(handler,400,{"error":"invalid_source_integrity_or_length"})
         return True
     with MUTEX:
