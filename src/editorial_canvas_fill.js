@@ -50,18 +50,66 @@ export async function readCanvasState(env,job){
     h(m.checksums?.sha256||new ArrayBuffer(0))===proof.output_sha256&&h(v.checksums?.sha256||new ArrayBuffer(0))===proof.preview_sha256);
  }
  const integrityHold=s?.status==="AWAITING_HUMAN_QA"&&!verified;
+ const retryState=["HOLD","FAILED"].includes(s?.status);
+ let savedDonor=null;
+ try{if(retryState)savedDonor=await storedDonor(b,r)|| (ID.test(request.reuse_donor_run_id||"")?await storedDonor(b,root(job.job_id,request.reuse_donor_run_id)):null)}catch{}
+ const providerDispatched=!!(await b.head(r+"provider-dispatched.json"));
+ // Only transient infrastructure failures benefit from recompositing identical bytes.
+ const canResume=!!(savedDonor&&retryState&&/^(CANVAS_(PROCESSOR|TRANSFER|OUTPUT|INPUT_SHA|MASK_PREFLIGHT|PROOF)|WORKFLOW_DISPATCH|.*(?:timeout|fetch failed|network|connection|reset|R2))/i.test(s?.error||"")&&!/DECODE|FORMAT|MIME|DONOR_ALIGNMENT/i.test(s?.error||""));
+ const reuseRun=canResume?(savedDonor.key.startsWith(r)?current.run_id:request.reuse_donor_run_id):null;
  const decision=verified&&d?.output_sha256===proof.output_sha256&&["APPROVED","REJECTED"].includes(d.decision)?d.decision:null;
  return {run_id:current.run_id,master_sha256:request.master_sha256,status:integrityHold?"HOLD":s?.status||"QUEUED",stage:integrityHold?"integrity_hold":s?.stage||"dispatch",
   progress:integrityHold?null:s?.progress??null,error:integrityHold?"CANVAS_OUTPUT_INTEGRITY_HOLD":s?.error||null,decision,proof:verified?proof:null,
   can_preview:!!verified,can_download:verified&&decision==="APPROVED",
-  can_review:verified&&!decision,can_retry:!integrityHold&&(["HOLD","FAILED"].includes(s?.status)||decision==="REJECTED"),
+  can_review:verified&&!decision,can_retry:!integrityHold&&(retryState||decision==="REJECTED"),
+  donor_saved:!!savedDonor,provider_dispatched:providerDispatched,can_resume:canResume,reuse_donor_run_id:reuseRun,
   active:!s||["QUEUED","PROCESSING"].includes(s.status)};
 }
 const aspect=(w,h)=>["1:1","2:3","3:2","3:4","4:3","4:5","5:4","9:16","16:9","21:9"].map(s=>{
  const [a,b]=s.split(":").map(Number);return [s,Math.abs(Math.log((a/b)/(w/h)))]
 }).sort((a,b)=>a[1]-b[1])[0];
 function base64(buf){let s="";const a=new Uint8Array(buf);for(let i=0;i<a.length;i+=32768)s+=String.fromCharCode(...a.subarray(i,i+32768));return btoa(s)}
+const DONOR_FORMATS=new Set(["image/png","image/jpeg","image/webp"]);
+const MAX_PROVIDER_BASE64=24*1024*1024;
+export function sniffCanvasImage(bytes){
+ if(bytes.length>=24&&[137,80,78,71,13,10,26,10].every((v,i)=>bytes[i]===v))return "image/png";
+ if(bytes.length>=4&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255)return "image/jpeg";
+ if(bytes.length>=16&&String.fromCharCode(...bytes.subarray(0,4))==="RIFF"&&String.fromCharCode(...bytes.subarray(8,12))==="WEBP")return "image/webp";
+ return null;
+}
+export function decodeCanvasImage(value){
+ if(typeof value!=="string"||value.length>MAX_PROVIDER_BASE64+128)throw Error("CANVAS_PROVIDER_IMAGE_INVALID");
+ let s=value.trim(),declared=null;
+ if(s.startsWith("data:")){
+  const m=/^data:([^;,]+);base64,/i.exec(s);
+  if(!m)throw Error("CANVAS_PROVIDER_IMAGE_DECODE_FAILED");
+  declared=m[1].toLowerCase();s=s.slice(m[0].length);
+  if(!DONOR_FORMATS.has(declared))throw Error("CANVAS_PROVIDER_UNSUPPORTED_IMAGE_FORMAT");
+ }
+ s=s.replace(/\s/g,"");
+ if(s.length<1000||s.length>MAX_PROVIDER_BASE64)throw Error("CANVAS_PROVIDER_IMAGE_INVALID");
+ let decoded;try{decoded=atob(s)}catch{throw Error("CANVAS_PROVIDER_IMAGE_DECODE_FAILED")}
+ const bytes=new Uint8Array(decoded.length);for(let i=0;i<decoded.length;i++)bytes[i]=decoded.charCodeAt(i);
+ const mime=sniffCanvasImage(bytes);
+ if(!mime)throw Error("CANVAS_PROVIDER_UNSUPPORTED_IMAGE_FORMAT");
+ if(declared&&declared!==mime)throw Error("CANVAS_PROVIDER_IMAGE_MIME_MISMATCH");
+ return {bytes,mime};
+}
+async function storedDonor(b,r){
+ for(const file of ["donor.bin","donor.png"]){
+  const o=await b.head(r+file);
+  if(!o)continue;
+  const mime=o.httpMetadata?.contentType,sha256=o.customMetadata?.sha256;
+  if(!DONOR_FORMATS.has(mime)||!SHA.test(sha256||"")||o.size<750||o.size>18*1024*1024||
+     h(o.checksums?.sha256||new ArrayBuffer(0))!==sha256)throw Error("CANVAS_STORED_DONOR_INTEGRITY_HOLD");
+  return {sha256,size:o.size,mime,key:r+file};
+ }
+ return null;
+}
+export async function recoverCanvasDonor(env,id,run){return storedDonor(env.TROPICANA_EDITORIAL_R2,root(id,run))}
 async function generate(env,b,r,plan,id){
+ // Re-use the exact previously persisted response before checking credits or making a POST.
+ const existing=await storedDonor(b,r);if(existing)return existing;
  const preview=await b.get("tropicana-park/editorial-jobs/"+id+"/technical/fullres-preview.jpg");
  if(!preview||preview.size!==plan.preview_bytes||preview.size>16*1024*1024||h(preview.checksums?.sha256||new ArrayBuffer(0))!==plan.preview_sha256)throw Error("preview_integrity_HOLD");
  const ratio=aspect(plan.width,plan.height);
@@ -73,8 +121,6 @@ async function generate(env,b,r,plan,id){
   if([401,402,403].includes(c.status))throw Error("PROVIDER_CREDIT_OR_AUTH_HOLD_"+c.status);
   if(c.ok){const v=(await c.json()).data;if(v?.is_free_tier===true||(typeof v?.limit_remaining==="number"&&v.limit_remaining<.50))throw Error("PROVIDER_CREDIT_OR_AUTH_HOLD_402")}
  }catch(e){if(String(e.message).startsWith("PROVIDER_CREDIT_OR_AUTH_HOLD"))throw e;}
- const existing=await b.head(r+"donor.png");
- if(existing)return {sha256:existing.customMetadata?.sha256,size:existing.size};
  const marked=await putJSON(b,r+"provider-dispatched.json",{model:MODEL,at:new Date().toISOString()},{onlyIf:new Headers({"If-None-Match":"*"})});
  if(!marked)throw Error("PAID_REQUEST_ALREADY_DISPATCHED_NO_AUTOMATIC_RETRY");
  await state(b,r,{status:"PROCESSING",stage:"generation",progress:25});
@@ -86,14 +132,19 @@ async function generate(env,b,r,plan,id){
  if(!response.ok)throw Error("CANVAS_PROVIDER_HTTP_"+response.status);
  const v=await response.json();
  if(v.model&&v.model!==MODEL)throw Error("CANVAS_PROVIDER_MODEL_MISMATCH");
- const s=v.data?.[0]?.b64_json;
- if(typeof s!=="string"||s.length<1000||s.length>24*1024*1024)throw Error("CANVAS_PROVIDER_IMAGE_INVALID");
- const decoded=atob(s),bytes=new Uint8Array(decoded.length);for(let i=0;i<decoded.length;i++)bytes[i]=decoded.charCodeAt(i);
- if(bytes[0]!==137||bytes[1]!==80||bytes[2]!==78||bytes[3]!==71)throw Error("CANVAS_PROVIDER_NOT_PNG");
- const digest=await hash(bytes);
- await b.put(r+"donor.png",bytes,{sha256:fromHex(digest),httpMetadata:{contentType:"image/png"},customMetadata:{sha256:digest,model:MODEL}});
- await putJSON(b,r+"provider-result.json",{model:MODEL,sha256:digest,bytes:bytes.length,cost_usd:typeof v.usage?.cost==="number"?v.usage.cost:null});
- return {sha256:digest,size:bytes.length};
+ // Persist safe metadata even if the image response cannot be decoded. Never log base64 or credentials.
+ const metadata={model:MODEL,provider_response_id:typeof v.id==="string"?v.id.slice(0,180):null,
+  cost_usd:typeof v.usage?.cost==="number"?v.usage.cost:null};
+ const value=v.data?.[0]?.b64_json??v.data?.[0]?.url;
+ let decoded;
+ try{decoded=decodeCanvasImage(value)}
+ catch(e){await putJSON(b,r+"provider-result.json",{...metadata,status:"IMAGE_REJECTED",error:String(e.message||e),base64_chars:typeof value==="string"?value.length:null});throw e}
+ const {bytes,mime}=decoded,digest=await hash(bytes);
+ // Keep ORIGINAL received bytes, no lossy transcoding and no dependence on file suffix.
+ // The technical compositor decodes PNG/JPEG/WebP to the same RGB raster in memory.
+ await b.put(r+"donor.bin",bytes,{sha256:fromHex(digest),httpMetadata:{contentType:mime},customMetadata:{sha256:digest,model:MODEL}});
+ await putJSON(b,r+"provider-result.json",{...metadata,status:"IMAGE_STORED",mime,sha256:digest,bytes:bytes.length});
+ return {sha256:digest,size:bytes.length,mime,key:r+"donor.bin"};
 }
 async function send(c,b,run,action,key,digest,size,headers={}){
  const obj=await b.get(key);
@@ -121,7 +172,11 @@ export async function runCanvasFill(env,id,run,step,processor){
     job=await json(b,"tropicana-park/editorial-jobs/"+id+"/job.json"),decision=await json(b,"tropicana-park/editorial-jobs/"+id+"/technical/decision.json");
    const expected=canvasPlan(qa,job||{});
    if(current?.run_id!==run||!p||!expected||JSON.stringify(expected)!==JSON.stringify(Object.fromEntries(Object.keys(expected).map(k=>[k,p[k]])))||
-      p.paid_confirmed!==true||decision?.decision!=="APPROVED"||decision.master_sha256!==p.master_sha256)throw Error("CANVAS_REQUEST_OR_APPROVAL_HOLD");
+      (p.paid_confirmed!==true&&!ID.test(p.reuse_donor_run_id||""))||decision?.decision!=="APPROVED"||decision.master_sha256!==p.master_sha256)throw Error("CANVAS_REQUEST_OR_APPROVAL_HOLD");
+   if(p.reuse_donor_run_id){
+    const previous=await json(b,root(id,p.reuse_donor_run_id)+"request.json");
+    if(!previous||previous.master_sha256!==p.master_sha256||!(await storedDonor(b,root(id,p.reuse_donor_run_id))))throw Error("CANVAS_REUSE_DONOR_HOLD");
+   }
    return p;
   });
   // Verify new container support and verified TIFF BEFORE spending credits.
@@ -139,11 +194,17 @@ export async function runCanvasFill(env,id,run,step,processor){
   const donor=await step.do("canvas-single-paid-generation",{retries:{limit:0,delay:"1 second"},timeout:"5 minutes"},async()=>{
    const current=await json(b,"tropicana-park/editorial-jobs/"+id+"/canvas-fill/current.json");
    if(current?.run_id!==run)throw Error("CANVAS_ATTEMPT_SUPERSEDED");
+   if(plan.reuse_donor_run_id){
+    const saved=await storedDonor(b,root(id,plan.reuse_donor_run_id));
+    if(!saved)throw Error("CANVAS_REUSE_DONOR_HOLD");
+    await putJSON(b,r+"provider-result.json",{status:"REUSED_SAVED_DONOR",sha256:saved.sha256,mime:saved.mime,bytes:saved.size,source_run_id:plan.reuse_donor_run_id,new_paid_request:false});
+    return saved;
+   }
    return generate(env,b,r,plan,id);
   });
   await step.do("canvas-transfer-donor", {retries:{limit:0,delay:"1 second"}},async()=>{
    await state(b,r,{status:"PROCESSING",stage:"masked_composition",progress:65});
-   const c=await processor(env);return send(c,b,run,"donor",r+"donor.png",donor.sha256,donor.size);
+   const c=await processor(env);return send(c,b,run,"donor",donor.key,donor.sha256,donor.size,{"content-type":donor.mime});
   });
   let proof=null;
   for(let n=0;n<96;n++){
