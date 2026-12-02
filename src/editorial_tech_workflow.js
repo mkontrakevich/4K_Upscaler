@@ -156,6 +156,17 @@ async function proof(env,id,job){
        !Number.isFinite(ap?.invalid_border_fraction)||ap.invalid_border_fraction>.00002||
        !Number.isFinite(ap?.max_corner_drift_fraction)||ap.max_corner_drift_fraction>.19||
        !Number.isFinite(ap?.vertical_residual_after_deg)||Math.abs(ap.vertical_residual_after_deg)>.45||
+       (ap?.facade_frontality_changed===true&&(
+         ap.frontality_review?.status!=="APPLIED"||
+         ap.frontality_review?.intent!=="FRONT_CANDIDATE"||
+         ap.frontality_review?.after?.status!=="NO_CHANGE_NEEDED"||
+         !Number.isFinite(ap.frontality_review?.before?.p90_deg)||
+         !Number.isFinite(ap.frontality_review?.after?.p90_deg)||
+         ap.frontality_review.after.p90_deg>.30||
+         ap.frontality_review.after.p90_deg>=ap.frontality_review.before.p90_deg*.75||
+         ap.horizontal_depth_preserved_by_design!==false||
+         !ap.operations?.some(op=>op.op==="POST_VERTICAL_FRONT_ALIGNMENT")
+       ))||
        !Number.isFinite(ap?.changed_mean_absolute_fraction)||ap.changed_mean_absolute_fraction<.002||
        !Array.isArray(ap?.operations)||ap.operations.length===0
      ))||
