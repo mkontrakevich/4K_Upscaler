@@ -72,7 +72,10 @@ def prepare_reference(master,plan,out):
         white=max(float(np.percentile(positive,99.5))/65535,1/65535) if positive.size else 1.
         del positive
     ratio,(gw,gh)=native_grid(plan["width"],plan["height"])
-    ref=cv2.resize(display8(rgb,kind,white),(gw,gh),interpolation=cv2.INTER_AREA if gw<=rgb.shape[1] and gh<=rgb.shape[0] else cv2.INTER_CUBIC)
+    ref16=cv2.resize(rgb,(gw,gh),interpolation=cv2.INTER_AREA if gw<=rgb.shape[1] and gh<=rgb.shape[0] else cv2.INTER_CUBIC)
+    del rgb
+    ref=display8(ref16,kind,white)
+    del ref16
     m=cv2.resize(missing.astype(np.uint8),(gw,gh),interpolation=cv2.INTER_NEAREST)>0
     ref[m]=128
     require(cv2.imwrite(str(out),ref[:,:,::-1],[cv2.IMWRITE_JPEG_QUALITY,94]),"canvas_reference_encode_failed")
@@ -123,6 +126,33 @@ def donor_sampling_maps(mx,my,A,pw,ph,dw,dh):
     sy=(my+dy*edge+.5)*dh/ph-.5
     return sx.astype(np.float32),sy.astype(np.float32)
 
+def seam_overlap_qa(source,donor,missing):
+    """Measure residual displacements close to the mask, not just global alignment."""
+    a=cv2.cvtColor(source,cv2.COLOR_RGB2GRAY)
+    b=cv2.cvtColor(donor,cv2.COLOR_RGB2GRAY)
+    h,w=a.shape
+    inner=cv2.distanceTransform((~missing).astype(np.uint8),cv2.DIST_L2,5)
+    shifts=[];evidence=0
+    radius,search=7,6
+    for y in range(16,h-16,16):
+        for x in range(16,w-16,16):
+            if not 14<=inner[y,x]<=55:continue
+            t=a[y-radius:y+radius+1,x-radius:x+radius+1]
+            if float(t.std())<8:continue
+            r=b[y-radius-search:y+radius+search+1,x-radius-search:x+radius+search+1]
+            corr=cv2.matchTemplate(r,t,cv2.TM_CCOEFF_NORMED)
+            base=float(corr[search,search])
+            _,peak,_,pos=cv2.minMaxLoc(corr)
+            if not np.isfinite(peak) or peak<.88:continue
+            evidence+=1
+            if base>=.92 or peak-base<.07:shifts.append(0.);continue
+            dx,dy=pos[0]-search,pos[1]-search
+            shifts.append(float(np.hypot(dx,dy)))
+    bad=sum(x>3. for x in shifts)
+    # A few repetitive textures can have ambiguous peaks; require several agreeing defects.
+    require(bad<3 or bad/max(1,evidence)<=.12,"canvas_seam_local_residual_hold")
+    return {"policy":"SEAM_OVERLAP_QA_V1","evidence_patches":evidence,"offset_p90_proxy_px":float(np.quantile(shifts,.90)) if shifts else None,"unresolved_patches":bad}
+
 def complete(master,donor,plan,out):
     out.mkdir(parents=True,exist_ok=True)
     require(sha(master)==plan["master_sha256"],"parent_master_sha_mismatch")
@@ -138,7 +168,8 @@ def complete(master,donor,plan,out):
     normalized=out/"donor.png"
     require(cv2.imwrite(str(normalized),d),"donor_png_normalization_failed")
     dh,dw=d.shape[:2]
-    require(abs((dw/dh)/(w/h)-1)<.012,"donor_aspect_ratio_mismatch")
+    _,(gw,gh)=native_grid(w,h)
+    require(min(abs((dw/dh)/(w/h)-1),abs((dw/dh)/(gw/gh)-1))<.012,"donor_aspect_ratio_mismatch")
     d=cv2.cvtColor(d,cv2.COLOR_BGR2RGB)
     kind=plan["source_kind"];white=None
     if kind=="CAMERA_RAW":
@@ -155,18 +186,24 @@ def complete(master,donor,plan,out):
         gx,gy=np.meshgrid(np.arange(pw,dtype=np.float32),np.arange(ph,dtype=np.float32))
         sx,sy=donor_sampling_maps(gx,gy,A,pw,ph,dw,dh)
         dp=cv2.remap(d,sx,sy,cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
+    seam_qa=seam_overlap_qa(s,dp,mp)
     # Local, smoothly decaying color adaptation on the generated side ONLY.
     # Compare source and donor in a narrow strip just inside real image.
     inner=cv2.distanceTransform((~mp).astype(np.uint8),cv2.DIST_L2,5)
     band=((inner>=3)&(inner<=22)&(~mp)).astype(np.float32)
     delta=s.astype(np.float32)-dp.astype(np.float32)
-    denom=cv2.GaussianBlur(band,(0,0),12)
-    residual=np.stack([cv2.GaussianBlur(delta[:,:,i]*band,(0,0),12)/np.maximum(denom,1e-5) for i in range(3)],axis=2)
+    # Estimate low-frequency tone from the nearest reliable source pixels,
+    # weighting down high-contrast architecture so displaced edges do not create halos.
+    g=cv2.cvtColor(s,cv2.COLOR_RGB2GRAY).astype(np.float32)
+    grad=cv2.magnitude(cv2.Sobel(g,cv2.CV_32F,1,0),cv2.Sobel(g,cv2.CV_32F,0,1))
+    weight=band*np.exp(-inner/10.)/(1.+grad/60.)
+    denom=cv2.GaussianBlur(weight,(0,0),9)
+    residual=np.stack([cv2.GaussianBlur(delta[:,:,i]*weight,(0,0),9)/np.maximum(denom,1e-5) for i in range(3)],axis=2)
     # Propagate the nearest valid boundary correction, decaying outwards.
     dist,labels=cv2.distanceTransformWithLabels(mp.astype(np.uint8),cv2.DIST_L2,5,labelType=cv2.DIST_LABEL_PIXEL)
     table=np.zeros((int(labels.max())+1,3),np.float32)
     table[labels[~mp]]=np.clip(residual[~mp],-35,35)
-    offsets=table[labels]*np.exp(-dist[:,:,None]/20.)
+    offsets=table[labels]*np.exp(-dist[:,:,None]/32.)
     # Reject donors with major mismatches near the overlap seam.
     before=float(np.median(np.mean(np.abs(delta[band>0]),axis=1))) if np.any(band) else 255.
     require(before<=38,"donor_boundary_color_or_structure_mismatch")
@@ -208,7 +245,7 @@ def complete(master,donor,plan,out):
         "width":w,"height":h,"bit_depth":16,"generated_fraction":float(missing.mean()),
         "protected_pixels_unchanged":True,"protected_sha256":protected_hash.hexdigest(),
         "geometry_transform":"IDENTITY","HDR_applied":False,"generation_scope":"MISSING_CANVAS_ONLY",
-        "alignment":alignment,"boundary_overlap_median_rgb_difference":before,
+        "alignment":alignment,"seam_overlap_qa":seam_qa,"boundary_overlap_median_rgb_difference":before,
         "resolution_policy":"NATIVE_GRID_SINGLE_RESAMPLE_V1","expected_provider_grid":list(native_grid(w,h)[1]),"generated_signal_native_dimensions":[dw,dh],"generated_signal_resampled":(dw,dh)!=(w,h),
         "output_sha256":sha(target),"output_bytes":target.stat().st_size,
         "preview_sha256":sha(out/"preview.jpg"),"preview_bytes":(out/"preview.jpg").stat().st_size}
