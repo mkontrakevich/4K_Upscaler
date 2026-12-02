@@ -20,6 +20,7 @@ export function canvasPlan(q,job){
  return {policy:POLICY,master_sha256:q.master_sha256,master_key:q.master_key,master_bytes:q.master_bytes,
    original_source_sha256:job.source_sha256,source_kind:q.source_kind,width:q.width,height:q.height,
    background_fraction:c.background_fraction,homography:ap.homography,
+   mask_sha256:SHA.test(c.valid_mask_sha256||"")?c.valid_mask_sha256:null,
    preview_sha256:q.preview_sha256,preview_bytes:q.preview_bytes};
 }
 export function canvasOutputVerified(proof,plan){
@@ -79,8 +80,8 @@ async function generate(env,b,r,plan,id){
  const v=await response.json();
  if(v.model&&v.model!==MODEL)throw Error("CANVAS_PROVIDER_MODEL_MISMATCH");
  const s=v.data?.[0]?.b64_json;
- if(typeof s!=="string"||s.length<1000||s.length>44*1024*1024)throw Error("CANVAS_PROVIDER_IMAGE_INVALID");
- const bytes=Uint8Array.from(atob(s),x=>x.charCodeAt(0));
+ if(typeof s!=="string"||s.length<1000||s.length>24*1024*1024)throw Error("CANVAS_PROVIDER_IMAGE_INVALID");
+ const decoded=atob(s),bytes=new Uint8Array(decoded.length);for(let i=0;i<decoded.length;i++)bytes[i]=decoded.charCodeAt(i);
  if(bytes[0]!==137||bytes[1]!==80||bytes[2]!==78||bytes[3]!==71)throw Error("CANVAS_PROVIDER_NOT_PNG");
  const digest=await hash(bytes);
  await b.put(r+"donor.png",bytes,{sha256:fromHex(digest),httpMetadata:{contentType:"image/png"},customMetadata:{sha256:digest,model:MODEL}});
