@@ -192,6 +192,72 @@ def _send_file(handler,path:Path,content_type:str)->None:
     with path.open("rb") as fh:
         shutil.copyfileobj(fh,handler.wfile,length=1024*1024)
 
+CANVAS={}
+def _canvas_worker(run_id,plan):
+    try:
+        from scripts.editorial_canvas_fill import complete
+        with PROCESS_SLOT:
+            with MUTEX:CANVAS[run_id].update(status="PROCESSING")
+            root=_path(run_id)/"canvas"
+            proof=complete(root/"master",root/"donor",plan,root/"output")
+            with MUTEX:CANVAS[run_id].update(status="READY",proof=proof)
+    except Exception as e:
+        with MUTEX:CANVAS[run_id].update(status="HOLD",error=str(e)[:300])
+
+def _canvas_route(handler,method,run_id,action):
+    folder=_path(run_id)/"canvas"
+    with MUTEX:state=dict(CANVAS.get(run_id) or {})
+    if method=="GET":
+        if action=="canvas-status":
+            _json(handler,200,state or {"status":"NOT_FOUND"});return True
+        names={"canvas-result":("filled16.tif","image/tiff"),"canvas-preview":("preview.jpg","image/jpeg")}
+        if action not in names or state.get("status")!="READY":
+            _json(handler,409,{"error":"canvas_output_not_ready"});return True
+        name,mime=names[action];_send_file(handler,folder/"output"/name,mime);return True
+    if method!="POST" or action not in ("canvas-master","canvas-donor"):
+        _json(handler,405,{"error":"canvas_action_not_allowed"});return True
+    try:
+        length=int(handler.headers.get("content-length") or handler.headers.get("x-mg4k-source-size") or 0)
+        expected=str(handler.headers.get("x-source-sha256") or "")
+        if not SHA.fullmatch(expected) or not 1000<=length<=(MAX_PARENT_TIFF if action=="canvas-master" else 32*1024*1024):
+            raise ValueError("canvas_input_contract_invalid")
+        if action=="canvas-master":
+            header=handler.headers.get("x-canvas-plan") or ""
+            if len(header)>4096:raise ValueError("canvas_plan_too_large")
+            plan=json.loads(unquote(header))
+            if plan.get("master_sha256")!=expected or plan.get("master_bytes")!=length:
+                raise ValueError("canvas_master_identity_mismatch")
+        else:
+            if state.get("status")!="MASTER_READY":raise ValueError("canvas_master_not_ready")
+            plan=json.loads((folder/"plan.json").read_text())
+        folder.mkdir(parents=True,exist_ok=True)
+        dst=folder/("master" if action=="canvas-master" else "donor")
+        with MUTEX:
+            existing=CANVAS.get(run_id) or {}
+            if action=="canvas-master" and existing.get("status") in ("MASTER_READY","QUEUED","PROCESSING","READY"):
+                if existing.get("master_sha256")!=expected:raise ValueError("canvas_master_conflict")
+                _json(handler,200,existing);return True
+            if action=="canvas-donor" and existing.get("status")!="MASTER_READY":
+                raise ValueError("canvas_donor_conflict")
+            CANVAS[run_id]={"status":"RECEIVING","master_sha256":plan["master_sha256"]}
+        digest=hashlib.sha256();remaining=length
+        with dst.open("wb") as f:
+            while remaining:
+                b=handler.rfile.read(min(1024*1024,remaining))
+                if not b:break
+                f.write(b);digest.update(b);remaining-=len(b)
+        if remaining or digest.hexdigest()!=expected:raise ValueError("canvas_input_hash_mismatch")
+        if action=="canvas-master":
+            (folder/"plan.json").write_text(json.dumps(plan))
+            with MUTEX:CANVAS[run_id].update(status="MASTER_READY")
+        else:
+            with MUTEX:CANVAS[run_id].update(status="QUEUED")
+            threading.Thread(target=_canvas_worker,args=(run_id,plan),daemon=True,name="canvas-"+run_id[:8]).start()
+        _json(handler,202,{"status":"MASTER_READY" if action=="canvas-master" else "QUEUED"})
+    except Exception as e:
+        _json(handler,409,{"error":str(e)[:300]})
+    return True
+
 def route(handler,method:str)->bool:
     parts=handler.path.strip("/").split("/")
     if len(parts)!=4 or parts[:2]!=["editorial-tech","jobs"]:
@@ -200,6 +266,8 @@ def route(handler,method:str)->bool:
     if not ID.fullmatch(job_id):
         _json(handler,400,{"error":"invalid_editorial_job"})
         return True
+    if action.startswith("canvas-"):
+        return _canvas_route(handler,method,job_id,action)
     if method=="GET":
         if action=="preview-status":
             with MUTEX:
