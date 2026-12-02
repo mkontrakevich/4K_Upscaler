@@ -146,7 +146,7 @@ def _front_horizontal_model(analysis, w, h):
         ev.update(status="HOLD",reason="VERTICAL_GEOMETRY_NOT_CONFIRMED")
         return None, ev
     rows=[]
-    for item in (analysis.get("axis_diagnostic_lines") or {}).get("horizontal",[]):
+    for item in (analysis.get("frontal_horizontal_lines") or (analysis.get("axis_diagnostic_lines") or {}).get("horizontal",[])):
         p=item.get("xyxy_norm")
         if not isinstance(p,list) or len(p)!=4 or not all(isinstance(z,(int,float)) and math.isfinite(z) and 0<=z<=1 for z in p):
             continue
