@@ -178,6 +178,17 @@ async function proof(env,id,job){
        ph?.engine!=="AUTO_NEUTRAL_PHOTOMETRY_V1"||
        ph?.HDR_applied!==false||ph?.generative_processing!==false||
        ph?.local_tone_mapping!==false||
+       (ph?.policy_version===2&&(
+         ph.policy!=="EVIDENCE_ONLY_V2"||
+         ph.status!=="HOLD"||ph.exposure_status!=="HOLD"||ph.color_status!=="HOLD"||
+         ph.exposure_ev!==0||ph.changed_mean_absolute_fraction!==0||
+         !Array.isArray(ph.gain_rgb)||ph.gain_rgb.length!==3||ph.gain_rgb.some(x=>x!==1)||
+         !Array.isArray(ph.operations)||ph.operations.length!==0||
+         ph.decision!=="PRESERVE_SOURCE_TONE_AND_COLOR"||
+         ph.evidence?.assessment!=="OBSERVATION_ONLY"||
+         ph.evidence?.exposure_reference_verified!==false||
+         ph.evidence?.neutral_reference_verified!==false
+       ))||
        (ph?.status==="APPLIED"&&(
          !Number.isFinite(ph?.changed_mean_absolute_fraction)||ph.changed_mean_absolute_fraction<.0015||
          !Number.isFinite(ph?.clipped_pixel_fraction)||ph.clipped_pixel_fraction>.006||
