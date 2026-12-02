@@ -6,9 +6,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 import tifffile
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 
 POLICY="MASKED_CANVAS_FILL_V1"
+FORMAT_POLICY="CONTENT_SIGNATURE_PNG_JPEG_WEBP_V2"
 GRAY=32768
 class FillHold(ValueError): pass
 def require(ok,reason):
