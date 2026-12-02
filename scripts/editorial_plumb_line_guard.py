@@ -28,6 +28,7 @@ def _fit(points):
     return span,along,orth
 
 def _metric(points):
+    if not np.all(np.isfinite(points)):return float("inf")
     span,t,d=_fit(points)
     if span<.10:return float("inf")
     return float(np.quantile(np.abs(d),.90))/2
@@ -157,6 +158,8 @@ def choose_profile(lines,forward):
     ct=_stats(train,lambda p:forward(p,selected));ch=_stats(hold,lambda p:forward(p,selected))
     imp=float(1-np.median(ch)/max(np.median(base_h),1e-9))
     support=float(np.mean(ch<=base_h*.90))
+    if not np.all(np.isfinite(ch)) or not np.all(np.isfinite(ct)):
+        return 0.,{**proof,"status":"IDENTITY_PRESERVED","reason":"PROFILE_INVERSION_NOT_VERIFIED"}
     proof.update(validation_before=float(np.median(base_h)),validation_after=float(np.median(ch)),
                  validation_improvement=imp,validation_support=support,validation_line_count=len(hold))
     if not (np.all(np.isfinite(ch)) and imp>=.20 and support>=.60 and np.median(ct)<=.80*np.median(base_t) and
@@ -190,3 +193,52 @@ def profile_forward_mapper(coords,w,h):
 
 def review_image(rgb,valid_mask=None):
     return audit(extract(rgb,valid_mask))
+
+
+def _radial_inverse(w,h,k,zoom,y0,y1):
+    cx,cy=(w-1)/2,(h-1)/2;unit=math.hypot(w,h)/2
+    yy,xx=np.mgrid[y0:y1,0:w].astype(np.float32)
+    u=(xx-cx)/(unit*zoom);v=(yy-cy)/(unit*zoom)
+    r=np.sqrt(u*u+v*v)
+    z=r.copy()
+    for _ in range(10):
+        z-=(z+k*z*z*z-r)/(1+3*k*z*z)
+    factor=np.divide(z,r,out=np.ones_like(z),where=r>1e-8)
+    mx=u*factor*unit+cx;my=v*factor*unit+cy
+    valid=np.isfinite(mx)&np.isfinite(my)&(mx>=-1e-4)&(my>=-1e-4)&(mx<=w-1+1e-4)&(my<=h-1+1e-4)
+    return mx,my,valid
+
+def correct_residual(rgb,previous_crop=0.):
+    """Correct a measured radial residual only on independently validated evidence.
+    If no safe no-hole remap exists, leave pixels unchanged and declare HOLD.
+    """
+    lines=extract(rgb);before=audit(lines)
+    proof={"policy":POLICY,"before":before,"status":"NOT_APPLIED","crop_area_fraction":0.0}
+    if before["status"]!="RESIDUAL_CURVATURE_DETECTED":
+        return rgb,proof
+    h,w=rgb.shape[:2];k=float(before["candidate_radial_coefficient"])
+    zoom=None
+    for z in np.linspace(1.,1.115,24):
+        # Analytic inverse mapping sampled along the entire four borders.
+        sw,sh=min(256,w),min(192,h)
+        _,_,valid=_radial_inverse(sw,sh,k,float(z),0,sh)
+        if valid.all() and 1-(1-previous_crop)/(z*z)<=.20:
+            zoom=float(z);break
+    if zoom is None:
+        return rgb,{**proof,"status":"HOLD","reason":"RADIAL_CROP_LIMIT"}
+    out=np.empty_like(rgb)
+    for y in range(0,h,192):
+        end=min(y+192,h);mx,my,valid=_radial_inverse(w,h,k,zoom,y,end)
+        if not valid.all():return rgb,{**proof,"status":"HOLD","reason":"RADIAL_REMAP_REQUIRES_CANVAS"}
+        out[y:end]=cv2.remap(rgb,np.clip(mx,0,w-1),np.clip(my,0,h-1),cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
+    # Independent re-detection on the actual output, not merely transformed
+    # input points, must corroborate the mathematical fit.
+    after=review_image(out)
+    proof.update(after=after,radial_coefficient=k,zoom=zoom)
+    if after["status"]!="STRAIGHT_WITHIN_MEASURED_TOLERANCE":
+        return rgb,{**proof,"status":"HOLD","reason":"RESIDUAL_LINE_REDETECTION_NOT_CONFIRMED"}
+    if after["median_deviation_fraction"]>=before["median_deviation_fraction"]*.75:
+        return rgb,{**proof,"status":"HOLD","reason":"RESIDUAL_LINE_IMPROVEMENT_NOT_CONFIRMED"}
+    proof.update(status="APPLIED",crop_area_fraction=1-1/zoom**2,
+                 geometry_transform="RADIAL_PLUMB_LINE_CORRECTION",HDR_applied=False,generative_processing=False)
+    return out,proof
