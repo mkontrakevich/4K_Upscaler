@@ -208,7 +208,9 @@ async function verifiedTech(env,job) {
      ))||
      (parentPhoto&&(q.correction?.photometric_policy!=="EXPLICIT_PARENT_MASTER_V2"||
        q.correction?.geometry_reference!=="VERIFIED_PARENT_MASTER"||
-       JSON.stringify(q.correction?.photometric_parameters)!==JSON.stringify(job.correction_plan.photometric_parameters)||
+       q.correction?.photometric_parameters?.exposure!==job.correction_plan.photometric_parameters?.exposure||
+       JSON.stringify(q.correction?.photometric_parameters?.color)!==JSON.stringify(job.correction_plan.photometric_parameters?.color)||
+       q.qa_checks?.PARENT_MASTER_SHA256!=="PASS"||q.qa_checks?.PARENT_GEOMETRY_PRESERVED!=="PASS"||
        !Number.isFinite(q.correction?.clipped_pixel_fraction)||q.correction.clipped_pixel_fraction>.001||
        !Number.isFinite(q.correction?.new_black_fraction)||q.correction.new_black_fraction>.001||
        q.parent_input_sha256!==job.correction_plan.parent_master_sha256||
@@ -324,7 +326,7 @@ function sourceVerification(job,a){
     status:shaOK&&rasterOK?"TECHNICAL_PASS":q?"INCOMPLETE_EVIDENCE":"PENDING",
     sha256_status:shaOK?"PASS":q?"NOT_CONFIRMED":"PENDING",
     raster_status:rasterOK?"PASS":q?"NOT_CONFIRMED":"PENDING",
-    geometry_preservation:measuredGeometryHold(q)?"GEOMETRY_HOLD":geometryModified?"CORRECTED_PENDING_HUMAN_QA":
+    geometry_preservation:measuredGeometryHold(q)?"GEOMETRY_HOLD":q?.correction?.geometry_reference==="VERIFIED_PARENT_MASTER"&&q.geometry!=="IDENTITY_NO_CORRECTION"?"CORRECTED_PENDING_HUMAN_QA":geometryModified?"CORRECTED_PENDING_HUMAN_QA":
       autoPerspective?"AUTO_PERSPECTIVE_PENDING_HUMAN_QA":
       autoLevelled?"AUTO_LEVELLED_PENDING_HUMAN_QA":
       autoOptics?"AUTO_OPTICS_PENDING_HUMAN_QA":
