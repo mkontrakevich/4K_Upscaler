@@ -1031,3 +1031,17 @@ test("DSC03800 regression: post-pitch angled scene must not invoke AUTO_FRONT on
  const result=await (await h.call("/api/editorial/job/status?job="+child.job_id)).json();
  assert.equal(result.geometry_retry_unchanged,true);
 });
+
+
+test("residual radial curvature detected after projective correction blocks technical approval",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ const k="tropicana-park/editorial-jobs/"+job.job_id+"/technical/qa.json",q=await (await h.r2.get(k)).json();
+ q.final_plumb_line_review={policy:"PLUMB_LINE_GUARD_V1",status:"RESIDUAL_CURVATURE_DETECTED",line_count:12,median_deviation_fraction:.0014};
+ await h.r2.put(k,JSON.stringify(q));
+ const st=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(st.geometry_hold,true);
+ assert.equal(st.can_approve,false);
+ assert.equal(st.source_verification.plumb_line_review.status,"RESIDUAL_CURVATURE_DETECTED");
+ const res=await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS});
+ assert.equal(res.status,409);
+});
