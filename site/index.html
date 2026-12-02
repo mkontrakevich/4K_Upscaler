@@ -1782,7 +1782,7 @@ function confirmTextRegions(item){
   async function scan(){
    if(settled)return;stopRequested=false;searching=true;scanComplete=false;regions=[];ocrRegions=[];rawOCRRegions=[];masks=[];invalid=0;progress.value=completedCrops.size;controller=new AbortController();paint();
    try{
-    const session=await startCloudSession();
+    const session=await signSession();if(stopRequested||settled)return;
     const crops=ocrScanCrops(),failures=[],aspect=img.naturalWidth/img.naturalHeight;
     coverageFailures=[];
     async function runCrop(i,crop,recovery=false){
@@ -1815,9 +1815,7 @@ function confirmTextRegions(item){
     // review could only reject bad masks, not discover a wholly missed sign.
     const missing=await reviewCoverage(session,scanCount);
     invalid+=missing;
-    // One bounded automatic recovery pass. Existing successful OCR scans
-    // are reused, and no incomplete masks can reach generation.
-    // No automatic retry: immediately hand the candidate to the editor.
+    // No automatic retry: hand the candidate to the editor; manual acceptance requires consent.
     scanComplete=true;
     hint.textContent=!regions.length?"OCR не обнаружил надписи. Выборочная генерация недоступна: повторите поиск или защитите весь кадр.":invalid?"OCR-областей: "+ocrRegions.length+". Не подтверждены маски/фрагменты кадра: "+invalid+". Можно уточнить кистью и ластиком, принять видимый результат или повторить OCR-поиск.":"OCR-областей: "+rawOCRRegions.length+". Строк: "+ocrRegions.length+". Масок: "+regions.length+". AI-контроль пройден; визуально проверьте все надписи.";
     log(invalid||!regions.length?"warn":"info","Автоматическая защита текста: областей "+regions.length+", неподтверждённых "+invalid+", исключено фона "+rejected);
