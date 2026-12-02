@@ -67,6 +67,13 @@ async function verifiedTech(env,job) {
   const autoRoll=!job.correction_plan&&ag?.status==="APPLIED";
   const autoPerspective=!job.correction_plan&&ap?.status==="APPLIED";
   const autoSpatial=autoOptics||autoRoll||autoPerspective;
+  const radial=opticsDistortion?.residual_radial_correction;
+  const radialProof=opticsDistortion?.correction_basis==="MEASURED_PLUMB_LINES"&&
+    radial?.policy==="PLUMB_LINE_GUARD_V1"&&radial?.status==="APPLIED"&&radial?.geometry_transform==="RADIAL_PLUMB_LINE_CORRECTION"&&
+    radial?.before?.status==="RESIDUAL_CURVATURE_DETECTED"&&radial?.after?.status==="STRAIGHT_WITHIN_MEASURED_TOLERANCE"&&
+    Number.isFinite(radial?.before?.median_deviation_fraction)&&Number.isFinite(radial?.after?.median_deviation_fraction)&&
+    radial.after.median_deviation_fraction<radial.before.median_deviation_fraction*.75&&
+    radial.before.validation_support>=.65&&radial.before.validation_improvement>=.30&&radial.HDR_applied===false&&radial.generative_processing===false;
   const opticsStage=s=>s&&["APPLIED","NO_CHANGE_NEEDED","HOLD"].includes(String(s.status||""))&&
     s.HDR_applied===false&&s.generative_processing===false;
   const opticsQa=s=>s?.status==="APPLIED"?"PASS":s?.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":"HOLD";
@@ -102,7 +109,8 @@ async function verifiedTech(env,job) {
        q.qa_checks?.AUTO_VIGNETTING_CORRECTED!==opticsQa(opticsVignette)||
        q.qa_checks?.AUTO_OPTICS_CORRECTED!==opticsQa(opticsDistortion)||
        q.qa_checks?.AUTO_OPTICS_PROFILE_VERIFIED!==(ao?.profile_verified===true?"PASS":"HOLD")||
-       ((["APPLIED","NO_CHANGE_NEEDED"].includes(opticsDistortion?.status)||
+       (opticsDistortion?.correction_basis==="MEASURED_PLUMB_LINES"&&!radialProof)||
+       ((["APPLIED","NO_CHANGE_NEEDED"].includes(opticsDistortion?.status)&&!radialProof||
           ["APPLIED","NO_CHANGE_NEEDED"].includes(opticsCA?.status)||
           ["APPLIED","NO_CHANGE_NEEDED"].includes(opticsVignette?.status))&&ao?.profile_verified!==true)||
        (opticsDistortion?.status==="APPLIED"&&(
@@ -296,7 +304,9 @@ async function availability(env,job) {
 }
 // A successful TIFF readback is not proof of corrected camera geometry.
 function measuredGeometryHold(q){
-  if(!q||q.correction?.perspective_corrected===true)return false;
+  if(!q)return false;
+  if(q.final_plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED"||q.auto_optics_correction?.plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED")return true;
+  if(q.correction?.perspective_corrected===true)return false;
   const vp=q.auto_vertical_perspective_correction;
   if(vp?.status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(vp.reason||"")&&vp.evidence?.angular_support_ratio>=.80)return true;
   const frontal=vp?.frontality_review;
@@ -370,6 +380,10 @@ function sourceVerification(job,a){
       distortion?.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":
       distortion?.status==="HOLD"?"HOLD_UNCALIBRATED":"NOT_PERFORMED",
     optical_correction_reason:distortion?.reason||null,
+    plumb_line_review:q?.final_plumb_line_review||null,
+    optical_plumb_line_review:optics?.plumb_line_review||null,
+    optical_profile_strength:distortion?.profile_strength??distortion?.profile_stage?.profile_strength??null,
+    residual_radial_correction:optics?.residual_radial_correction||null,
     chromatic_aberration:ca?.status==="APPLIED"?"PROFILE_APPLIED_PENDING_VISUAL_QA":
       ca?.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":
       ca?.status==="HOLD"?"HOLD":"NOT_PERFORMED",
@@ -455,7 +469,8 @@ function state(job,a) {
     ],
     progress:a.q?100:typeof a.processing?.progress==="number"?Math.min(99,a.processing.progress):!a.processing&&job.parent_job_id?0:null,
     progress_kind:a.q?"TECHNICAL_STAGE_COMPLETE":a.processing?.status==="PROCESSING"?"TECHNICAL_STAGE_MILESTONES":"NOT_MEASURED",
-    message:a.d?.decision==="REWORK_REQUESTED"?
+    message:a.q?.final_plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED"||a.q?.auto_optics_correction?.plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED"?"Обнаружена остаточная кривизна архитектурных линий. Мастер не допускается к утверждению.":
+    a.d?.decision==="REWORK_REQUESTED"?
       "Мастер возвращён на доработку. Для фронтального фасада запустите автоисправление перспективы либо укажите 4 угла; для света и цвета доступен отдельный корректор.":
       measuredGeometryHold(a.q)?"Геометрия требует доработки: автоматическая коррекция не подтвердила обе оси.":
       a.q&&job.geometry_retry_reference_sha256===a.q.master_sha256?"Повторная коррекция не изменила мастер. Нового подтверждённого геометрического преобразования нет; проверьте остаточный дефект.":
