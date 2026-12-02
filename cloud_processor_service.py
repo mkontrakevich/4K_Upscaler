@@ -635,6 +635,7 @@ class ProcessorHandler(BaseHTTPRequestHandler):
                 "text_vision_version": 1,
                 "editorial_geometry_policy_version": __import__("scripts.editorial_auto_vertical_perspective",fromlist=["CANVAS_POLICY_VERSION"]).CANVAS_POLICY_VERSION,
                 "editorial_photometry_policy": __import__("scripts.editorial_auto_photometry",fromlist=["POLICY"]).POLICY,
+                "editorial_plumb_line_policy": __import__("scripts.editorial_plumb_line_guard",fromlist=["POLICY"]).POLICY,
                 "ephemeral_jobs": True,
                 "persistent_user_database": False,
                 "transport": "worker-push-runner-watchdog",
