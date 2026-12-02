@@ -50,10 +50,15 @@ export async function readCanvasState(env,job){
     h(m.checksums?.sha256||new ArrayBuffer(0))===proof.output_sha256&&h(v.checksums?.sha256||new ArrayBuffer(0))===proof.preview_sha256);
  }
  const integrityHold=s?.status==="AWAITING_HUMAN_QA"&&!verified;
+ // Reuse only technical/transport failures, not donors rejected for visual quality.
+ let reusable=false;
+ if(["HOLD","FAILED"].includes(s?.status)&&/CANVAS_(?:TRANSFER|INPUT_SHA|OUTPUT_|PROCESSOR_STATE_LOST|PROOF_HOLD)|network|timeout|fetch|stream|canvas_master_not_ready|canvas_donor_conflict/i.test(s?.error||"")){
+  try{reusable=!!(await storedDonor(b,r))}catch{}
+ }
  const decision=verified&&d?.output_sha256===proof.output_sha256&&["APPROVED","REJECTED"].includes(d.decision)?d.decision:null;
  return {run_id:current.run_id,master_sha256:request.master_sha256,status:integrityHold?"HOLD":s?.status||"QUEUED",stage:integrityHold?"integrity_hold":s?.stage||"dispatch",
   progress:integrityHold?null:s?.progress??null,error:integrityHold?"CANVAS_OUTPUT_INTEGRITY_HOLD":s?.error||null,decision,proof:verified?proof:null,
-  can_preview:!!verified,can_download:verified&&decision==="APPROVED",
+  can_preview:!!verified,can_download:verified&&decision==="APPROVED",can_reuse_donor:reusable,
   can_review:verified&&!decision,can_retry:!integrityHold&&(["HOLD","FAILED"].includes(s?.status)||decision==="REJECTED"),
   active:!s||["QUEUED","PROCESSING"].includes(s.status)};
 }
@@ -61,7 +66,50 @@ const aspect=(w,h)=>["1:1","2:3","3:2","3:4","4:3","4:5","5:4","9:16","16:9","21
  const [a,b]=s.split(":").map(Number);return [s,Math.abs(Math.log((a/b)/(w/h)))]
 }).sort((a,b)=>a[1]-b[1])[0];
 function base64(buf){let s="";const a=new Uint8Array(buf);for(let i=0;i<a.length;i+=32768)s+=String.fromCharCode(...a.subarray(i,i+32768));return btoa(s)}
+// Identify the actual provider payload, not the requested output format or MIME label.
+export function canvasDonorMime(bytes){
+ const a=new Uint8Array(bytes);
+ if(a.length>=8&&[137,80,78,71,13,10,26,10].every((v,i)=>a[i]===v))return "image/png";
+ if(a.length>=3&&a[0]===255&&a[1]===216&&a[2]===255)return "image/jpeg";
+ if(a.length>=12&&[82,73,70,70].every((v,i)=>a[i]===v)&&[87,69,66,80].every((v,i)=>a[i+8]===v))return "image/webp";
+ return null;
+}
+async function storedDonor(b,r){
+ for(const name of ["donor.input","donor.png"]){
+  const key=r+name,o=await b.head(key);
+  if(!o)continue;
+  const digest=o.customMetadata?.sha256;
+  if(!SHA.test(digest||"")||h(o.checksums?.sha256||new ArrayBuffer(0))!==digest||
+     !Number.isSafeInteger(o.size)||o.size<750||o.size>18*1024*1024||
+     !["image/png","image/jpeg","image/webp"].includes(o.httpMetadata?.contentType))
+   throw Error("CANVAS_STORED_DONOR_INTEGRITY_HOLD");
+  return {key,sha256:digest,size:o.size};
+ }
+ return null;
+}
 async function generate(env,b,r,plan,id){
+ // Recovery is deliberately before preview, key and credit checks.
+ const existing=await storedDonor(b,r);
+ if(existing)return existing;
+ if(ID.test(plan.reuse_from_run||"")){
+  const prior=root(id,plan.reuse_from_run);
+  const old=await json(b,prior+"request.json"),s=await json(b,prior+"state.json");
+  if(old?.master_sha256===plan.master_sha256&&old?.original_source_sha256===plan.original_source_sha256&&
+     old?.mask_sha256===plan.mask_sha256&&["HOLD","FAILED"].includes(s?.status)){
+   const cached=await storedDonor(b,prior);
+   if(cached){
+    const obj=await b.get(cached.key);
+    if(!obj||obj.size!==cached.size||h(obj.checksums?.sha256||new ArrayBuffer(0))!==cached.sha256)throw Error("CANVAS_STORED_DONOR_INTEGRITY_HOLD");
+    const bytes=await obj.arrayBuffer(),mime=canvasDonorMime(bytes);
+    if(!mime||await hash(bytes)!==cached.sha256)throw Error("CANVAS_STORED_DONOR_INTEGRITY_HOLD");
+    await b.put(r+"donor.input",bytes,{sha256:fromHex(cached.sha256),httpMetadata:{contentType:mime},customMetadata:{sha256:cached.sha256,model:MODEL}});
+    await putJSON(b,r+"provider-result.json",{model:MODEL,sha256:cached.sha256,bytes:cached.size,mime,reused_from_run:plan.reuse_from_run,cost_usd:0});
+    return {key:r+"donor.input",sha256:cached.sha256,size:cached.size};
+   }
+  }
+  // An explicitly requested recovery must never silently become a paid request.
+  throw Error("CANVAS_RECOVERY_DONOR_UNAVAILABLE");
+ }
  const preview=await b.get("tropicana-park/editorial-jobs/"+id+"/technical/fullres-preview.jpg");
  if(!preview||preview.size!==plan.preview_bytes||preview.size>16*1024*1024||h(preview.checksums?.sha256||new ArrayBuffer(0))!==plan.preview_sha256)throw Error("preview_integrity_HOLD");
  const ratio=aspect(plan.width,plan.height);
@@ -73,8 +121,6 @@ async function generate(env,b,r,plan,id){
   if([401,402,403].includes(c.status))throw Error("PROVIDER_CREDIT_OR_AUTH_HOLD_"+c.status);
   if(c.ok){const v=(await c.json()).data;if(v?.is_free_tier===true||(typeof v?.limit_remaining==="number"&&v.limit_remaining<.50))throw Error("PROVIDER_CREDIT_OR_AUTH_HOLD_402")}
  }catch(e){if(String(e.message).startsWith("PROVIDER_CREDIT_OR_AUTH_HOLD"))throw e;}
- const existing=await b.head(r+"donor.png");
- if(existing)return {sha256:existing.customMetadata?.sha256,size:existing.size};
  const marked=await putJSON(b,r+"provider-dispatched.json",{model:MODEL,at:new Date().toISOString()},{onlyIf:new Headers({"If-None-Match":"*"})});
  if(!marked)throw Error("PAID_REQUEST_ALREADY_DISPATCHED_NO_AUTOMATIC_RETRY");
  await state(b,r,{status:"PROCESSING",stage:"generation",progress:25});
@@ -89,11 +135,13 @@ async function generate(env,b,r,plan,id){
  const s=v.data?.[0]?.b64_json;
  if(typeof s!=="string"||s.length<1000||s.length>24*1024*1024)throw Error("CANVAS_PROVIDER_IMAGE_INVALID");
  const decoded=atob(s),bytes=new Uint8Array(decoded.length);for(let i=0;i<decoded.length;i++)bytes[i]=decoded.charCodeAt(i);
- if(bytes[0]!==137||bytes[1]!==80||bytes[2]!==78||bytes[3]!==71)throw Error("CANVAS_PROVIDER_NOT_PNG");
+ const mime=canvasDonorMime(bytes);
+ if(!mime)throw Error("CANVAS_PROVIDER_IMAGE_FORMAT_UNSUPPORTED");
  const digest=await hash(bytes);
- await b.put(r+"donor.png",bytes,{sha256:fromHex(digest),httpMetadata:{contentType:"image/png"},customMetadata:{sha256:digest,model:MODEL}});
- await putJSON(b,r+"provider-result.json",{model:MODEL,sha256:digest,bytes:bytes.length,cost_usd:typeof v.usage?.cost==="number"?v.usage.cost:null});
- return {sha256:digest,size:bytes.length};
+ // Preserve exact paid bytes first; the processor normalizes decoded pixels losslessly.
+ await b.put(r+"donor.input",bytes,{sha256:fromHex(digest),httpMetadata:{contentType:mime},customMetadata:{sha256:digest,model:MODEL}});
+ await putJSON(b,r+"provider-result.json",{model:MODEL,sha256:digest,bytes:bytes.length,mime,cost_usd:typeof v.usage?.cost==="number"?v.usage.cost:null});
+ return {key:r+"donor.input",sha256:digest,size:bytes.length};
 }
 async function send(c,b,run,action,key,digest,size,headers={}){
  const obj=await b.get(key);
@@ -143,7 +191,7 @@ export async function runCanvasFill(env,id,run,step,processor){
   });
   await step.do("canvas-transfer-donor", {retries:{limit:0,delay:"1 second"}},async()=>{
    await state(b,r,{status:"PROCESSING",stage:"masked_composition",progress:65});
-   const c=await processor(env);return send(c,b,run,"donor",r+"donor.png",donor.sha256,donor.size);
+   const c=await processor(env);return send(c,b,run,"donor",donor.key||r+"donor.png",donor.sha256,donor.size);
   });
   let proof=null;
   for(let n=0;n<96;n++){
