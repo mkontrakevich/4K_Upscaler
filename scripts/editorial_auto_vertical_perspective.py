@@ -130,6 +130,87 @@ def _pixel_homography(w, h, vp):
     return H, None
 
 
+def _front_horizontal_model(analysis, w, h):
+    """Fit the dominant near-frontal horizontal pencil, in pixel angles.
+    Vertical geometry must already be reliable. Do not straighten angle views.
+    Reject mixed planes, short features and poorly distributed evidence.
+    """
+    scene = analysis.get("scene") or {}
+    vertical = analysis.get("verticals") or {}
+    ev = {"intent":scene.get("intent","UNKNOWN"),"status":"NOT_APPLICABLE"}
+    if scene.get("intent") != "FRONT_CANDIDATE":
+        return None, ev
+    if (analysis.get("vertical_inlier_count",0)<10 or
+        abs(vertical.get("median_tilt_deg") or 0)>.45 or
+        vertical.get("weighted_mad_deg",999)>.65):
+        ev.update(status="HOLD",reason="VERTICAL_GEOMETRY_NOT_CONFIRMED")
+        return None, ev
+    rows=[]
+    for item in (analysis.get("frontal_horizontal_lines") or (analysis.get("axis_diagnostic_lines") or {}).get("horizontal",[])):
+        p=item.get("xyxy_norm")
+        if not isinstance(p,list) or len(p)!=4 or not all(isinstance(z,(int,float)) and math.isfinite(z) and 0<=z<=1 for z in p):
+            continue
+        x,y,u,v=p
+        if abs(u-x)<.075:
+            continue
+        slope=(v-y)/(u-x)
+        deg=math.degrees(math.atan(slope*h/w))
+        if abs(deg)>3.0:
+            continue
+        offset=(y+v)/2-.5-slope*((x+u)/2-.5)
+        rows.append((offset,slope,min(abs(u-x),.25),min(x,u),max(x,u)))
+    if len(rows)<8:
+        ev.update(status="HOLD",reason="HORIZONTAL_SUPPORT_INSUFFICIENT",line_count=len(rows))
+        return None,ev
+    data=np.asarray(rows)
+    off,sl,weight=data[:,:3].T
+    X=np.column_stack([np.ones(len(off)),off])
+    tol=math.tan(math.radians(.38))*w/h
+    best=None
+    for i in range(len(off)):
+        for j in range(i+1,len(off)):
+            if abs(off[i]-off[j])<.12:continue
+            g=(sl[i]-sl[j])/(off[i]-off[j]);a=sl[i]-g*off[i]
+            mask=np.abs(sl-a-g*off)<=tol
+            bins=len(set(np.floor((off[mask]+.5)/.055).astype(int)))
+            score=(bins,float(weight[mask].sum()),int(mask.sum()))
+            if best is None or score>best[0]:best=(score,mask)
+    if best is None:
+        ev.update(status="HOLD",reason="HORIZONTAL_PENCIL_UNAVAILABLE")
+        return None,ev
+    mask=best[1]
+    bins=np.floor((off[mask]+.5)/.055).astype(int)
+    bx=[];by=[]
+    for k in sorted(set(bins)):
+        bx.append(float(np.median(off[mask][bins==k])))
+        by.append(float(np.median(sl[mask][bins==k])))
+    ratio=float(weight[mask].sum()/weight.sum())
+    span=float(max(bx)-min(bx)) if bx else 0
+    xspan=float(data[mask,4].max()-data[mask,3].min()) if mask.any() else 0
+    ev.update(line_count=len(rows),levels=len(bx),support_ratio=ratio,vertical_span=span,horizontal_span=xspan)
+    if len(bx)<4 or span<.18 or ratio<.75 or xspan<.55:
+        ev.update(status="HOLD",reason="MIXED_OR_UNDISTRIBUTED_HORIZONTAL_PLANES")
+        return None,ev
+    a,g=np.linalg.lstsq(np.column_stack([np.ones(len(bx)),bx]),by,rcond=None)[0]
+    residual=np.degrees(np.arctan(np.abs(sl[mask]-X[mask]@np.array([a,g]))*h/w))
+    angles=np.degrees(np.arctan(np.asarray(by)*h/w))
+    ev.update(center_tilt_deg=float(math.degrees(math.atan(a*h/w))),
+              slope_gradient=float(g),p90_deg=float(np.quantile(np.abs(angles),.9)),
+              fit_p90_deg=float(np.quantile(residual,.9)))
+    if ev["fit_p90_deg"]>.38 or abs(g)>.065 or abs(ev["center_tilt_deg"])>1.8:
+        ev.update(status="HOLD",reason="HORIZONTAL_TRANSFORM_UNSAFE")
+        return None,ev
+    if ev["p90_deg"]<=.30:
+        ev.update(status="NO_CHANGE_NEEDED",reason="HORIZONTAL_LEVEL_WITHIN_TOLERANCE")
+        return None,ev
+    # In centered normalized coordinates, y=s*x+b becomes horizontal
+    # under y'=(y-a*x)/(1+g*x), x'=x/(1+g*x) if s=a+g*b.
+    N=np.array([[1/(w-1),0,-.5],[0,1/(h-1),-.5],[0,0,1]],float)
+    M=np.linalg.inv(N)@np.array([[1,0,0],[-a,1,0],[g,0,1]],float)@N
+    ev.update(status="CANDIDATE",reason=None)
+    return M,ev
+
+
 def apply(rgb16, analysis):
     if not isinstance(rgb16, np.ndarray) or rgb16.dtype != np.uint16 or rgb16.ndim != 3 or rgb16.shape[2] != 3:
         raise ValueError("invalid_source_uint16_rgb")
@@ -186,7 +267,7 @@ def apply(rgb16, analysis):
     diag = math.hypot(w, h)
     corners = np.float32([[[0, 0]], [[w - 1, 0]], [[w - 1, h - 1]], [[0, h - 1]]])
 
-    def choose_candidate(base_h):
+    def choose_candidate(base_h, prior_zoom=1.0):
         # Coarse-to-fine validity keeps the full-resolution path deterministic
         # while avoiding dozens of large temporary masks.
         sw, sh = max(320, round(w * min(1.0, 900 / max(w, h)))), max(240, round(h * min(1.0, 900 / max(w, h))))
@@ -194,7 +275,7 @@ def apply(rgb16, analysis):
         S = np.array([[sx, 0, 0], [0, sy, 0], [0, 0, 1]], dtype=np.float64)
         Si = np.linalg.inv(S)
         chosen_local = None
-        for zoom_local in np.linspace(1.0, MAX_ZOOM, 41):
+        for zoom_local in np.linspace(1.0, MAX_ZOOM/prior_zoom, 41):
             z = np.array([[zoom_local, 0, (1 - zoom_local) * (w - 1) * 0.5],
                           [0, zoom_local, (1 - zoom_local) * (h - 1) * 0.5],
                           [0, 0, 1]], dtype=np.float64)
@@ -208,7 +289,8 @@ def apply(rgb16, analysis):
                 continue
             moved = cv2.perspectiveTransform(corners, H_local).reshape(-1, 2)
             drift_local = float(np.max(np.linalg.norm(moved - corners.reshape(-1, 2), axis=1)) / diag)
-            crop_local = 1.0 - 1.0 / (float(zoom_local) ** 2)
+            total_zoom=float(zoom_local)*prior_zoom
+            crop_local = 1.0 - 1.0 / (total_zoom ** 2)
             if drift_local > MAX_CORNER_DRIFT or crop_local > MAX_CROP_FRACTION:
                 continue
             mask = cv2.warpPerspective(np.ones((h, w), np.uint8), H_local, (w, h),
@@ -216,7 +298,7 @@ def apply(rgb16, analysis):
                                        borderMode=cv2.BORDER_CONSTANT, borderValue=0)
             invalid_local = 1.0 - float(np.mean(mask))
             if invalid_local <= 0.00002:
-                chosen_local = (H_local, float(zoom_local), invalid_local, drift_local, crop_local)
+                chosen_local = (H_local, total_zoom, invalid_local, drift_local, crop_local)
                 break
         return chosen_local
 
@@ -287,6 +369,40 @@ def apply(rgb16, analysis):
         }
         return rgb16, base
 
+    # Reclassify AFTER vertical rectification; initial UNKNOWN can become
+    # FRONT_CANDIDATE once converging columns are upright. Compose the extra
+    # transform back to source pixels, never resample the existing candidate.
+    front_matrix,front_before=_front_horizontal_model(after,w,h)
+    front_review={**front_before,"before":front_before,"after":None}
+    frontal_applied=False
+    if front_matrix is not None:
+        chosen_front=choose_candidate(front_matrix@H,zoom)
+        if chosen_front is None:
+            front_review.update(status="HOLD",reason="FRONT_CROP_OR_DRIFT_LIMIT")
+        else:
+            Hf,zf,ivf,df,cf=chosen_front
+            trial=cv2.warpPerspective(rgb16,Hf,(w,h),flags=cv2.INTER_LINEAR,
+                                      borderMode=cv2.BORDER_CONSTANT,borderValue=(0,0,0))
+            trial_analysis=analyze(trial)
+            _,post=_front_horizontal_model(trial_analysis,w,h)
+            vr=(trial_analysis.get("verticals") or {}).get("median_tilt_deg")
+            front_review["after"]=post
+            if (post.get("status")=="NO_CHANGE_NEEDED" and isinstance(vr,(int,float))
+                and abs(vr)<=.45 and post["p90_deg"]<front_before["p90_deg"]*.75):
+                H,zoom,invalid,drift,crop=Hf,zf,ivf,df,cf
+                corrected,after,residual=trial,trial_analysis,vr
+                frontal_applied=True
+                front_review.update(status="APPLIED",reason=None)
+                refinements.append({"op":"POST_VERTICAL_FRONT_ALIGNMENT",
+                    "horizontal_p90_before_deg":front_before["p90_deg"],
+                    "horizontal_p90_after_deg":post["p90_deg"],
+                    "vertical_after_deg":float(vr),
+                    "additional_crop_zoom":float(zf/chosen[1])})
+            else:
+                front_review.update(status="HOLD",reason="FRONT_RESIDUAL_QA_FAILED")
+    base["frontality_review"]=front_review
+    base["facade_frontality_changed"]=frontal_applied
+    base["horizontal_depth_preserved_by_design"]=not frontal_applied
     # Bound temporary allocations even on >16 MP originals.
     changed = sum(float(np.abs(corrected[y:y+128].astype(np.int32) - rgb16[y:y+128].astype(np.int32)).sum(dtype=np.float64)) for y in range(0,h,128))/(rgb16.size*65535.0)
     if changed < 0.002:

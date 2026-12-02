@@ -883,3 +883,19 @@ test("frontal geometry return uses two-axis solver instead of repeating unchange
  assert.equal(child.correction_plan.anchor_mode,"AUTO_FRONT");
  assert.equal(child.source_key,job.source_key);
 });
+
+
+test("post-pitch frontal HOLD cannot be presented as complete geometry or approved",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ const key="tropicana-park/editorial-jobs/"+job.job_id+"/technical/qa.json";
+ const q=await (await h.r2.get(key)).json();
+ q.auto_geometry_analysis={status:"OBSERVATION_ONLY",scene:{intent:"UNKNOWN"},verticals:{status:"HOLD",median_tilt_deg:1.3376}};
+ q.auto_vertical_perspective_correction={...q.auto_vertical_perspective_correction,frontality_review:{intent:"FRONT_CANDIDATE",status:"HOLD",reason:"FRONT_RESIDUAL_QA_FAILED",before:{p90_deg:.84},after:{p90_deg:.64}}};
+ await h.r2.put(key,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});
+ const st=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(st.geometry_hold,true);
+ assert.equal(st.can_approve,false);
+ assert.equal(st.can_auto_geometry_reprocess,true);
+ assert.equal(st.automatic_geometry_analysis.frontality_review.status,"HOLD");
+ assert.equal((await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS})).status,409);
+});
