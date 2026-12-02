@@ -923,3 +923,39 @@ test("evidence-only photometry proof rejects invented exposure adjustments",asyn
  const invalid=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
  assert.equal(invalid.technical_master_ready,false);
 });
+
+
+test("crop-blocked high-confidence geometry reports HOLD and can retry from original",async()=>{
+ const h=harness(),job=await intake(h);await tech(h,job);
+ const key="tropicana-park/editorial-jobs/"+job.job_id+"/technical/qa.json";
+ const q=await (await h.r2.get(key)).json();
+ q.auto_geometry_analysis={scene:{intent:"UNKNOWN"},verticals:{status:"HOLD",median_tilt_deg:2.3602}};
+ q.auto_vertical_perspective_correction={...q.auto_vertical_perspective_correction,
+  reason:"VERTICAL_PERSPECTIVE_SAFE_CROP_OR_DRIFT_LIMIT",evidence:{angular_support_ratio:.94118}};
+ await h.r2.put(key,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});
+ const st=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(st.geometry_hold,true);
+ assert.equal(st.can_approve,false);
+ assert.equal(st.can_auto_geometry_reprocess,true);
+ assert.equal(st.automatic_geometry_analysis.perspective_reason,"VERTICAL_PERSPECTIVE_SAFE_CROP_OR_DRIFT_LIMIT");
+});
+
+test("declared neutral canvas is accepted only with full-extent proof",async()=>{
+ const h=harness(),job=await intake(h);await tech(h,job);
+ const key="tropicana-park/editorial-jobs/"+job.job_id+"/technical/qa.json";
+ const q=await (await h.r2.get(key)).json();
+ q.geometry="AUTO_VERTICAL_PERSPECTIVE_CORRECTION";
+ q.qa_checks.GEOMETRY_UNCHANGED="NOT_APPLICABLE";q.qa_checks.GEOMETRY_TRANSFORM_EVIDENCED="PASS";
+ q.qa_checks.AUTO_VERTICAL_PERSPECTIVE_CORRECTED="PASS";
+ q.auto_vertical_perspective_correction={...q.auto_vertical_perspective_correction,status:"APPLIED",geometry_transform:"AUTO_VERTICAL_PERSPECTIVE_CORRECTION",
+  crop_area_fraction:0,invalid_border_fraction:.2,max_corner_drift_fraction:.11,vertical_residual_after_deg:.05,changed_mean_absolute_fraction:.09,
+  operations:[{op:"AUTO_VERTICAL_PERSPECTIVE"}],canvas_policy_version:3,canvas_review:{status:"BACKGROUND_FILLED",source_extent_preserved:true,blank_pixels_excluded_from_geometry_QA:true,generative_fill:false,background_fraction:.2,background_rgb16:[32768,32768,32768],projected_source_corners_norm:[[.01,.01],[.99,.1],[.85,.99],[.05,.9]]}};
+ await h.r2.put(key,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});
+ const st=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(st.technical_master_ready,true);
+ assert.equal(st.automatic_geometry_analysis.canvas_review.background_fraction,.2);
+ q.auto_vertical_perspective_correction.canvas_review.source_extent_preserved=false;
+ await h.r2.put(key,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});
+ const bad=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(bad.technical_master_ready,false);
+});
