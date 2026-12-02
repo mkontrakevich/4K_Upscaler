@@ -167,3 +167,50 @@ assert abs(proof["vertical_residual_after_deg"])<=.45
 assert result.shape==tilted.shape and result.dtype==np.uint16
 assert not np.array_equal(result,tilted)
 print("REMOTE_VP_WITH_CAMERA_TILT_CORRECTION_PASS")
+
+
+# FRONT ALIGN: real raster line detection, not a hand-entered desired angle.
+# Simulate residual horizontal skew after a successful pitch correction.
+from editorial_auto_vertical_perspective import _front_horizontal_model
+w,h=1280,800
+facade=np.full((h,w,3),10000,np.uint16)
+for x in range(120,1161,104):
+    cv2.line(facade,(x,100),(x,700),(49000,49000,49000),4)
+for y in range(120,701,80):
+    cv2.line(facade,(95,y),(1185,y),(47000,47000,47000),4)
+N=np.array([[1/(w-1),0,-.5],[0,1/(h-1),-.5],[0,0,1]],float)
+warp=np.linalg.inv(N)@np.array([[1,0,0],[.018,1,0],[.025,0,1]],float)@N
+skewed=cv2.warpPerspective(facade,warp,(w,h),flags=cv2.INTER_LINEAR,borderValue=(10000,10000,10000))
+obs=analyze(skewed)
+M,pre=_front_horizontal_model(obs,w,h)
+assert M is not None,pre
+assert pre["status"]=="CANDIDATE" and pre["p90_deg"]>.30,pre
+fixed=cv2.warpPerspective(skewed,M,(w,h),flags=cv2.INTER_LINEAR,borderValue=(10000,10000,10000))
+_,post=_front_horizontal_model(analyze(fixed),w,h)
+assert post["status"]=="NO_CHANGE_NEEDED",post
+assert post["p90_deg"]<=.30 and post["p90_deg"]<pre["p90_deg"]*.75,(pre,post)
+# An intentional angular shot cannot be frontally transformed.
+assert _front_horizontal_model({**obs,"scene":{"intent":"ANGLE"}},w,h)[0] is None
+# The full post-pitch solver composes a single warp against its input.
+known=(.5,-8.0)
+H,reason=vp_module._pixel_homography(w,h,known)
+assert H is not None,reason
+tilted=cv2.warpPerspective(skewed,np.linalg.inv(H),(w,h),flags=cv2.INTER_LINEAR,borderValue=(10000,10000,10000))
+obs2=analyze(tilted)
+before=tilted.copy()
+original_vp=vp_module._vertical_vp
+try:
+    vp_module._vertical_vp=lambda _: (known,{"line_count":20,"angular_support_ratio":1.0,"median_angular_error_deg":0.0})
+    result,proof=vp_module.apply(tilted,obs2)
+finally:
+    vp_module._vertical_vp=original_vp
+assert np.array_equal(before,tilted)
+assert proof["status"]=="APPLIED",proof
+assert proof["frontality_review"]["status"]=="APPLIED",proof
+assert proof["facade_frontality_changed"] is True,proof
+assert proof["frontality_review"]["after"]["p90_deg"]<=.30,proof
+assert abs(proof["vertical_residual_after_deg"])<=.45
+assert proof["invalid_border_fraction"]<=.00002
+assert proof["crop_area_fraction"]<=.30
+assert proof["HDR_applied"] is False and proof["generative_processing"] is False
+print("POST_VERTICAL_FRONT_ALIGNMENT_SYNTHETIC_PASS",pre,post)
