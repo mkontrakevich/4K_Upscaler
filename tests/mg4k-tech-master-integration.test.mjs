@@ -324,7 +324,7 @@ test("text localization uses bounded provider fallback and keeps successful frag
  assert.ok(main.includes('cropsComplete=crops.every((_,i)=>completedCrops.has(i))'));
 });
 
-test("TEXT LOCK 3 uses explicit coordinates and fails closed on incomplete visual review",()=>{
+test("TEXT LOCK 3 uses explicit coordinates and retains visual review warnings",()=>{
  const a=worker.indexOf("function decodeTextLocalization("),b=worker.indexOf("async function analyzeSceneWithOpenRouter(",a);
  const decode=new Function(worker.slice(a,b)+";return decodeTextLocalization;")();
  const data=decode({coordinate_space:"current_image_xy_0_1000",regions:[{left:100,top:200,right:800,bottom:400,text:"SIGN",polarity:"dark"}]});
@@ -343,7 +343,7 @@ test("TEXT LOCK 3 uses explicit coordinates and fails closed on incomplete visua
  assert.throws(()=>review({reviews:[{index:1,decision:"NO_TEXT"},{index:1,decision:"TEXT_MASK_MATCH"}]},2));
  assert.throws(()=>review({reviews:[]},1));
  assert.ok(main.includes('masks.some(m=>!m?.reviewed)'));
- assert.ok(main.includes('if(!m?.reviewed||ocrOverlap'));
+ assert.ok(main.includes('if(!m||ocrOverlap'));
  assert.ok(main.includes('review.decision==="NO_TEXT"&&!m'));
  assert.ok(main.includes('review.decision==="TEXT_MASK_MATCH"&&m'));
  assert.ok(main.includes('const missing=await reviewCoverage(session,scanCount)'));
@@ -485,7 +485,7 @@ test("SIGN LOCK allows explicit human acceptance, stop, close and per-run skip",
  assert.ok(d.includes('buildMasks(merged,aspect);paint()'));
  assert.ok(d.includes('position:sticky;bottom:0'));
  assert.ok(main.includes('skipSignLock?{...locks,text_signage:"soft"}:locks'));
- assert.ok(main.includes('if(skipSignLock&&!confirmPaidGeneration())return'));
+ assert.ok(main.includes('if(skipSignLock&&!window.confirm('));
  assert.ok(main.includes('form.append("text_lock_policy","strict-v1")'));
  assert.ok(worker.includes('text_regions_confirmation_required'));
 });
