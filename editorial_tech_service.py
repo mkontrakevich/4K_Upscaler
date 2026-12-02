@@ -210,6 +210,10 @@ def _canvas_route(handler,method,run_id,action):
     if method=="GET":
         if action=="canvas-status":
             _json(handler,200,state or {"status":"NOT_FOUND"});return True
+        if action=="canvas-reference":
+            if state.get("status")!="MASTER_READY" or not state.get("preflight",{}).get("reference"):
+                _json(handler,409,{"error":"canvas_reference_not_ready"});return True
+            _send_file(handler,folder/"reference.jpg","image/jpeg");return True
         names={"canvas-result":("filled16.tif","image/tiff"),"canvas-preview":("preview.jpg","image/jpeg")}
         if action not in names or state.get("status")!="READY":
             _json(handler,409,{"error":"canvas_output_not_ready"});return True
@@ -248,8 +252,10 @@ def _canvas_route(handler,method,run_id,action):
                 f.write(b);digest.update(b);remaining-=len(b)
         if remaining or digest.hexdigest()!=expected:raise ValueError("canvas_input_hash_mismatch")
         if action=="canvas-master":
-            from scripts.editorial_canvas_fill import preflight
-            with PROCESS_SLOT:verified=preflight(dst,plan)
+            from scripts.editorial_canvas_fill import preflight,prepare_reference
+            with PROCESS_SLOT:
+                verified=preflight(dst,plan)
+                verified["reference"]=prepare_reference(dst,plan,folder/"reference.jpg")
             (folder/"plan.json").write_text(json.dumps(plan))
             with MUTEX:CANVAS[run_id].update(status="MASTER_READY",preflight=verified)
         else:
