@@ -1045,3 +1045,12 @@ test("residual radial curvature detected after projective correction blocks tech
  const res=await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS});
  assert.equal(res.status,409);
 });
+
+import {canvasDonorMime} from "../src/editorial_canvas_fill.js";
+test("canvas donor MIME sniffing accepts actual PNG JPEG WebP signatures only",()=>{
+ assert.equal(canvasDonorMime(Uint8Array.from([137,80,78,71,13,10,26,10])),"image/png");
+ assert.equal(canvasDonorMime(Uint8Array.from([255,216,255])),"image/jpeg");
+ assert.equal(canvasDonorMime(Uint8Array.from([82,73,70,70,0,0,0,0,87,69,66,80])),"image/webp");
+ assert.equal(canvasDonorMime(Uint8Array.from([137,80,78,71])),null);
+ assert.equal(canvasDonorMime(new TextEncoder().encode("{invalid payload}")),null);
+});
