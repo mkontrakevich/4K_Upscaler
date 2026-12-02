@@ -142,7 +142,19 @@ async function verifiedTech(env,job) {
        ap?.geometry_transform!=="AUTO_VERTICAL_PERSPECTIVE_CORRECTION"||
        ap?.HDR_applied!==false||ap?.generative_processing!==false||
        !Number.isFinite(ap?.crop_area_fraction)||ap.crop_area_fraction<0||ap.crop_area_fraction>.30||
-       !Number.isFinite(ap?.invalid_border_fraction)||ap.invalid_border_fraction>.00002||
+       !Number.isFinite(ap?.invalid_border_fraction)||ap.invalid_border_fraction<0||
+       (ap.invalid_border_fraction>.00002&&(
+         ap.canvas_policy_version!==3||ap.canvas_review?.status!=="BACKGROUND_FILLED"||
+         ap.canvas_review?.source_extent_preserved!==true||
+         ap.canvas_review?.blank_pixels_excluded_from_geometry_QA!==true||
+         ap.canvas_review?.generative_fill!==false||
+         ap.canvas_review?.background_fraction!==ap.invalid_border_fraction||
+         ap.canvas_review?.background_fraction>.45||ap.crop_area_fraction!==0||
+         JSON.stringify(ap.canvas_review?.background_rgb16)!=="[32768,32768,32768]"||
+         !Array.isArray(ap.canvas_review?.projected_source_corners_norm)||
+         ap.canvas_review.projected_source_corners_norm.length!==4||
+         !ap.canvas_review.projected_source_corners_norm.every(p=>Array.isArray(p)&&p.length===2&&p.every(x=>Number.isFinite(x)&&x>=0&&x<=1))
+       ))||
        !Number.isFinite(ap?.max_corner_drift_fraction)||ap.max_corner_drift_fraction>.19||
        !Number.isFinite(ap?.vertical_residual_after_deg)||Math.abs(ap.vertical_residual_after_deg)>.45||
        (ap?.facade_frontality_changed===true&&(
@@ -283,7 +295,9 @@ async function availability(env,job) {
 // A successful TIFF readback is not proof of corrected camera geometry.
 function measuredGeometryHold(q){
   if(!q||q.correction?.perspective_corrected===true)return false;
-  const frontal=q.auto_vertical_perspective_correction?.frontality_review;
+  const vp=q.auto_vertical_perspective_correction;
+  if(vp?.status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(vp.reason||"")&&vp.evidence?.angular_support_ratio>=.80)return true;
+  const frontal=vp?.frontality_review;
   if(frontal?.intent==="FRONT_CANDIDATE"&&frontal.status==="HOLD")return true;
   const a=q.auto_geometry_analysis,v=a?.verticals;
   const intent=a?.scene?.intent;
@@ -299,7 +313,7 @@ function canGeometryRetry(job,a){
   if(a.d&&!(a.d.decision==="REWORK_REQUESTED"&&a.d.categories?.length===1&&a.d.categories[0]==="geometry"))return false;
   const vp=a.q.auto_vertical_perspective_correction;
   if(vp?.status==="APPLIED"&&!vp.frontality_review)return true;
-  if(vp?.frontality_review?.status==="HOLD")return true;
+  if(vp?.frontality_review?.status==="HOLD"||vp?.status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(vp.reason||""))return true;
   if(a.q.auto_geometry_analysis?.scene?.intent==="FRONT_CANDIDATE"&&a.q.auto_geometry_correction?.policy_version===2)return false;
   return measuredGeometryHold(a.q)||(!a.d&&!a.q.auto_geometry_correction&&(job.revision_num||1)===1)||
     (a.q.auto_geometry_analysis?.scene?.intent==="ANGLE");
@@ -393,7 +407,9 @@ function state(job,a) {
       perspective_applied:a.q?.auto_vertical_perspective_correction?.status==="APPLIED",
       perspective_residual_deg:a.q?.auto_vertical_perspective_correction?.vertical_residual_after_deg??null,
       perspective_status:a.q?.auto_vertical_perspective_correction?.status||"NOT_PERFORMED",
+      perspective_reason:a.q?.auto_vertical_perspective_correction?.reason||null,
       frontality_review:a.q?.auto_vertical_perspective_correction?.frontality_review||null,
+      canvas_review:a.q?.auto_vertical_perspective_correction?.canvas_review||null,
       correction_applied:a.q?.auto_geometry_correction?.status==="APPLIED",
       correction_status:a.q?.auto_geometry_correction?.status||"NOT_PERFORMED",
       roll_correction_deg:a.q?.auto_geometry_correction?.camera_roll_correction_deg??null,
