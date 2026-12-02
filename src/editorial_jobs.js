@@ -16,14 +16,14 @@ const hex=bytes=>[...new Uint8Array(bytes)].map(v=>v.toString(16).padStart(2,"0"
 
 export async function createEditorialIntakeJob(env,session,{filename,mime,source_key,source_sha256,bytes,
   parent_job_id=null,root_job_id=null,revision_num=1,inherit_access_hash=null,
-  correction_plan=null}) {
+  correction_plan=null,geometry_retry_reference_sha256=null}) {
   const id=crypto.randomUUID();
   const token=crypto.randomUUID().replaceAll("-","")+crypto.randomUUID().replaceAll("-","");
   const stamp=new Date().toISOString();
   const record={
     schema:1,job_id:id,owner_session_id:session.id,
     access_hash:inherit_access_hash||await hash(new TextEncoder().encode(token)),
-    parent_job_id,root_job_id,revision_num,correction_plan,
+    parent_job_id,root_job_id,revision_num,correction_plan,geometry_retry_reference_sha256,
     project:"tropicana-park",filename:String(filename||"image").slice(0,128),
     mime,source_key,source_sha256,source_bytes:bytes,created_at:stamp,
     status:parent_job_id?"QUEUED":"AWAITING_TECH_PROCESSING",stage:parent_job_id?"revision_queued":"source_stored",progress:parent_job_id?0:null,
@@ -67,6 +67,13 @@ async function verifiedTech(env,job) {
   const autoRoll=!job.correction_plan&&ag?.status==="APPLIED";
   const autoPerspective=!job.correction_plan&&ap?.status==="APPLIED";
   const autoSpatial=autoOptics||autoRoll||autoPerspective;
+  const radial=opticsDistortion?.residual_radial_correction;
+  const radialProof=opticsDistortion?.correction_basis==="MEASURED_PLUMB_LINES"&&
+    radial?.policy==="PLUMB_LINE_GUARD_V1"&&radial?.status==="APPLIED"&&radial?.geometry_transform==="RADIAL_PLUMB_LINE_CORRECTION"&&
+    radial?.before?.status==="RESIDUAL_CURVATURE_DETECTED"&&radial?.after?.status==="STRAIGHT_WITHIN_MEASURED_TOLERANCE"&&
+    Number.isFinite(radial?.before?.median_deviation_fraction)&&Number.isFinite(radial?.after?.median_deviation_fraction)&&
+    radial.after.median_deviation_fraction<radial.before.median_deviation_fraction*.75&&
+    radial.before.validation_support>=.65&&radial.before.validation_improvement>=.30&&radial.HDR_applied===false&&radial.generative_processing===false;
   const opticsStage=s=>s&&["APPLIED","NO_CHANGE_NEEDED","HOLD"].includes(String(s.status||""))&&
     s.HDR_applied===false&&s.generative_processing===false;
   const opticsQa=s=>s?.status==="APPLIED"?"PASS":s?.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":"HOLD";
@@ -102,7 +109,8 @@ async function verifiedTech(env,job) {
        q.qa_checks?.AUTO_VIGNETTING_CORRECTED!==opticsQa(opticsVignette)||
        q.qa_checks?.AUTO_OPTICS_CORRECTED!==opticsQa(opticsDistortion)||
        q.qa_checks?.AUTO_OPTICS_PROFILE_VERIFIED!==(ao?.profile_verified===true?"PASS":"HOLD")||
-       ((["APPLIED","NO_CHANGE_NEEDED"].includes(opticsDistortion?.status)||
+       (opticsDistortion?.correction_basis==="MEASURED_PLUMB_LINES"&&!radialProof)||
+       ((["APPLIED","NO_CHANGE_NEEDED"].includes(opticsDistortion?.status)&&!radialProof||
           ["APPLIED","NO_CHANGE_NEEDED"].includes(opticsCA?.status)||
           ["APPLIED","NO_CHANGE_NEEDED"].includes(opticsVignette?.status))&&ao?.profile_verified!==true)||
        (opticsDistortion?.status==="APPLIED"&&(
@@ -296,7 +304,9 @@ async function availability(env,job) {
 }
 // A successful TIFF readback is not proof of corrected camera geometry.
 function measuredGeometryHold(q){
-  if(!q||q.correction?.perspective_corrected===true)return false;
+  if(!q)return false;
+  if(q.final_plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED"||q.auto_optics_correction?.plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED")return true;
+  if(q.correction?.perspective_corrected===true)return false;
   const vp=q.auto_vertical_perspective_correction;
   if(vp?.status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(vp.reason||"")&&vp.evidence?.angular_support_ratio>=.80)return true;
   const frontal=vp?.frontality_review;
@@ -307,6 +317,14 @@ function measuredGeometryHold(q){
   return Number.isFinite(v.median_tilt_deg)&&Math.abs(v.median_tilt_deg)>.55&&
     q.auto_geometry_correction?.status!=="APPLIED"&&q.auto_vertical_perspective_correction?.status!=="APPLIED";
 }
+// The pre-roll scene label is not authoritative after projective correction.
+function effectiveGeometryIntent(q){
+  const before=q?.auto_geometry_analysis?.scene?.intent||"UNKNOWN";
+  const pitch=q?.auto_vertical_perspective_correction;
+  const after=pitch?.status==="APPLIED"?pitch.frontality_review?.intent:null;
+  if(before==="ANGLE"||after==="ANGLE")return "ANGLE";
+  return after==="FRONT_CANDIDATE"?"FRONT_CANDIDATE":before==="FRONT_CANDIDATE"&&(!after||after==="FRONT_CANDIDATE")?"FRONT_CANDIDATE":"UNKNOWN";
+}
 function canGeometryRetry(job,a){
   if(a.revision||a.approved||(job.revision_num||1)>=12)return false;
   if(!a.q&&job.parent_job_id&&["HOLD","FAILED"].includes(a.processing?.status))return true;
@@ -316,7 +334,9 @@ function canGeometryRetry(job,a){
   const vp=a.q.auto_vertical_perspective_correction;
   if(vp?.status==="APPLIED"&&!vp.frontality_review)return true;
   if(vp?.frontality_review?.status==="HOLD"||vp?.status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(vp.reason||""))return true;
-  if(a.q.auto_geometry_analysis?.scene?.intent==="FRONT_CANDIDATE"&&a.q.auto_geometry_correction?.policy_version===2)return false;
+  if(a.d?.decision==="REWORK_REQUESTED"&&effectiveGeometryIntent(a.q)!=="FRONT_CANDIDATE")return true;
+  if(effectiveGeometryIntent(a.q)==="ANGLE"&&a.q.auto_geometry_analysis)return true;
+  if(a.q.auto_geometry_correction?.policy_version===2)return false;
   return measuredGeometryHold(a.q)||(!a.d&&!a.q.auto_geometry_correction&&(job.revision_num||1)===1)||
     (a.q.auto_geometry_analysis?.scene?.intent==="ANGLE");
 }
@@ -360,6 +380,10 @@ function sourceVerification(job,a){
       distortion?.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":
       distortion?.status==="HOLD"?"HOLD_UNCALIBRATED":"NOT_PERFORMED",
     optical_correction_reason:distortion?.reason||null,
+    plumb_line_review:q?.final_plumb_line_review||null,
+    optical_plumb_line_review:optics?.plumb_line_review||null,
+    optical_profile_strength:distortion?.profile_strength??distortion?.profile_stage?.profile_strength??null,
+    residual_radial_correction:optics?.residual_radial_correction||null,
     chromatic_aberration:ca?.status==="APPLIED"?"PROFILE_APPLIED_PENDING_VISUAL_QA":
       ca?.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":
       ca?.status==="HOLD"?"HOLD":"NOT_PERFORMED",
@@ -401,7 +425,8 @@ function state(job,a) {
     source_verification:sourceVerification(job,a),
     automatic_geometry_analysis:a.q?.auto_geometry_analysis?{
       status:a.q.auto_geometry_analysis.status,
-      intent:a.q.auto_geometry_analysis.scene?.intent||"UNKNOWN",
+      intent:effectiveGeometryIntent(a.q),
+      initial_intent:a.q.auto_geometry_analysis.scene?.intent||"UNKNOWN",
       confidence:a.q.auto_geometry_analysis.scene?.confidence??null,
       vertical_lines:a.q.auto_geometry_analysis.vertical_inlier_count||0,
       vertical_tilt_deg:a.q.auto_geometry_analysis.verticals?.median_tilt_deg??null,
@@ -444,13 +469,16 @@ function state(job,a) {
     ],
     progress:a.q?100:typeof a.processing?.progress==="number"?Math.min(99,a.processing.progress):!a.processing&&job.parent_job_id?0:null,
     progress_kind:a.q?"TECHNICAL_STAGE_COMPLETE":a.processing?.status==="PROCESSING"?"TECHNICAL_STAGE_MILESTONES":"NOT_MEASURED",
-    message:a.d?.decision==="REWORK_REQUESTED"?
+    message:a.q?.final_plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED"||a.q?.auto_optics_correction?.plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED"?"Обнаружена остаточная кривизна архитектурных линий. Мастер не допускается к утверждению.":
+    a.d?.decision==="REWORK_REQUESTED"?
       "Мастер возвращён на доработку. Для фронтального фасада запустите автоисправление перспективы либо укажите 4 угла; для света и цвета доступен отдельный корректор.":
       measuredGeometryHold(a.q)?"Геометрия требует доработки: автоматическая коррекция не подтвердила обе оси.":
+      a.q&&job.geometry_retry_reference_sha256===a.q.master_sha256?"Повторная коррекция не изменила мастер. Нового подтверждённого геометрического преобразования нет; проверьте остаточный дефект.":
       a.q?"Технический мастер готов; требуется визуальное утверждение QA.":
       qaIntegrityHold?"HOLD: технический TIFF сохранён, но проверка целостности не подтверждена. Откройте диагностику задания.":
       a.processing?.message||job.message,
     error:a.processing?.error||null,
+    geometry_retry_unchanged:!!(a.q&&job.geometry_retry_reference_sha256&&a.q.master_sha256===job.geometry_retry_reference_sha256),
     technical_master_ready:!!a.q,technical_qa:a.q?{master_sha256:a.q.master_sha256,master_bytes:a.q.master_bytes,bit_depth:16,HDR_applied:false,source_kind:a.q.source_kind||"RASTER"}:null,
     locks:job.locks,approval:a.d?{decision:a.d.decision,at:a.d.at}:null,
     can_approve:!!a.q&&!a.d&&!measuredGeometryHold(a.q),can_reject:!!a.q&&!a.d,
@@ -458,7 +486,7 @@ function state(job,a) {
     can_retry_rework:!!a.q&&!a.revision&&a.d?.decision==="REWORK_REQUESTED"&&(job.revision_num||1)<12,
     can_upload_revision:(a.d?.decision==="REWORK_REQUESTED"||a.autoHold)&&!a.revision,
     geometry_hold:measuredGeometryHold(a.q),
-    frontal_rework_available:a.q?.auto_geometry_analysis?.scene?.intent==="FRONT_CANDIDATE"&&!a.revision&&!a.approved&&(job.revision_num||1)<12&&(!a.d||(a.d.decision==="REWORK_REQUESTED"&&a.d.categories?.length===1&&a.d.categories[0]==="geometry")),
+    frontal_rework_available:effectiveGeometryIntent(a.q)==="FRONT_CANDIDATE"&&!a.revision&&!a.approved&&(job.revision_num||1)<12&&(!a.d||(a.d.decision==="REWORK_REQUESTED"&&a.d.categories?.length===1&&a.d.categories[0]==="geometry")),
     can_auto_geometry_reprocess:canGeometryRetry(job,a),
     can_geometry_rework:!!a.q&&!a.revision&&(
       !a.d||(a.d.decision==="REWORK_REQUESTED"&&
@@ -605,8 +633,8 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     retrySelection={categories:[...cats],note,at:new Date().toISOString()};
     a.d={...a.d,categories:[...cats],note};
     // A frontal return must actually invoke the two-axis facade solver, not rerun an identical automatic pass.
-    const front=a.q.auto_geometry_analysis?.scene?.intent==="FRONT_CANDIDATE";
-    path=geometry?(front?"/api/editorial/job/rework/geometry":canGeometryRetry(job,a)?"/api/editorial/job/auto-geometry":"/api/editorial/job/rework/geometry"):"/api/editorial/job/rework/auto";
+    const front=effectiveGeometryIntent(a.q)==="FRONT_CANDIDATE";
+    path=geometry?(front?"/api/editorial/job/rework/geometry":"/api/editorial/job/auto-geometry"):"/api/editorial/job/rework/auto";
     request=new Request(request.url,{method:"POST",headers:request.headers,body:JSON.stringify({anchor_mode:"AUTO_FRONT",frontality_requested:true,photometric_parameters:input.photometric_parameters})});
   }
 
@@ -727,7 +755,8 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       filename:job.filename,mime:job.mime,source_key:job.source_key,
       source_sha256:job.source_sha256,bytes:job.source_bytes,
       parent_job_id:id,root_job_id:job.root_job_id||id,revision_num:version,
-      inherit_access_hash:job.access_hash,correction_plan:null
+      inherit_access_hash:job.access_hash,correction_plan:null,
+      geometry_retry_reference_sha256:a.q?.master_sha256||job.correction_plan?.parent_master_sha256||job.geometry_retry_reference_sha256||null
     });
     const link={
       schema:2,type:"AUTO_GEOMETRY_REPROCESS_V1",
@@ -774,7 +803,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     if(a.revision)return json({error:"revision_already_created",job_id:a.revision.job_id},409);
     let input;try{input=await request.json()}catch{return json({error:"invalid_geometry_input"},400)}
     const automatic=input?.anchor_mode==="AUTO_FRONT";
-    if(automatic&&a.q.auto_geometry_analysis?.scene?.intent==="ANGLE")return json({error:"angle_requires_camera_geometry_reprocess"},409);
+    if(automatic&&effectiveGeometryIntent(a.q)!=="FRONT_CANDIDATE")return json({error:"frontality_not_confirmed",message:"Фронтальная плоскость не подтверждена. Используйте повторную коррекцию с сохранением ракурса."},409);
     if(automatic?input.frontality_requested!==true:input?.facade_assumption_confirmed!==true)
       return json({error:automatic?"explicit_frontality_request_required":"rectangular_planar_facade_confirmation_required"},422);
     if(firstGeometryReturn&&(

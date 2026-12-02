@@ -56,7 +56,9 @@ with tempfile.TemporaryDirectory() as td:
     assert proof["chromatic_aberration"]["reason"]=="NONLINEAR_RENDERED_SOURCE_UNSAFE_FOR_PROFILE_TCA"
     assert proof["vignetting"]["status"]=="HOLD"
     assert proof["vignetting"]["reason"]=="NONLINEAR_RENDERED_SOURCE_UNSAFE_FOR_PROFILE_VIGNETTING"
-    assert proof["distortion"]["status"] in ("APPLIED","NO_CHANGE_NEEDED"),proof
+    assert proof["distortion"]["status"]=="HOLD",proof
+    assert proof["distortion"]["profile_strength"]==0 and proof["distortion"]["plumb_line_guard"]["status"]=="UNVERIFIED",proof
+    assert np.array_equal(rendered_out,rendered)
 
 # Lensfun stages for linear RAW are independent. A profile with suitable
 # calibration can correct vignetting/TCA even though the source extension is irrelevant.

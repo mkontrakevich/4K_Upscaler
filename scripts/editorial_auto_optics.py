@@ -387,6 +387,23 @@ def _apply_distortion_lensfun(rgb16, cam, lens, meta):
             lensfunpy.ModifyFlags.DISTORTION, np.uint16, scale=0.0
         )
         scale = float(getattr(mod, "scale", 1.0) or 1.0)
+        strength=1.0
+        guard=None
+        if meta.get("source_kind")=="RASTER":
+            from editorial_plumb_line_guard import extract,choose_profile,profile_forward_mapper
+            # Same aspect and camera model, low-resolution coordinate map only.
+            f=min(1.,1400/max(w,h));pw,ph=max(2,round(w*f)),max(2,round(h*f))
+            proxy=_modifier(cam,lens,pw,ph,meta["focal_mm"],aperture,distance,
+                lensfunpy.ModifyFlags.DISTORTION,np.uint16,scale=0.0)
+            coords_proxy=proxy.apply_geometry_distortion(0.,0.,pw,ph)
+            if coords_proxy is None:
+                return rgb16,_stage(reason="PROFILE_PROXY_UNAVAILABLE",profile_verified=True)
+            strength,guard=choose_profile(extract(rgb16),profile_forward_mapper(coords_proxy,pw,ph))
+            if strength==0:
+                return rgb16,_stage(status="NO_CHANGE_NEEDED" if guard["status"]=="IDENTITY_PRESERVED" else "HOLD",
+                    reason=guard["reason"],profile_verified=True,profile_strength=0.,plumb_line_guard=guard,
+                    crop_area_fraction=0.,invalid_coordinate_fraction=0.,changed_mean_absolute_fraction=0.)
+            scale=1+strength*(scale-1)
         crop_fraction = max(0.0, 1.0 - 1.0 / (scale * scale)) if scale > 1 else 0.0
         if crop_fraction > MAX_DISTORTION_CROP_FRACTION:
             return rgb16, _stage(
@@ -409,6 +426,9 @@ def _apply_distortion_lensfun(rgb16, cam, lens, meta):
                 return rgb16, _stage(reason="DISTORTION_COORDINATE_SHAPE_INVALID",
                                      profile_verified=True)
             mx, my = coords[..., 0], coords[..., 1]
+            if strength!=1.:
+                yy,xx=np.mgrid[y0:y0+hh,0:w].astype(np.float32)
+                mx=xx+strength*(mx-xx);my=yy+strength*(my-yy)
             valid = np.isfinite(mx) & np.isfinite(my) & (mx >= 0) & (mx <= w - 1) & (my >= 0) & (my <= h - 1)
             invalid += int(valid.size - np.count_nonzero(valid))
             total += int(valid.size)
@@ -442,6 +462,7 @@ def _apply_distortion_lensfun(rgb16, cam, lens, meta):
             reason=None,
             profile_verified=True,
             scale=round(scale, 6),
+            profile_strength=round(strength,6),plumb_line_guard=guard,
             crop_area_fraction=round(crop_fraction, 7),
             invalid_coordinate_fraction=round(invalid_fraction, 7),
             changed_mean_absolute_fraction=round(changed, 7),
@@ -582,7 +603,12 @@ def apply(rgb16, source_path: Path, source_kind: str, source_metadata=None):
                 "source": manual["calibration_source"],
                 "calibration_type": manual["calibration_type"],
             }
-            current, evidence["distortion"] = _manual_distortion(current, manual)
+            if source_kind=="RASTER":
+                # This old fallback has no rendered-JPEG correction-strength
+                # validation. Do not apply a second calibration blindly.
+                evidence["distortion"]=_stage(reason="MANUAL_PROFILE_RENDERED_CORRECTION_UNVERIFIED",profile_verified=True)
+            else:
+                current, evidence["distortion"] = _manual_distortion(current, manual)
             evidence["chromatic_aberration"] = _stage(reason="MANUAL_FALLBACK_HAS_NO_TCA_CALIBRATION")
             evidence["vignetting"] = _stage(reason="MANUAL_FALLBACK_HAS_NO_VIGNETTING_CALIBRATION")
         else:
@@ -591,6 +617,22 @@ def apply(rgb16, source_path: Path, source_kind: str, source_metadata=None):
             evidence["chromatic_aberration"] = _stage(reason=evidence["reason"])
             evidence["vignetting"] = _stage(reason=evidence["reason"])
 
+    # Independent residual radial correction, before any projective warp.
+    # This is image-derived evidence, never presented as a verified lens profile.
+    from editorial_plumb_line_guard import correct_residual,review_image
+    previous=float(evidence["distortion"].get("crop_area_fraction") or 0.)
+    try:
+        current, residual=correct_residual(current,previous)
+        evidence["residual_radial_correction"]=residual
+        if residual["status"]=="APPLIED":
+            d=evidence["distortion"]
+            total=1-(1-previous)*(1-residual["crop_area_fraction"])
+            evidence["distortion"]=_stage(status="APPLIED",reason=None,profile_verified=bool(evidence["profile"]),
+                correction_basis="MEASURED_PLUMB_LINES",profile_stage=d,
+                crop_area_fraction=total,invalid_coordinate_fraction=0.,residual_radial_correction=residual)
+        evidence["plumb_line_review"]=review_image(current)
+    except Exception as error:
+        evidence["plumb_line_review"]={"status":"UNVERIFIED","reason":"PLUMB_LINE_ENGINE_FAILED_"+type(error).__name__}
     stages = [
         evidence["distortion"]["status"],
         evidence["chromatic_aberration"]["status"],

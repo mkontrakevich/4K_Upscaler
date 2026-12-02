@@ -16,6 +16,8 @@ on:
       - 'scripts/editorial_deterministic_correction.py'
       - 'scripts/editorial_facade_geometry.py'
       - 'scripts/editorial_auto_perspective_analysis.py'
+      - 'scripts/editorial_plumb_line_guard.py'
+      - 'tests/editorial-plumb-line.py'
       - 'scripts/editorial_auto_roll_correction.py'
       - 'tests/editorial-auto-scene-geometry.py'
       - 'tests/editorial-auto-roll.py'
@@ -131,6 +133,7 @@ jobs:
           python tests/editorial-auto-scene-geometry.py
           python tests/editorial-auto-roll.py
           python tests/editorial-auto-tech-master-v2.py
+          python tests/editorial-plumb-line.py
           python tests/editorial-canvas-fill.py
       - name: Validate geometry module
         run: |

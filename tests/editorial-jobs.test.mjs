@@ -745,6 +745,10 @@ test("automatic camera levelling evidence must pass independent QA checks",async
 
 test("explicit automatic frontality creates an immutable-source job without pretending human anchors",async()=>{
  const h=harness(),v1=await intake(h),sha=await tech(h,v1);
+ const qaKey="tropicana-park/editorial-jobs/"+v1.job_id+"/technical/qa.json";
+ const qa=await (await h.r2.get(qaKey)).json();
+ qa.auto_geometry_analysis={status:"OBSERVATION_ONLY",scene:{intent:"FRONT_CANDIDATE"}};
+ await h.r2.put(qaKey,JSON.stringify(qa));
  await h.call("/api/editorial/job/decision?job="+v1.job_id,"POST",{
   decision:"REWORK_REQUESTED",master_sha256:sha,categories:["geometry"],
   note:"Correct the horizontal perspective of this frontal facade"
@@ -993,4 +997,51 @@ test("canvas completion requires approved masked master, explicit single paid co
  assert.equal((await h.call("/api/editorial/job/canvas-preview?job="+job.job_id)).status,409);
  assert.equal((await h.call("/api/editorial/job/canvas-download?job="+job.job_id)).status,409);
  assert.equal((await (await h.r2.get(k)).json()).master_sha256,sha);
+});
+
+
+test("DSC03800 regression: post-pitch angled scene must not invoke AUTO_FRONT on first return",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ const prefix="tropicana-park/editorial-jobs/",k=prefix+job.job_id+"/technical/qa.json";
+ const q=await (await h.r2.get(k)).json();
+ q.auto_geometry_analysis={status:"OBSERVATION_ONLY",scene:{intent:"UNKNOWN",confidence:.69}};
+ q.geometry="AUTO_VERTICAL_PERSPECTIVE_CORRECTION";
+ q.qa_checks.GEOMETRY_UNCHANGED="NOT_APPLICABLE";q.qa_checks.GEOMETRY_TRANSFORM_EVIDENCED="PASS";
+ q.qa_checks.AUTO_VERTICAL_PERSPECTIVE_CORRECTED="PASS";
+ q.auto_vertical_perspective_correction={...q.auto_vertical_perspective_correction,status:"APPLIED",geometry_transform:"AUTO_VERTICAL_PERSPECTIVE_CORRECTION",
+   crop_area_fraction:.1,invalid_border_fraction:0,max_corner_drift_fraction:.11,vertical_residual_after_deg:.05,changed_mean_absolute_fraction:.09,
+   operations:[{op:"AUTO_VERTICAL_PERSPECTIVE"}],frontality_review:{intent:"ANGLE",status:"NOT_APPLICABLE"}};
+ await h.r2.put(k,JSON.stringify(q));
+ const st=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(st.automatic_geometry_analysis.intent,"ANGLE");
+ assert.equal(st.frontal_rework_available,false);
+ assert.equal(st.can_auto_geometry_reprocess,true);
+ assert.equal((await h.call("/api/editorial/job/rework/geometry?job="+job.job_id,"POST",{anchor_mode:"AUTO_FRONT",frontality_requested:true})).status,409);
+ const input={decision:"REWORK_REQUESTED",master_sha256:sha,categories:["geometry"],note:"Исправить геометрию, сохраняя угловой ракурс"};
+ assert.equal((await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",input)).status,200);
+ const launches=[];h.env.TROPICANA_TECH_WORKFLOW={async create(x){launches.push(x)}};
+ const response=await h.call("/api/editorial/job/rework/retry?job="+job.job_id,"POST",input);
+ assert.equal(response.status,201);
+ const child=await (await h.r2.get(prefix+(await response.json()).job_id+"/job.json")).json();
+ assert.equal(child.correction_plan,null);
+ assert.equal(child.source_key,job.source_key);
+ assert.equal(child.geometry_retry_reference_sha256,sha);
+ assert.equal(launches.length,1);
+ await tech(h,child);
+ const result=await (await h.call("/api/editorial/job/status?job="+child.job_id)).json();
+ assert.equal(result.geometry_retry_unchanged,true);
+});
+
+
+test("residual radial curvature detected after projective correction blocks technical approval",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ const k="tropicana-park/editorial-jobs/"+job.job_id+"/technical/qa.json",q=await (await h.r2.get(k)).json();
+ q.final_plumb_line_review={policy:"PLUMB_LINE_GUARD_V1",status:"RESIDUAL_CURVATURE_DETECTED",line_count:12,median_deviation_fraction:.0014};
+ await h.r2.put(k,JSON.stringify(q));
+ const st=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(st.geometry_hold,true);
+ assert.equal(st.can_approve,false);
+ assert.equal(st.source_verification.plumb_line_review.status,"RESIDUAL_CURVATURE_DETECTED");
+ const res=await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS});
+ assert.equal(res.status,409);
 });
