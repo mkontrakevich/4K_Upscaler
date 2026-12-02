@@ -42,12 +42,19 @@ export async function readCanvasState(env,job){
  if(!request||request.master_sha256!==current.master_sha256)return null;
  const d=await json(b,r+"decision.json");
  const proof=s?.status==="AWAITING_HUMAN_QA"?await json(b,r+"proof.json"):null;
- const verified=canvasOutputVerified(proof,request);
- const decision=verified&&d?.output_sha256===proof.output_sha256?d.decision:null;
- return {run_id:current.run_id,master_sha256:request.master_sha256,status:s?.status||"QUEUED",stage:s?.stage||"dispatch",
-  progress:s?.progress??null,error:s?.error||null,decision,proof:verified?proof:null,
+ let verified=canvasOutputVerified(proof,request);
+ if(verified){
+  const [m,v]=await Promise.all([b.head(r+"filled16.tif"),b.head(r+"preview.jpg")]);
+  verified=!!(m&&v&&m.size===proof.output_bytes&&v.size===proof.preview_bytes&&
+    m.httpMetadata?.contentType==="image/tiff"&&v.httpMetadata?.contentType==="image/jpeg"&&
+    h(m.checksums?.sha256||new ArrayBuffer(0))===proof.output_sha256&&h(v.checksums?.sha256||new ArrayBuffer(0))===proof.preview_sha256);
+ }
+ const integrityHold=s?.status==="AWAITING_HUMAN_QA"&&!verified;
+ const decision=verified&&d?.output_sha256===proof.output_sha256&&["APPROVED","REJECTED"].includes(d.decision)?d.decision:null;
+ return {run_id:current.run_id,master_sha256:request.master_sha256,status:integrityHold?"HOLD":s?.status||"QUEUED",stage:integrityHold?"integrity_hold":s?.stage||"dispatch",
+  progress:integrityHold?null:s?.progress??null,error:integrityHold?"CANVAS_OUTPUT_INTEGRITY_HOLD":s?.error||null,decision,proof:verified?proof:null,
   can_preview:!!verified,can_download:verified&&decision==="APPROVED",
-  can_review:verified&&!decision,can_retry:["HOLD","FAILED"].includes(s?.status)||decision==="REJECTED",
+  can_review:verified&&!decision,can_retry:!integrityHold&&(["HOLD","FAILED"].includes(s?.status)||decision==="REJECTED"),
   active:!s||["QUEUED","PROCESSING"].includes(s.status)};
 }
 const aspect=(w,h)=>["1:1","2:3","3:2","3:4","4:3","4:5","5:4","9:16","16:9","21:9"].map(s=>{
@@ -109,10 +116,11 @@ export async function runCanvasFill(env,id,run,step,processor){
  const b=env.TROPICANA_EDITORIAL_R2,r=root(id,run);
  try{
   const plan=await step.do("canvas-verify-request",async()=>{
+   const current=await json(b,"tropicana-park/editorial-jobs/"+id+"/canvas-fill/current.json");
    const p=await json(b,r+"request.json"),qa=await json(b,"tropicana-park/editorial-jobs/"+id+"/technical/qa.json"),
     job=await json(b,"tropicana-park/editorial-jobs/"+id+"/job.json"),decision=await json(b,"tropicana-park/editorial-jobs/"+id+"/technical/decision.json");
    const expected=canvasPlan(qa,job||{});
-   if(!p||!expected||JSON.stringify(expected)!==JSON.stringify(Object.fromEntries(Object.keys(expected).map(k=>[k,p[k]])))||
+   if(current?.run_id!==run||!p||!expected||JSON.stringify(expected)!==JSON.stringify(Object.fromEntries(Object.keys(expected).map(k=>[k,p[k]])))||
       p.paid_confirmed!==true||decision?.decision!=="APPROVED"||decision.master_sha256!==p.master_sha256)throw Error("CANVAS_REQUEST_OR_APPROVAL_HOLD");
    return p;
   });
@@ -122,9 +130,17 @@ export async function runCanvasFill(env,id,run,step,processor){
    const c=await processor(env);
    const v=await c.fetch(new Request(endpoint(run,"status")));
    if(!v.ok)throw Error("CANVAS_PROCESSOR_NOT_READY");
-   return send(c,b,run,"master",plan.master_key,plan.master_sha256,plan.master_bytes,{"x-canvas-plan":encodeURIComponent(JSON.stringify(plan))});
+   await send(c,b,run,"master",plan.master_key,plan.master_sha256,plan.master_bytes,{"x-canvas-plan":encodeURIComponent(JSON.stringify(plan))});
+   const preflight=await c.fetch(new Request(endpoint(run,"status")));
+   const ready=preflight.ok?await preflight.json():{};
+   if(ready.status!=="MASTER_READY"||ready.preflight?.mask_verified!==true)throw Error("CANVAS_MASK_PREFLIGHT_HOLD");
+   return ready.preflight;
   });
-  const donor=await step.do("canvas-single-paid-generation",{retries:{limit:0,delay:"1 second"},timeout:"5 minutes"},()=>generate(env,b,r,plan,id));
+  const donor=await step.do("canvas-single-paid-generation",{retries:{limit:0,delay:"1 second"},timeout:"5 minutes"},async()=>{
+   const current=await json(b,"tropicana-park/editorial-jobs/"+id+"/canvas-fill/current.json");
+   if(current?.run_id!==run)throw Error("CANVAS_ATTEMPT_SUPERSEDED");
+   return generate(env,b,r,plan,id);
+  });
   await step.do("canvas-transfer-donor", {retries:{limit:0,delay:"1 second"}},async()=>{
    await state(b,r,{status:"PROCESSING",stage:"masked_composition",progress:65});
    const c=await processor(env);return send(c,b,run,"donor",r+"donor.png",donor.sha256,donor.size);
