@@ -14,6 +14,9 @@ ENGINE = "AUTO_VERTICAL_PERSPECTIVE_V1"
 MAX_CROP_FRACTION = 0.30
 MAX_ZOOM = 1.20
 MAX_CORNER_DRIFT = 0.19
+MAX_BACKGROUND_FRACTION = .45
+BACKGROUND_RGB16 = (32768,32768,32768)
+CANVAS_POLICY_VERSION = 3
 
 
 def _line_coeff(p):
@@ -302,17 +305,57 @@ def apply(rgb16, analysis):
                 break
         return chosen_local
 
+    def fit_canvas(base_h):
+        # Preserve the entire transformed quadrilateral within the original
+        # output dimensions. Uniform fit/translation never changes angles.
+        # No content synthesis, reflection or artificial extension of edges.
+        moved=cv2.perspectiveTransform(corners,base_h).reshape(-1,2).astype(np.float64)
+        if not np.all(np.isfinite(moved)):
+            return None
+        lo=moved.min(axis=0);hi=moved.max(axis=0);span=hi-lo
+        if np.any(span<=0):return None
+        scale=min((w-5)/span[0],(h-5)/span[1],1.0)
+        if scale<.65:return None
+        center=(lo+hi)*.5
+        fit=np.array([[scale,0,(w-1)*.5-scale*center[0]],
+                      [0,scale,(h-1)*.5-scale*center[1]],[0,0,1]],float)
+        H=fit@base_h
+        quad=cv2.perspectiveTransform(corners,H).reshape(-1,2)
+        if np.any(quad<1) or np.any(quad>np.array([w-2,h-2])):return None
+        # Validity mask is computed from actual original pixels.
+        mask=cv2.warpPerspective(np.ones((h,w),np.uint8),H,(w,h),
+            flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=0)
+        blank=1-float(mask.mean())
+        drift=float(np.max(np.linalg.norm(quad-corners.reshape(-1,2),axis=1))/diag)
+        if blank>MAX_BACKGROUND_FRACTION or drift>MAX_CORNER_DRIFT:return None
+        return H,float(scale),blank,drift,0.0
+
+    def render(candidate):
+        matrix,_,blank,_,_=candidate
+        padded=blank>.00002
+        # Explicit gray padding is not original scene content.
+        image=cv2.warpPerspective(rgb16,matrix,(w,h),flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_CONSTANT,borderValue=BACKGROUND_RGB16 if padded else (0,0,0))
+        mask=None
+        if padded:
+            mask=cv2.warpPerspective(np.ones((h,w),np.uint8),matrix,(w,h),
+                flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=0)
+            image[mask==0]=BACKGROUND_RGB16
+        return image,mask
+
     chosen = choose_candidate(hbase)
     if chosen is None:
-        base["reason"] = "VERTICAL_PERSPECTIVE_SAFE_CROP_OR_DRIFT_LIMIT"
-        return rgb16, base
+        chosen=fit_canvas(hbase)
+        if chosen is None:
+            base["reason"] = "VERTICAL_PERSPECTIVE_SAFE_CROP_AND_CANVAS_LIMIT"
+            base["canvas_review"]={"status":"HOLD","reason":"SAFE_CROP_AND_FULL_EXTENT_FIT_FAILED"}
+            return rgb16, base
 
     H, zoom, invalid, drift, crop = chosen
-    corrected = cv2.warpPerspective(rgb16, H, (w, h), flags=cv2.INTER_LINEAR,
-                                    borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+    corrected,valid_mask=render(chosen)
 
     from editorial_auto_perspective_analysis import analyze
-    after = analyze(corrected)
+    after = analyze(corrected,valid_mask)
     v = after.get("verticals") or {}
     residual = v.get("median_tilt_deg")
     refinements = []
@@ -332,18 +375,18 @@ def apply(rgb16, analysis):
         # preserving y and avoiding the extra crop of a second rotation.
         Sh = np.array([[1, -shear, 0], [0, 1, 0], [0, 0, 1]], dtype=np.float64)
         A = C2i @ Sh @ C2
-        refined = choose_candidate(A @ hbase)
+        refined = fit_canvas(A@hbase) if invalid>.00002 else (choose_candidate(A@hbase) or fit_canvas(A@hbase))
         if refined is not None:
             H2, zoom2, invalid2, drift2, crop2 = refined
-            corrected2 = cv2.warpPerspective(rgb16, H2, (w, h), flags=cv2.INTER_LINEAR,
-                                             borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
-            after2 = analyze(corrected2)
+            corrected2,mask2=render(refined)
+            after2 = analyze(corrected2,mask2)
             v2 = after2.get("verticals") or {}
             residual2 = v2.get("median_tilt_deg")
             if (isinstance(residual2, (int, float)) and math.isfinite(float(residual2)) and
                 abs(float(residual2)) < abs(residual_before_refine)):
                 H, zoom, invalid, drift, crop = H2, zoom2, invalid2, drift2, crop2
                 corrected, after, v, residual = corrected2, after2, v2, float(residual2)
+                valid_mask=mask2
                 refinements.append({
                     "op": "POST_QA_VERTICAL_RESIDUAL_SHEAR",
                     "measured_residual_before_deg": round(residual_before_refine, 5),
@@ -376,14 +419,13 @@ def apply(rgb16, analysis):
     front_review={**front_before,"before":front_before,"after":None}
     frontal_applied=False
     if front_matrix is not None:
-        chosen_front=choose_candidate(front_matrix@H,zoom)
+        chosen_front=fit_canvas(front_matrix@H) if invalid>.00002 else (choose_candidate(front_matrix@H,zoom) or fit_canvas(front_matrix@H))
         if chosen_front is None:
             front_review.update(status="HOLD",reason="FRONT_CROP_OR_DRIFT_LIMIT")
         else:
             Hf,zf,ivf,df,cf=chosen_front
-            trial=cv2.warpPerspective(rgb16,Hf,(w,h),flags=cv2.INTER_LINEAR,
-                                      borderMode=cv2.BORDER_CONSTANT,borderValue=(0,0,0))
-            trial_analysis=analyze(trial)
+            trial,trial_mask=render(chosen_front)
+            trial_analysis=analyze(trial,trial_mask)
             _,post=_front_horizontal_model(trial_analysis,w,h)
             vr=(trial_analysis.get("verticals") or {}).get("median_tilt_deg")
             front_review["after"]=post
@@ -391,6 +433,7 @@ def apply(rgb16, analysis):
                 and abs(vr)<=.45 and post["p90_deg"]<front_before["p90_deg"]*.75):
                 H,zoom,invalid,drift,crop=Hf,zf,ivf,df,cf
                 corrected,after,residual=trial,trial_analysis,vr
+                valid_mask=trial_mask
                 frontal_applied=True
                 front_review.update(status="APPLIED",reason=None)
                 refinements.append({"op":"POST_VERTICAL_FRONT_ALIGNMENT",
@@ -401,6 +444,18 @@ def apply(rgb16, analysis):
             else:
                 front_review.update(status="HOLD",reason="FRONT_RESIDUAL_QA_FAILED")
     base["frontality_review"]=front_review
+    padded=invalid>.00002
+    base["canvas_policy_version"]=CANVAS_POLICY_VERSION
+    base["canvas_review"]={
+        "status":"BACKGROUND_FILLED" if padded else "CROP_WITHIN_LIMIT",
+        "reason":"CROP_OR_DRIFT_LIMIT_REQUIRES_FULL_EXTENT_FIT" if padded else None,
+        "background_fraction":round(invalid,8) if padded else 0.0,
+        "background_rgb16":list(BACKGROUND_RGB16) if padded else None,
+        "source_extent_preserved":padded,
+        "blank_pixels_excluded_from_geometry_QA":padded,
+        "generative_fill":False,
+        "projected_source_corners_norm":[[round(float(x)/(w-1),8),round(float(y)/(h-1),8)] for x,y in cv2.perspectiveTransform(corners,H).reshape(-1,2)] if padded else None
+    }
     base["facade_frontality_changed"]=frontal_applied
     base["horizontal_depth_preserved_by_design"]=not frontal_applied
     # Bound temporary allocations even on >16 MP originals.
@@ -413,7 +468,8 @@ def apply(rgb16, analysis):
         "status": "APPLIED", "reason": None,
         "geometry_transform": "AUTO_VERTICAL_PERSPECTIVE_CORRECTION",
         "homography": [[round(float(x), 10) for x in row] for row in H],
-        "crop_zoom": round(zoom, 6),
+        "crop_zoom": 1.0 if padded else round(zoom, 6),
+        "canvas_fit_scale":round(zoom,6) if padded else None,
         "crop_area_fraction": round(crop, 7),
         "invalid_border_fraction": round(invalid, 8),
         "max_corner_drift_fraction": round(drift, 7),
@@ -424,7 +480,8 @@ def apply(rgb16, analysis):
         "operations": [{
             "op": "AUTO_VERTICAL_PERSPECTIVE",
             "vanishing_point_norm": [round(float(vx), 6), round(float(vy), 6)],
-            "crop_zoom": round(zoom, 6),
+            "crop_zoom": 1.0 if padded else round(zoom, 6),
+            "canvas_mode":"FULL_EXTENT_NEUTRAL_BACKGROUND" if padded else "SAFE_CROP",
             "interpolation": "LINEAR",
         }] + refinements,
     })
