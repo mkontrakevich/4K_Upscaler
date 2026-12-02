@@ -830,6 +830,15 @@ function updateSourceVerification(data){
    String(x||"").startsWith("HOLD")?holdReason(reason):"Не выполнялось";
  e("intake-source-optics-profile").textContent=v.optical_profile==="VERIFIED"?"Профиль подтверждён":"HOLD · профиль не подтверждён";
  e("intake-source-optics").textContent=stage(v.optical_correction,v.optical_correction_reason);
+ const plumb=v.plumb_line_review,prePlumb=v.optical_plumb_line_review;
+ const bend=plumb?.status==="RESIDUAL_CURVATURE_DETECTED"||prePlumb?.status==="RESIDUAL_CURVATURE_DETECTED";
+ if(bend)e("intake-source-optics").textContent="Обнаружена остаточная дисторсия · утверждение заблокировано";
+ else if(plumb?.status==="STRAIGHT_WITHIN_MEASURED_TOLERANCE"){
+   const px=Number.isFinite(plumb.p90_deviation_fraction)&&v.width&&v.height?" · отклонение 90% линий до "+(plumb.p90_deviation_fraction*Math.hypot(v.width,v.height)).toFixed(1)+" пикс.":"";
+   e("intake-source-optics").textContent=(v.residual_radial_correction?.status==="APPLIED"?"Остаточная дисторсия исправлена":"Прямолинейность измерена")+px;
+ }else if(plumb)e("intake-source-optics").textContent+=" · прямолинейность не подтверждена";
+ if(Number.isFinite(v.optical_profile_strength))e("intake-source-optics").title="Применено "+Math.round(v.optical_profile_strength*100)+"% коррекции профиля по проверке линий";
+ else e("intake-source-optics").removeAttribute("title");
  e("intake-source-ca").textContent=stage(v.chromatic_aberration,v.chromatic_aberration_reason);
  e("intake-source-vignetting").textContent=stage(v.vignetting,v.vignetting_reason);
  const front=data.automatic_geometry_analysis?.frontality_review;
@@ -870,6 +879,7 @@ function updateSourceVerification(data){
    (applied.length?"TECH MASTER автоматически исправил: "+applied.join(", ")+". ":"Отдельные технические этапы не потребовали безопасной коррекции. ")+
    (canvas?.status==="BACKGROUND_FILLED"?"Внимание: "+(canvas.background_fraction*100).toFixed(1)+"% холста — нейтральный фон, не часть исходной фотографии. Генеративного заполнения не было. ":
     geometry.perspective_status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(geometry.perspective_reason||"")?"Перспектива не исправлена: предел кадрирования/холста. ":"")+
+   (bend?"Обнаружена кривизна: нужна коррекция оптики до утверждения. ":plumb?.status==="UNVERIFIED"?"Недостаточно данных для подтверждения прямолинейности всех линий. ":"")+
    (evidenceOnly?"Экспозиция и цвет сохранены: нет подтверждённого основания для изменения. ":"HOLD означает, что система не стала угадывать параметры. ")+"Перед утверждением сравните SOURCE / TECH MASTER в «Сплит» при 100% масштабе.";
 }
 let reworkSubmitting=false;
