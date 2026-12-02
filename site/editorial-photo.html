@@ -395,7 +395,26 @@
           <label><input type="checkbox" value="other"> Другое</label>
         </div>
         <p id="intake-rework-hint" class="muted" role="status">Выберите геометрию отдельно либо свет и цвет. Остальные замечания требуют отдельной проверки.</p>
-        <label for="intake-rework-note">Что исправить</label>
+        <div id="intake-photo-parameters" hidden style="margin:10px 0;padding:12px;border:1px solid #3b6178">
+          <h4 style="margin:0 0 8px">Подтверждённые параметры коррекции</h4>
+          <p class="muted">Изменения применяются к предыдущему TIFF, без повторного изменения геометрии. Значения по умолчанию ничего не меняют. Укажите причину в замечании.</p>
+          <div id="intake-exposure-parameters" hidden>
+            <label for="intake-rework-ev">Экспозиция (EV, от −0,65 до +0,65)</label>
+            <input id="intake-rework-ev" type="number" min="-0.65" max="0.65" step="0.05" value="0">
+            <p class="muted">Плюс — светлее, минус — темнее. Без подтверждённого основания оставьте 0.</p>
+          </div>
+          <div id="intake-color-parameters" hidden>
+            <label>Коррекция каналов RGB (%, от −8 до +8)</label>
+            <div class="flex">
+              <label>Красный <input id="intake-rework-r" type="number" min="-8" max="8" step="1" value="0"></label>
+              <label>Зелёный <input id="intake-rework-g" type="number" min="-8" max="8" step="1" value="0"></label>
+              <label>Синий <input id="intake-rework-b" type="number" min="-8" max="8" step="1" value="0"></label>
+            </div>
+            <p class="muted">Изменение только по подтверждённому цветовому отклонению, не по среднему цвету сцены.</p>
+          </div>
+          <p class="muted">Если коррекция создаёт новые пересветы или провалы в чёрное, система остановит обработку. После расчёта сравните предыдущий и новый мастер.</p>
+        </div>
+        <label for="intake-rework-note">Что исправить и почему</label>
         <textarea id="intake-rework-note" rows="3" maxlength="2000" placeholder="Замечание" style="width:100%"></textarea>
         <div class="flex">
           <button class="btn" id="intake-rework-submit" type="button">Создать исправленную версию</button>
@@ -726,8 +745,10 @@ function updateSourceVerification(data){
    front?.status==="NO_CHANGE_NEEDED"?"Вертикали исправлены · горизонтали в допуске"+angle:
    stage(v.perspective_correction);
  if(front?.reason)e("intake-source-perspective").title=String(front.reason);else e("intake-source-perspective").removeAttribute("title");
- e("intake-source-exposure").textContent=stage(v.exposure_correction);
- e("intake-source-color").textContent=stage(v.color_correction);
+ const evidenceOnly=v.photometric_policy==="EVIDENCE_ONLY_V2";
+ e("intake-source-exposure").textContent=evidenceOnly?"Сохранена · нет подтверждённой ошибки":stage(v.exposure_correction);
+ e("intake-source-color").textContent=evidenceOnly?(v.source_kind==="CAMERA_RAW"?"Сохранён баланс камеры · нет эталона":"Сохранён · нет цветового эталона"):stage(v.color_correction);
+ if(evidenceOnly){e("intake-source-exposure").title="Яркость сцены сама по себе не доказывает ошибку экспозиции. EV = 0.";e("intake-source-color").title="Малонасыщенный цвет не доказывает нейтральность поверхности. Усиление каналов = 1.";}else{e("intake-source-exposure").removeAttribute("title");e("intake-source-color").removeAttribute("title");}
  const visual=e("intake-source-visual-status");
  visual.textContent=v.visual_review==="INCLUDED_IN_APPROVED_TECH_QA"?
    "Визуальная QA: утверждено человеком":
@@ -744,7 +765,7 @@ function updateSourceVerification(data){
  ].filter(Boolean);
  e("intake-source-visual-note").textContent=
    (applied.length?"TECH MASTER автоматически исправил: "+applied.join(", ")+". ":"Отдельные технические этапы не потребовали безопасной коррекции. ")+
-   "HOLD означает, что система не стала угадывать параметры. Перед утверждением сравните SOURCE / TECH MASTER в «Сплит» при 100% масштабе.";
+   (evidenceOnly?"Экспозиция и цвет сохранены: нет подтверждённого основания для изменения. ":"HOLD означает, что система не стала угадывать параметры. ")+"Перед утверждением сравните SOURCE / TECH MASTER в «Сплит» при 100% масштабе.";
 }
 let reworkSubmitting=false;
 function renderTechnicalProgress(data){
@@ -905,6 +926,7 @@ function activateIntake(id,revision=null){
 
  intakePreviewFor="";intakePreviewReady=false;intakeState=null;intakeProof=null;
  e("intake-rework-note").value="";
+ ["ev","r","g","b"].forEach(k=>e("intake-rework-"+k).value="0");
  e("intake-rework-categories").querySelectorAll("input").forEach(x=>x.checked=false);
  e("intake-rework-hint").textContent="Выберите геометрию отдельно либо свет и цвет.";
  updateIntakeActions();
@@ -935,6 +957,26 @@ function activateIntake(id,revision=null){
  intakeStatus().catch(err=>{e("intake-message").textContent=String(err)});
  intakePoll=setInterval(()=>intakeStatus().catch(err=>{e("intake-message").textContent=String(err)}),5000);
 }
+function updatePhotoParameters(){
+ const cats=reworkCategories();
+ e("intake-photo-parameters").hidden=!cats.some(x=>x==="exposure"||x==="color");
+ e("intake-exposure-parameters").hidden=!cats.includes("exposure");
+ e("intake-color-parameters").hidden=!cats.includes("color");
+}
+function readPhotoParameters(cats){
+ const p={};
+ if(cats.includes("exposure")){
+  const x=e("intake-rework-ev").valueAsNumber;
+  if(!Number.isFinite(x)||Math.abs(x)<.05||Math.abs(x)>.65)throw Error("Укажите обоснованное изменение экспозиции от 0,05 до 0,65 EV со знаком.");
+  p.exposure=x;
+ }
+ if(cats.includes("color")){
+  const a=["r","g","b"].map(k=>e("intake-rework-"+k).valueAsNumber);
+  if(a.some(x=>!Number.isFinite(x)||Math.abs(x)>8)||Math.max(...a.map(Math.abs))<1)throw Error("Укажите изменение RGB от 1 до 8 процентов со знаком.");
+  p.color=a.map(x=>Math.round((1+x/100)*10000)/10000);
+ }
+ return p;
+}
 async function submitRework(){
  if(!intakeProof?.master_sha256||!intakeId||intakeBusy||!intakeState?.can_rework)return;
  const categories=reworkCategories(),note=e("intake-rework-note").value.trim();
@@ -943,6 +985,7 @@ async function submitRework(){
  const geometry=categories.length===1&&categories[0]==="geometry";
  const lightColor=categories.every(x=>x==="exposure"||x==="color");
  if(!geometry&&!lightColor){hint.textContent="Выберите геометрию отдельно либо свет и цвет. Детализация и материалы пока не поддерживаются в TECH.";return;}
+ let parameters={};try{if(lightColor)parameters=readPhotoParameters(categories)}catch(err){hint.textContent=String(err.message||err);return;}
  const id=intakeId,token=jobToken(id),master=intakeProof.master_sha256;
  intakeBusy=true;reworkSubmitting=true;renderTechnicalProgress(intakeState);updateIntakeActions();e("intake-rework-submit").disabled=true;
  try{
@@ -955,7 +998,7 @@ async function submitRework(){
   }
   const response=await fetch(base+"/job/rework/retry?job="+encodeURIComponent(id),{
    method:"POST",headers:sessionHeaders({"content-type":"application/json"}),
-   body:JSON.stringify({master_sha256:master,categories,note})
+   body:JSON.stringify({master_sha256:master,categories,note,photometric_parameters:parameters})
   });
   const result=await response.json().catch(()=>({}));
   if(!response.ok||!result.job_id)throw Error(result.message||result.error||"Не удалось создать новую версию");
@@ -1101,26 +1144,12 @@ async function automaticFrontRework(){
 }
 async function automaticRework(){
  if(!intakeId||!intakeState?.can_auto_rework)return;
- const parentId=intakeId,token=jobToken(parentId);
- intakeBusy=true;reworkSubmitting=true;renderTechnicalProgress(intakeState);updateIntakeActions();
- e("intake-auto-rework").disabled=true;
- reworkProgress("Запрос технической коррекции отправляется. Ожидаем ответ сервера…");
- e("intake-auto-eligibility").textContent="Запускается техническая коррекция без OpenRouter. Cloudflare может учитывать вычислительные ресурсы...";
- try{
-  const res=await fetch(base+"/job/rework/auto?job="+encodeURIComponent(parentId),{
-    method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:"{}"
-  });
-  const data=await res.json().catch(()=>({}));
-  if(!res.ok)throw Error(data.reason||data.error||"correction_HOLD");
-  if(!data.job_id)throw Error("correction_job_missing");
-  if(token)persistJobToken(data.job_id,token);
-  activateIntake(data.job_id,data.revision_num);
-   reworkProgress("Сервер принял запрос новой версии. Следите за фактическими этапами обработки и QA.");
- }catch(error){
-   reworkProgress("Доработка остановлена (HOLD): "+String(error.message||error));
-  e("intake-auto-eligibility").textContent="HOLD: "+String(error.message||error);
-  e("intake-message").textContent="Техническая коррекция остановлена: "+String(error.message||error);
- }finally{if(reworkSubmitting){reworkSubmitting=false;if(intakeState)renderTechnicalProgress(intakeState);}intakeBusy=false;updateIntakeActions()}
+ const previous=intakeState.rework||{};
+ e("intake-rework-categories").querySelectorAll("input").forEach(x=>x.checked=(previous.categories||[]).includes(x.value));
+ e("intake-rework-note").value=previous.note||"";
+ updatePhotoParameters();
+ e("intake-rework-form").hidden=false;
+ e("intake-rework-form").scrollIntoView({block:"nearest"});
 }
 async function uploadRevision(){
  if(!intakeId||!intakeState?.can_upload_revision)return;
@@ -1403,7 +1432,7 @@ e("upload").addEventListener("click",()=>upload().catch(err=>say(String(err))));
 e("intake-approve").addEventListener("click",()=>intakeDecision("APPROVED"));
 e("intake-reject").addEventListener("click",()=>{
  if(intakeState?.can_retry_rework){const previous=intakeState.rework||{};e("intake-rework-categories").querySelectorAll("input").forEach(x=>x.checked=(previous.categories||[]).includes(x.value));e("intake-rework-note").value=previous.note||"";}
- e("intake-rework-form").hidden=false;e("intake-rework-note").focus();
+ updatePhotoParameters();e("intake-rework-form").hidden=false;e("intake-rework-note").focus();
 });
 e("intake-rework-submit").addEventListener("click",submitRework);
 e("intake-rework-cancel").addEventListener("click",()=>e("intake-rework-form").hidden=true);
@@ -1412,6 +1441,7 @@ e("intake-revision-submit").addEventListener("click",uploadRevision);
  e("intake-front-auto").addEventListener("click",automaticFrontRework);
 
 e("intake-auto-rework").addEventListener("click",automaticRework);
+e("intake-rework-categories").addEventListener("change",updatePhotoParameters);
 async function startAutoGeometryVersion(){
  if(!intakeId||!intakeState?.can_auto_geometry_reprocess||intakeBusy)return;
  if(intakeState.frontal_rework_available){await automaticFrontRework();return;}

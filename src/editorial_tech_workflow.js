@@ -30,20 +30,42 @@ async function processor(env){
   return c;
 }
 async function start(env,id,job,previewOnly=false){
-  const input=await env.TROPICANA_EDITORIAL_R2.get(job.source_key);
+  let input=await env.TROPICANA_EDITORIAL_R2.get(job.source_key);
   if(!input||input.size!==job.source_bytes||!input.body)throw Error("source_missing_or_size_changed");
   const nativeSha=input.checksums?.sha256?hex(input.checksums.sha256):null;
   const metadataSha=input.customMetadata?.sha256||null;
   if(nativeSha&&nativeSha!==job.source_sha256)throw Error("source_R2_checksum_mismatch");
   if(metadataSha&&metadataSha!==job.source_sha256)throw Error("source_SHA_metadata_mismatch");
   if(!nativeSha&&!metadataSha)throw Error("source_SHA_evidence_missing");
+  const plan=job.correction_plan,parentPhoto=!previewOnly&&plan?.photometric_policy==="EXPLICIT_PARENT_MASTER_V2";
+  let inputSha=job.source_sha256,inputMime=job.mime;
+  if(parentPhoto){
+    if(!ID.test(plan.parent_job_id)||!SHA.test(plan.parent_master_sha256)||plan.original_source_sha256!==job.source_sha256)
+      throw Error("parent_lineage_invalid");
+    await input.body.cancel();
+    const parentQA=await env.TROPICANA_EDITORIAL_R2.get(ROOT(plan.parent_job_id)+"technical/qa.json");
+    const pq=parentQA?await parentQA.json():null;
+    if(!pq||pq.job_id!==plan.parent_job_id||pq.source_sha256!==job.source_sha256||
+       pq.master_sha256!==plan.parent_master_sha256||pq.master_bytes!==plan.parent_master_bytes||
+       pq.geometry!==plan.parent_context?.geometry||pq.width!==plan.parent_context?.width||pq.height!==plan.parent_context?.height||
+       pq.source_kind!==plan.parent_context?.source_kind||pq.source_signal_bits!==plan.parent_context?.source_signal_bits||
+       pq.technical_status!=="TECHNICAL_QA_PASS"||pq.master_bit_depth!==16)
+      throw Error("parent_QA_integrity_HOLD");
+    input=await env.TROPICANA_EDITORIAL_R2.get(ROOT(plan.parent_job_id)+"technical/master16.tif");
+    if(!input||!input.body||input.size!==plan.parent_master_bytes||
+       input.httpMetadata?.contentType!=="image/tiff"||
+       input.customMetadata?.sha256!==plan.parent_master_sha256||
+       !input.checksums?.sha256||hex(input.checksums.sha256)!==plan.parent_master_sha256)
+      throw Error("parent_TIFF_integrity_HOLD");
+    inputSha=plan.parent_master_sha256;inputMime="image/tiff";
+  }
   const c=await processor(env);
   const {readable,writable}=new FixedLengthStream(input.size);
   const copy=input.body.pipeTo(writable);
   const request=new Request(endpoint(id,previewOnly?"preview-start":"start"),{
     method:"POST",body:readable,headers:{
-      "content-type":job.mime,
-      "x-source-sha256":job.source_sha256,
+      "content-type":inputMime,
+      "x-source-sha256":inputSha,
       "x-source-filename":encodeURIComponent(job.filename),"x-mg4k-source-size":String(input.size),
       ...(job.correction_plan?{"x-mg4k-correction-plan":encodeURIComponent(JSON.stringify(job.correction_plan))}:{})
     }
@@ -66,6 +88,8 @@ async function proof(env,id,job){
   if(!r.ok)throw Error("technical_QA_missing_"+r.status);
   const qa=await r.json();
   const geometryPlan=job.correction_plan?.type==="GEOMETRY_FACADE_QUAD_V1";
+  const parentPhoto=job.correction_plan?.photometric_policy==="EXPLICIT_PARENT_MASTER_V2";
+  const parentSpatial=parentPhoto&&job.correction_plan.parent_context?.geometry!=="IDENTITY_NO_CORRECTION";
   const ao=qa.auto_optics_correction,ag=qa.auto_geometry_correction;
   const ap=qa.auto_vertical_perspective_correction,ph=qa.auto_photometric_correction;
   const opticsDistortion=ao?.distortion, opticsCA=ao?.chromatic_aberration, opticsVignette=ao?.vignetting;
@@ -95,10 +119,10 @@ async function proof(env,id,job){
        (qa.qa_checks?.GEOMETRY_TRANSFORM_EVIDENCED!=="PASS"||
         qa.qa_checks?.GEOMETRY_UNCHANGED!=="NOT_APPLICABLE"||
         qa.geometry!=="CONTROLLED_PROJECTIVE_WARP"):
-       autoSpatial?
+       (autoSpatial||parentSpatial)?
        (qa.qa_checks?.GEOMETRY_TRANSFORM_EVIDENCED!=="PASS"||
         qa.qa_checks?.GEOMETRY_UNCHANGED!=="NOT_APPLICABLE"||
-        !["AUTO_LENS_PROFILE_CORRECTION","AUTO_CAMERA_ROLL_CORRECTION","AUTO_VERTICAL_PERSPECTIVE_CORRECTION"].includes(qa.geometry)):
+        !(parentPhoto?qa.geometry===job.correction_plan.parent_context.geometry:["AUTO_LENS_PROFILE_CORRECTION","AUTO_CAMERA_ROLL_CORRECTION","AUTO_VERTICAL_PERSPECTIVE_CORRECTION"].includes(qa.geometry))):
        (qa.qa_checks?.GEOMETRY_UNCHANGED!=="PASS"||
         qa.geometry!=="IDENTITY_NO_CORRECTION"))||
      (!job.correction_plan&&qa.technical_version!=="AUTO_TECH_MASTER_V2")||
@@ -178,12 +202,33 @@ async function proof(env,id,job){
        ph?.engine!=="AUTO_NEUTRAL_PHOTOMETRY_V1"||
        ph?.HDR_applied!==false||ph?.generative_processing!==false||
        ph?.local_tone_mapping!==false||
+       (ph?.policy_version===2&&(
+         ph.policy!=="EVIDENCE_ONLY_V2"||
+         ph.status!=="HOLD"||ph.exposure_status!=="HOLD"||ph.color_status!=="HOLD"||
+         ph.exposure_ev!==0||ph.changed_mean_absolute_fraction!==0||
+         !Array.isArray(ph.gain_rgb)||ph.gain_rgb.length!==3||ph.gain_rgb.some(x=>x!==1)||
+         !Array.isArray(ph.operations)||ph.operations.length!==0||
+         ph.decision!=="PRESERVE_SOURCE_TONE_AND_COLOR"||
+         ph.evidence?.assessment!=="OBSERVATION_ONLY"||
+         ph.evidence?.exposure_reference_verified!==false||
+         ph.evidence?.neutral_reference_verified!==false
+       ))||
        (ph?.status==="APPLIED"&&(
          !Number.isFinite(ph?.changed_mean_absolute_fraction)||ph.changed_mean_absolute_fraction<.0015||
          !Number.isFinite(ph?.clipped_pixel_fraction)||ph.clipped_pixel_fraction>.006||
          !Array.isArray(ph?.operations)||ph.operations.length===0
        ))
      ))||
+     (parentPhoto&&(qa.correction?.photometric_policy!=="EXPLICIT_PARENT_MASTER_V2"||
+       qa.correction?.geometry_reference!=="VERIFIED_PARENT_MASTER"||
+       qa.correction?.photometric_parameters?.exposure!==job.correction_plan.photometric_parameters?.exposure||
+       JSON.stringify(qa.correction?.photometric_parameters?.color)!==JSON.stringify(job.correction_plan.photometric_parameters?.color)||
+       qa.parent_input_sha256!==job.correction_plan.parent_master_sha256||
+       qa.qa_checks?.PARENT_MASTER_SHA256!=="PASS"||qa.qa_checks?.PARENT_GEOMETRY_PRESERVED!=="PASS"||
+       qa.geometry!==job.correction_plan.parent_context.geometry||
+       qa.width!==job.correction_plan.parent_context.width||qa.height!==job.correction_plan.parent_context.height||
+       !Number.isFinite(qa.correction?.clipped_pixel_fraction)||qa.correction.clipped_pixel_fraction>.001||
+       !Number.isFinite(qa.correction?.new_black_fraction)||qa.correction.new_black_fraction>.001))||
      !SHA.test(qa.master_sha256||"")||
      !Number.isInteger(qa.master_bytes)||qa.master_bytes<200000||
      (job.correction_plan&&(
@@ -271,7 +316,14 @@ async function persist(env,id,job,qa){
     if(!Number.isInteger(qa.source_preview_bytes)||qa.source_preview_bytes<10000||
        !SHA.test(String(qa.source_preview_sha256||"")))
       throw Error("RAW_source_preview_QA_missing");
-    const sourceView=await c.fetch(new Request(endpoint(id,"source-preview")));
+    let sourceView;
+    if(job.correction_plan?.photometric_policy==="EXPLICIT_PARENT_MASTER_V2"){
+      const parentView=await env.TROPICANA_EDITORIAL_R2.get(ROOT(job.correction_plan.parent_job_id)+"technical/source-preview.jpg");
+      if(!parentView||parentView.size!==qa.source_preview_bytes||!parentView.checksums?.sha256||
+         hex(parentView.checksums.sha256)!==qa.source_preview_sha256||parentView.customMetadata?.sha256!==qa.source_preview_sha256)
+        throw Error("parent_RAW_preview_integrity_HOLD");
+      sourceView=new Response(parentView.body,{headers:{"content-type":"image/jpeg","content-length":String(parentView.size)}});
+    }else sourceView=await c.fetch(new Request(endpoint(id,"source-preview")));
     if(!sourceView.ok||sourceView.headers.get("content-type")!=="image/jpeg"||
        Number(sourceView.headers.get("content-length"))!==qa.source_preview_bytes)
       throw Error("RAW_source_preview_invalid");

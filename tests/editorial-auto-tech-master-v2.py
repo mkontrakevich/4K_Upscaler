@@ -87,29 +87,33 @@ p=_profile_for({"make":"SONY","camera":"ILCE-7M4","lens":"FE 16-35mm F2.8 GM","f
 assert p and p["id"]=="SONY_FE1635F28GM_16MM_PTLENS_3RD_PARTY"
 assert _profile_for({"make":"SONY","camera":"ILCE-7M4","lens":"UNKNOWN","focal_mm":16.0}) is None
 
-# Measurably dark neutral signal gets a bounded global exposure correction.
-dark=np.full((520,760,3),np.uint16(round(.025*65535)),np.uint16)
-fixed,proof=apply_photo(dark,"CAMERA_RAW")
-assert proof["status"]=="APPLIED",proof
-assert proof["exposure_status"]=="APPLIED",proof
-assert 0.08<=proof["exposure_ev"]<=.65
-assert proof["HDR_applied"] is False and proof["local_tone_mapping"] is False
-assert proof["generative_processing"] is False
-assert float(np.mean(fixed))>float(np.mean(dark))
-
-# A small measurable neutral color cast is corrected without changing geometry.
-cast=np.empty((520,760,3),np.uint16)
-cast[:,:,0]=np.uint16(round(.300*65535))
-cast[:,:,1]=np.uint16(round(.285*65535))
-cast[:,:,2]=np.uint16(round(.280*65535))
-balanced,color=apply_photo(cast,"RASTER")
-assert color["status"]=="APPLIED",color
-assert color["color_status"]=="APPLIED",color
-assert color["HDR_applied"] is False and color["generative_processing"] is False
-assert balanced.shape==cast.shape and balanced.dtype==np.uint16
-before=np.mean(cast.astype(np.float64),axis=(0,1))
-after=np.mean(balanced.astype(np.float64),axis=(0,1))
-assert (after.max()-after.min()) < (before.max()-before.min())
+# A histogram is observational evidence, not a calibrated exposure target.
+# High-key architecture, snow, clipping, low-key and warm interiors remain
+# unchanged unless a separate justified photometric correction is requested.
+for label,values,kind in (
+    ("white_facade",(.80,.80,.80),"RASTER"),
+    ("snow",(.97,.98,1.0),"RASTER"),
+    ("bright_interior",(.76,.72,.69),"RASTER"),
+    ("low_key",(.06,.045,.03),"RASTER"),
+    ("warm_material",(.300,.285,.280),"RASTER"),
+    ("dark_linear_RAW",(.025,.025,.025),"CAMERA_RAW"),
+    ("bright_linear_RAW",(.80,.80,.80),"CAMERA_RAW"),
+):
+    source=np.empty((520,760,3),np.uint16)
+    source[:]=np.uint16(np.rint(np.asarray(values)*65535))
+    output,proof=apply_photo(source,kind)
+    assert np.array_equal(output,source),label
+    assert proof["policy"]=="EVIDENCE_ONLY_V2",proof
+    assert proof["exposure_ev"]==0 and proof["gain_rgb"]==[1,1,1],proof
+    assert proof["operations"]==[] and proof["changed_mean_absolute_fraction"]==0,proof
+    assert proof["status"]=="HOLD" and proof["exposure_status"]=="HOLD" and proof["color_status"]=="HOLD",proof
+    assert proof["evidence"]["assessment"]=="OBSERVATION_ONLY",proof
+    assert proof["HDR_applied"] is False and proof["generative_processing"] is False
+    if label=="white_facade":
+        assert abs(proof["evidence"]["display_luminance_percentiles"]["p50"]-.80)<.001,proof
+    if label=="snow":
+        assert proof["evidence"]["source_saturated_fraction"]==1.0,proof
+    print("PHOTOMETRIC_PRESERVATION_PASS",label,proof["exposure_ev"])
 
 # Synthetic distributed verticals converging at a stable off-frame VP produce
 # a valid camera-level vertical perspective model, not facade frontalization.

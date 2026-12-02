@@ -62,7 +62,7 @@ async function tech(h,job){
  const geom=job.correction_plan?.type==="GEOMETRY_FACADE_QUAD_V1";
  const masterKey="tropicana-park/editorial-jobs/"+job.job_id+"/technical/master16.tif";
  const bytes=new Uint8Array(1100000);bytes.set([73,73,43,0]); // Genuine BigTIFF magic for negative file-type gate.
- if(job.correction_plan)bytes[256]=23;
+ if(job.correction_plan)bytes[256]=job.revision_num||2;
  const digest=await crypto.subtle.digest("SHA-256",bytes);
  const sha=[...new Uint8Array(digest)].map(v=>v.toString(16).padStart(2,"0")).join("");
  await h.r2.put(masterKey,bytes,{
@@ -81,7 +81,8 @@ async function tech(h,job){
    master_bit_depth:16,technical_status:"TECHNICAL_QA_PASS",
    width:640,height:480,source_signal_bits:8,source_kind:"RASTER",
    technical_version:job.correction_plan?(geom?"CONTROLLED_GEOMETRY_RECTIFICATION_V1":"DETERMINISTIC_PHOTOMETRIC_REWORK_V1"):"AUTO_TECH_MASTER_V2",
-   geometry:geom?"CONTROLLED_PROJECTIVE_WARP":"IDENTITY_NO_CORRECTION",
+   geometry:job.correction_plan?.parent_context?.geometry||(geom?"CONTROLLED_PROJECTIVE_WARP":"IDENTITY_NO_CORRECTION"),
+   parent_input_sha256:job.correction_plan?.photometric_policy==="EXPLICIT_PARENT_MASTER_V2"?job.correction_plan.parent_master_sha256:null,
    auto_optics_correction:job.correction_plan?null:{
      schema:2,engine:"AUTO_PROFILED_OPTICS_V2",status:"HOLD",completeness:"NONE",
      reason:"OPTICS_METADATA_INCOMPLETE",profile_verified:false,profile_id:null,
@@ -109,6 +110,7 @@ async function tech(h,job){
      GEOMETRY_UNCHANGED:geom?"NOT_APPLICABLE":"PASS",
      GEOMETRY_TRANSFORM_EVIDENCED:geom?"PASS":"NOT_APPLICABLE",
      TIFF_READBACK:"PASS",
+     PARENT_MASTER_SHA256:"PASS",PARENT_GEOMETRY_PRESERVED:"PASS",
      AUTO_OPTICS_PROFILE_VERIFIED:geom?"NOT_APPLICABLE":"HOLD",
      AUTO_OPTICS_CORRECTED:geom?"NOT_APPLICABLE":"HOLD",
      AUTO_LENS_DISTORTION_CORRECTED:geom?"NOT_APPLICABLE":"HOLD",
@@ -124,6 +126,10 @@ async function tech(h,job){
      parent_master_sha256:job.correction_plan.parent_master_sha256,
      remarks_sha256:job.correction_plan.remarks_sha256,
      changed_mean_absolute_fraction:.02,
+     ...(job.correction_plan.photometric_policy==="EXPLICIT_PARENT_MASTER_V2"?{
+       photometric_policy:"EXPLICIT_PARENT_MASTER_V2",geometry_reference:"VERIFIED_PARENT_MASTER",
+       photometric_parameters:job.correction_plan.photometric_parameters,
+       clipped_pixel_fraction:0,new_black_fraction:0}:{}),
      geometry_transform:geom?"CONTROLLED_PROJECTIVE_WARP":"IDENTITY",
      operations:geom?[{op:"PROJECTIVE_RECTIFY_MARKED_FACADE",point_count:4}]:
        [{op:"GLOBAL_EXPOSURE",ev:.25}],
@@ -448,7 +454,9 @@ test("auto V2 preserves source, changes master and keeps human QA mandatory",asy
  const created=[];h.env.TROPICANA_TECH_WORKFLOW={async create(x){created.push(x);return x}};
  const forbidden=await h.call("/api/editorial/job/rework/auto?job="+job.job_id,"POST",{},false);
  assert.equal(forbidden.status,404);
- const res=await h.call("/api/editorial/job/rework/auto?job="+job.job_id,"POST",{});
+ const missing=await h.call("/api/editorial/job/rework/auto?job="+job.job_id,"POST",{});
+ assert.equal(missing.status,422);assert.equal(created.length,0);
+ const res=await h.call("/api/editorial/job/rework/auto?job="+job.job_id,"POST",{photometric_parameters:{exposure:.25,color:[1.02,1,.98]}});
  assert.equal(res.status,201);
  const out=await res.json();assert.equal(out.source_unchanged,true);
  assert.equal(out.generation_started,false);
@@ -486,7 +494,7 @@ test("auto correction HOLD permits controlled corrected-source V3 without overwr
   note:"Exposure needs measured correction; review all bright regions"
  });
  h.env.TROPICANA_TECH_WORKFLOW={async create(x){return {id:x.id}}};
- const auto=await (await h.call("/api/editorial/job/rework/auto?job="+v1.job_id,"POST",{})).json();
+ const auto=await (await h.call("/api/editorial/job/rework/auto?job="+v1.job_id,"POST",{photometric_parameters:{exposure:.25}})).json();
  const v2=auto.job_id;
  await h.r2.put("tropicana-park/editorial-jobs/"+v2+"/processing-state.json",
   JSON.stringify({job_id:v2,status:"HOLD",stage:"correction_hold",
@@ -818,7 +826,7 @@ test("mixed legacy return can be retried with a supported selection and V2 can b
  const launch=[];h.env.TROPICANA_TECH_WORKFLOW={async create(x){launch.push(x)}};
  const uri="/api/editorial/job/rework/retry?job="+v1.job_id;
  assert.equal((await h.call(uri,"POST",{master_sha256:sha,categories:decision.categories,note:decision.note})).status,422);
- const input={master_sha256:sha,categories:["exposure"],note:"Исправить экспозицию"};
+ const input={master_sha256:sha,categories:["exposure"],note:"Исправить экспозицию",photometric_parameters:{exposure:.25}};
  assert.equal((await h.call(uri,"POST",input,false)).status,404);
  assert.equal((await h.call(uri,"POST",{...input,master_sha256:"f".repeat(64)})).status,422);
  const res=await h.call(uri,"POST",input);assert.equal(res.status,201);
@@ -835,7 +843,7 @@ test("mixed legacy return can be retried with a supported selection and V2 can b
  assert.equal(state.can_rework,true);
  const r2=await h.call("/api/editorial/job/decision?job="+child.job_id,"POST",{decision:"REWORK_REQUESTED",master_sha256:sha2,categories:["color"],note:"Уточнить баланс белого"});
  assert.equal(r2.status,200);
- const r3=await h.call("/api/editorial/job/rework/retry?job="+child.job_id,"POST",{master_sha256:sha2,categories:["color"],note:"Уточнить баланс белого"});
+ const r3=await h.call("/api/editorial/job/rework/retry?job="+child.job_id,"POST",{master_sha256:sha2,categories:["color"],note:"Уточнить баланс белого",photometric_parameters:{color:[1.02,1,.98]}});
  assert.equal(r3.status,201);
  const v3=await (await h.r2.get(prefix+(await r3.json()).job_id+"/job.json")).json();
  assert.equal(v3.revision_num,3);
@@ -898,4 +906,20 @@ test("post-pitch frontal HOLD cannot be presented as complete geometry or approv
  assert.equal(st.can_auto_geometry_reprocess,true);
  assert.equal(st.automatic_geometry_analysis.frontality_review.status,"HOLD");
  assert.equal((await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS})).status,409);
+});
+
+
+test("evidence-only photometry proof rejects invented exposure adjustments",async()=>{
+ const h=harness(),job=await intake(h);await tech(h,job);
+ const key="tropicana-park/editorial-jobs/"+job.job_id+"/technical/qa.json";
+ const q=await (await h.r2.get(key)).json();
+ q.auto_photometric_correction={...q.auto_photometric_correction,policy_version:2,policy:"EVIDENCE_ONLY_V2",status:"HOLD",exposure_status:"HOLD",color_status:"HOLD",exposure_ev:0,gain_rgb:[1,1,1],changed_mean_absolute_fraction:0,operations:[],decision:"PRESERVE_SOURCE_TONE_AND_COLOR",evidence:{assessment:"OBSERVATION_ONLY",exposure_reference_verified:false,neutral_reference_verified:false}};
+ await h.r2.put(key,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});
+ const st=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(st.technical_master_ready,true);
+ assert.equal(st.source_verification.photometric_policy,"EVIDENCE_ONLY_V2");
+ q.auto_photometric_correction.exposure_ev=-.46;
+ await h.r2.put(key,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});
+ const invalid=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(invalid.technical_master_ready,false);
 });
