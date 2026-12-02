@@ -4,6 +4,9 @@ on:
     paths:
       - 'src/editorial_photo.js'
       - 'src/editorial_jobs.js'
+      - 'src/editorial_canvas_fill.js'
+      - 'scripts/editorial_canvas_fill.py'
+      - 'tests/editorial-canvas-fill.py'
       - 'tests/editorial-jobs.test.mjs'
       - 'tests/editorial-four-stage.test.mjs'
       - 'tests/editorial-preview-only.py'
@@ -64,6 +67,7 @@ jobs:
           node --check src/editorial_photo.js
           node --check src/editorial_jobs.js
           node --check src/editorial_tech_workflow.js
+          node --check src/editorial_canvas_fill.js
           python - <<'PY'
           from pathlib import Path
           code=Path('src/editorial_tech_workflow.js').read_text()
@@ -127,6 +131,7 @@ jobs:
           python tests/editorial-auto-scene-geometry.py
           python tests/editorial-auto-roll.py
           python tests/editorial-auto-tech-master-v2.py
+          python tests/editorial-canvas-fill.py
       - name: Validate geometry module
         run: |
           python -m py_compile editorial_geometry.py editorial_lens_profile.py

@@ -38,6 +38,7 @@ RUN python -m py_compile \
       /app/scripts/editorial_auto_roll_correction.py \
       /app/scripts/editorial_auto_vertical_perspective.py \
       /app/scripts/editorial_auto_photometry.py \
+      /app/scripts/editorial_canvas_fill.py \
     && useradd --create-home --uid 10001 mg4k \
     && mkdir -p /runtime/bridge /tmp/mg4k-jobs \
     && chown -R mg4k:mg4k /runtime /tmp/mg4k-jobs /app

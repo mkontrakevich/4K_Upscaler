@@ -7,6 +7,7 @@ a facade or removes intentional horizontal depth perspective.
 from __future__ import annotations
 
 import math
+import hashlib
 import cv2
 import numpy as np
 
@@ -454,6 +455,7 @@ def apply(rgb16, analysis):
         "source_extent_preserved":padded,
         "blank_pixels_excluded_from_geometry_QA":padded,
         "generative_fill":False,
+        "valid_mask_sha256":hashlib.sha256(valid_mask.tobytes()).hexdigest() if padded and valid_mask is not None else None,
         "projected_source_corners_norm":[[round(float(x)/(w-1),8),round(float(y)/(h-1),8)] for x,y in cv2.perspectiveTransform(corners,H).reshape(-1,2)] if padded else None
     }
     base["facade_frontality_changed"]=frontal_applied
@@ -467,7 +469,7 @@ def apply(rgb16, analysis):
     base.update({
         "status": "APPLIED", "reason": None,
         "geometry_transform": "AUTO_VERTICAL_PERSPECTIVE_CORRECTION",
-        "homography": [[round(float(x), 10) for x in row] for row in H],
+        "homography": H.tolist(),
         "crop_zoom": 1.0 if padded else round(zoom, 6),
         "canvas_fit_scale":round(zoom,6) if padded else None,
         "crop_area_fraction": round(crop, 7),

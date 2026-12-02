@@ -1,4 +1,5 @@
 // Per-upload Editorial Photo records. Historical DSC09818/V9/V10 artifacts are never mutated.
+import {canvasPlan,readCanvasState,canvasOutputVerified} from "./editorial_canvas_fill.js";
 const ROOT = "tropicana-park/editorial-jobs/";
 const idOK = id => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id||""));
 const json = (x,status=200) => Response.json(x,{status,headers:{"cache-control":"private, no-store","x-content-type-options":"nosniff"}});
@@ -290,7 +291,8 @@ async function availability(env,job) {
     previewHead.customMetadata?.sha256===previewState.preview_sha256&&
     previewHead.customMetadata?.source_sha256===job.source_sha256&&
     previewHead.checksums?.sha256&&hex(previewHead.checksums.sha256)===previewState.preview_sha256);
-  return {q,d,approved,imported,processing,revision,autoHold,previewReady,previewState};
+  const canvas=await readCanvasState(env,job);
+  return {q,d,approved,imported,processing,revision,autoHold,previewReady,previewState,canvas};
 }
 // A successful TIFF readback is not proof of corrected camera geometry.
 function measuredGeometryHold(q){
@@ -472,6 +474,9 @@ function state(job,a) {
         note:"Коррекция остановлена. Повторите анализ сохранённого оригинала.",
         at:job.created_at}:null,
     next_revision_job_id:a.revision?.job_id||null,
+    canvas_fill:a.canvas||null,
+    canvas_fill_available:!!canvasPlan(a.q,job),
+    can_canvas_fill:!!(a.approved&&canvasPlan(a.q,job)&&(!a.canvas||a.canvas.can_retry)),
     can_download:a.approved,can_handoff:a.approved&&!a.imported,
     mg4k_imported:!!a.imported,
     mg4k_import_url:a.imported?"/?editorial_import="+encodeURIComponent(job.job_id):null,
@@ -541,6 +546,50 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
   if(!owner)return json({error:"job_not_found_or_unauthorized"},404);
   const {job}=owner;
   const a=await availability(env,job);
+  if(path==="/api/editorial/job/canvas-fill"&&method==="POST"){
+    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
+    const plan=canvasPlan(a.q,job);
+    if(!a.approved||!plan||measuredGeometryHold(a.q))return json({error:"approved_canvas_master_required"},409);
+    if(input?.paid_confirmed!==true||input.master_sha256!==plan.master_sha256)return json({error:"explicit_paid_canvas_confirmation_required"},422);
+    if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"canvas_workflow_missing"},503);
+    if(!env.OPENROUTER_API_KEY)return json({error:"canvas_provider_key_missing"},503);
+    if(a.canvas&&!a.canvas.can_retry)return json({error:"canvas_attempt_exists",canvas_fill:a.canvas},409);
+    const base=key(id,"canvas-fill/"),run=crypto.randomUUID(),r=base+run+"/";
+    const current=await env.TROPICANA_EDITORIAL_R2.get(base+"current.json");
+    if((!!current)!==!!a.canvas)return json({error:"canvas_state_conflict"},409);
+    if(current){const existing=await current.json();if(existing.run_id!==a.canvas.run_id)return json({error:"canvas_state_changed"},409)}
+    await env.TROPICANA_EDITORIAL_R2.put(r+"request.json",JSON.stringify({...plan,run_id:run,paid_confirmed:true,at:new Date().toISOString()}),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
+    const lock=await env.TROPICANA_EDITORIAL_R2.put(base+"current.json",JSON.stringify({run_id:run,master_sha256:plan.master_sha256}),{
+      onlyIf:current?{etagMatches:current.etag}:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
+    if(!lock)return json({error:"canvas_attempt_race_conflict"},409);
+    await env.TROPICANA_EDITORIAL_R2.put(r+"state.json",JSON.stringify({status:"QUEUED",stage:"dispatch",progress:0}),{httpMetadata:{contentType:"application/json"}});
+    try{
+      await env.TROPICANA_TECH_WORKFLOW.create({id:run,params:{job_id:id,canvas_fill_run_id:run}});
+    }catch(error){
+      // Dispatch can be ambiguous. Do not retry paid calls automatically.
+      await env.TROPICANA_EDITORIAL_R2.put(r+"state.json",JSON.stringify({status:"HOLD",stage:"dispatch_hold",error:"WORKFLOW_DISPATCH_NOT_CONFIRMED"}),{httpMetadata:{contentType:"application/json"}});
+      return json({error:"canvas_workflow_dispatch_not_confirmed",run_id:run},503);
+    }
+    return json({ok:true,status:"QUEUED",run_id:run},202);
+  }
+  if(path==="/api/editorial/job/canvas-decision"&&method==="POST"){
+    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
+    const c=a.canvas;
+    if(!a.approved||!c?.can_review||input?.run_id!==c.run_id||input.output_sha256!==c.proof?.output_sha256||
+      !["APPROVED","REJECTED"].includes(input.decision)||input.decision==="APPROVED"&&input.seam_reviewed!==true)
+      return json({error:"canvas_visual_review_required"},409);
+    const ok=await env.TROPICANA_EDITORIAL_R2.put(key(id,"canvas-fill/"+c.run_id+"/decision.json"),JSON.stringify({decision:input.decision,output_sha256:input.output_sha256,at:new Date().toISOString(),seam_reviewed:input.seam_reviewed===true}),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
+    return ok?json({ok:true,decision:input.decision}):json({error:"canvas_decision_conflict"},409);
+  }
+  if((path==="/api/editorial/job/canvas-preview"||path==="/api/editorial/job/canvas-download")&&method==="GET"){
+    const c=a.canvas,download=path.endsWith("download");
+    if(!a.approved||!c?.can_preview||download&&!c.can_download)return json({error:"canvas_review_or_output_not_ready"},409);
+    const proof=c.proof,mime=download?"image/tiff":"image/jpeg",digest=download?proof.output_sha256:proof.preview_sha256,
+      bytes=download?proof.output_bytes:proof.preview_bytes;
+    const o=await env.TROPICANA_EDITORIAL_R2.get(key(id,"canvas-fill/"+c.run_id+"/"+(download?"filled16.tif":"preview.jpg")));
+    if(!o||o.size!==bytes||o.httpMetadata?.contentType!==mime||!o.checksums?.sha256||hex(o.checksums.sha256)!==digest)return json({error:"canvas_output_integrity_HOLD"},409);
+    return new Response(o.body,{headers:{"content-type":mime,"content-length":String(bytes),"cache-control":"private,no-store","x-content-type-options":"nosniff",...(download?{"content-disposition":'attachment; filename="MG4K_CANVAS_'+id+'.tif"'}:{})}});
+  }
   let retrySelection=null;
   // Retry an unlaunched return with an explicitly selected supported correction.
   // The original decision remains immutable; the selected request is recorded in the child revision link.

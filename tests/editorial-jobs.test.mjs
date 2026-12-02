@@ -960,3 +960,37 @@ test("declared neutral canvas is accepted only with full-extent proof",async()=>
  const bad=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
  assert.equal(bad.technical_master_ready,false);
 });
+
+
+test("canvas completion requires approved masked master, explicit single paid confirmation and owner access",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ const root="tropicana-park/editorial-jobs/"+job.job_id+"/",k=root+"technical/qa.json";
+ const q=await (await h.r2.get(k)).json();
+ q.auto_geometry_analysis={status:"OBSERVATION_ONLY",scene:{intent:"ANGLE"},verticals:{status:"HOLD",median_tilt_deg:2.3602}};
+ q.geometry="AUTO_VERTICAL_PERSPECTIVE_CORRECTION";
+ q.qa_checks.GEOMETRY_UNCHANGED="NOT_APPLICABLE";q.qa_checks.GEOMETRY_TRANSFORM_EVIDENCED="PASS";q.qa_checks.AUTO_VERTICAL_PERSPECTIVE_CORRECTED="PASS";
+ q.auto_vertical_perspective_correction={...q.auto_vertical_perspective_correction,status:"APPLIED",geometry_transform:"AUTO_VERTICAL_PERSPECTIVE_CORRECTION",
+   homography:[[.8,.1,10],[0,.8,20],[0,0,1]],crop_area_fraction:0,invalid_border_fraction:.2,max_corner_drift_fraction:.11,vertical_residual_after_deg:.05,changed_mean_absolute_fraction:.09,
+   operations:[{op:"AUTO_VERTICAL_PERSPECTIVE"}],canvas_policy_version:3,canvas_review:{status:"BACKGROUND_FILLED",source_extent_preserved:true,blank_pixels_excluded_from_geometry_QA:true,generative_fill:false,background_fraction:.2,background_rgb16:[32768,32768,32768],projected_source_corners_norm:[[.01,.01],[.99,.1],[.85,.99],[.05,.9]]}};
+ await h.r2.put(k,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});
+ const launches=[];h.env.TROPICANA_TECH_WORKFLOW={async create(x){launches.push(x)}};h.env.OPENROUTER_API_KEY="test-key-never-used";
+ const url="/api/editorial/job/canvas-fill?job="+job.job_id;
+ const body={paid_confirmed:true,master_sha256:sha};
+ assert.equal((await h.call(url,"POST",body,false)).status,404);
+ assert.equal((await h.call(url,"POST",body)).status,409);
+ const approve=await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS});
+ assert.equal(approve.status,200);
+ const st=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(st.can_canvas_fill,true);
+ assert.equal((await h.call(url,"POST",{...body,paid_confirmed:false})).status,422);
+ const started=await h.call(url,"POST",body);assert.equal(started.status,202);
+ const run=(await started.json()).run_id;
+ assert.equal(launches.length,1);assert.equal(launches[0].params.canvas_fill_run_id,run);
+ assert.equal((await h.call(url,"POST",body)).status,409);
+ assert.equal(launches.length,1);
+ const current=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(current.canvas_fill.status,"QUEUED");assert.equal(current.canvas_fill.can_preview,false);
+ assert.equal((await h.call("/api/editorial/job/canvas-preview?job="+job.job_id)).status,409);
+ assert.equal((await h.call("/api/editorial/job/canvas-download?job="+job.job_id)).status,409);
+ assert.equal((await (await h.r2.get(k)).json()).master_sha256,sha);
+});
