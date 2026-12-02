@@ -103,6 +103,13 @@ async function proof(env,id,job){
   const autoRoll=!job.correction_plan&&ag?.status==="APPLIED";
   const autoPerspective=!job.correction_plan&&ap?.status==="APPLIED";
   const autoSpatial=autoOptics||autoRoll||autoPerspective;
+  const radial=opticsDistortion?.residual_radial_correction;
+  const radialProof=opticsDistortion?.correction_basis==="MEASURED_PLUMB_LINES"&&
+    radial?.policy==="PLUMB_LINE_GUARD_V1"&&radial?.status==="APPLIED"&&radial?.geometry_transform==="RADIAL_PLUMB_LINE_CORRECTION"&&
+    radial?.before?.status==="RESIDUAL_CURVATURE_DETECTED"&&radial?.after?.status==="STRAIGHT_WITHIN_MEASURED_TOLERANCE"&&
+    Number.isFinite(radial?.before?.median_deviation_fraction)&&Number.isFinite(radial?.after?.median_deviation_fraction)&&
+    radial.after.median_deviation_fraction<radial.before.median_deviation_fraction*.75&&
+    radial.before.validation_support>=.65&&radial.before.validation_improvement>=.30&&radial.HDR_applied===false&&radial.generative_processing===false;
   const opticsStage=s=>s&&["APPLIED","NO_CHANGE_NEEDED","HOLD"].includes(String(s.status||""))&&
     s.HDR_applied===false&&s.generative_processing===false;
   const opticsQa=s=>s?.status==="APPLIED"?"PASS":s?.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":"HOLD";
@@ -142,7 +149,8 @@ async function proof(env,id,job){
        qa.qa_checks?.AUTO_VIGNETTING_CORRECTED!==opticsQa(opticsVignette)||
        qa.qa_checks?.AUTO_OPTICS_CORRECTED!==opticsQa(opticsDistortion)||
        qa.qa_checks?.AUTO_OPTICS_PROFILE_VERIFIED!==(ao?.profile_verified===true?"PASS":"HOLD")||
-       ((["APPLIED","NO_CHANGE_NEEDED"].includes(opticsDistortion?.status)||
+       (opticsDistortion?.correction_basis==="MEASURED_PLUMB_LINES"&&!radialProof)||
+       ((["APPLIED","NO_CHANGE_NEEDED"].includes(opticsDistortion?.status)&&!radialProof||
           ["APPLIED","NO_CHANGE_NEEDED"].includes(opticsCA?.status)||
           ["APPLIED","NO_CHANGE_NEEDED"].includes(opticsVignette?.status))&&ao?.profile_verified!==true)||
        (opticsDistortion?.status==="APPLIED"&&(
