@@ -324,7 +324,8 @@ function canGeometryRetry(job,a){
   const vp=a.q.auto_vertical_perspective_correction;
   if(vp?.status==="APPLIED"&&!vp.frontality_review)return true;
   if(vp?.frontality_review?.status==="HOLD"||vp?.status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(vp.reason||""))return true;
-  if(effectiveGeometryIntent(a.q)!=="FRONT_CANDIDATE")return true;
+  if(a.d?.decision==="REWORK_REQUESTED"&&effectiveGeometryIntent(a.q)!=="FRONT_CANDIDATE")return true;
+  if(effectiveGeometryIntent(a.q)==="ANGLE"&&a.q.auto_geometry_analysis)return true;
   if(a.q.auto_geometry_correction?.policy_version===2)return false;
   return measuredGeometryHold(a.q)||(!a.d&&!a.q.auto_geometry_correction&&(job.revision_num||1)===1)||
     (a.q.auto_geometry_analysis?.scene?.intent==="ANGLE");
