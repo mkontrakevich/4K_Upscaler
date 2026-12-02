@@ -27,6 +27,10 @@ async function processor(env){
     }},
     cancellationOptions:{portReadyTimeoutMS:60000}
   });
+  const health=await c.fetch(new Request("http://container/healthz"));
+  const info=health.ok?await health.json():{};
+  if(info.editorial_geometry_policy_version!==3||info.editorial_photometry_policy!=="EVIDENCE_ONLY_V2")
+    throw Error("EDITORIAL_PROCESSOR_VERSION_MISMATCH: deployed container lacks current geometry/photometry policy");
   return c;
 }
 async function start(env,id,job,previewOnly=false){
@@ -92,6 +96,7 @@ async function proof(env,id,job){
   const parentSpatial=parentPhoto&&job.correction_plan.parent_context?.geometry!=="IDENTITY_NO_CORRECTION";
   const ao=qa.auto_optics_correction,ag=qa.auto_geometry_correction;
   const ap=qa.auto_vertical_perspective_correction,ph=qa.auto_photometric_correction;
+  if(!job.correction_plan&&ph?.policy_version!==2)throw Error("EDITORIAL_PHOTOMETRY_POLICY_MISSING");
   const opticsDistortion=ao?.distortion, opticsCA=ao?.chromatic_aberration, opticsVignette=ao?.vignetting;
   const autoOptics=!job.correction_plan&&opticsDistortion?.status==="APPLIED";
   const autoRoll=!job.correction_plan&&ag?.status==="APPLIED";
@@ -177,7 +182,19 @@ async function proof(env,id,job){
        ap?.geometry_transform!=="AUTO_VERTICAL_PERSPECTIVE_CORRECTION"||
        ap?.HDR_applied!==false||ap?.generative_processing!==false||
        !Number.isFinite(ap?.crop_area_fraction)||ap.crop_area_fraction<0||ap.crop_area_fraction>.30||
-       !Number.isFinite(ap?.invalid_border_fraction)||ap.invalid_border_fraction>.00002||
+       !Number.isFinite(ap?.invalid_border_fraction)||ap.invalid_border_fraction<0||
+       (ap.invalid_border_fraction>.00002&&(
+         ap.canvas_policy_version!==3||ap.canvas_review?.status!=="BACKGROUND_FILLED"||
+         ap.canvas_review?.source_extent_preserved!==true||
+         ap.canvas_review?.blank_pixels_excluded_from_geometry_QA!==true||
+         ap.canvas_review?.generative_fill!==false||
+         ap.canvas_review?.background_fraction!==ap.invalid_border_fraction||
+         ap.canvas_review?.background_fraction>.45||ap.crop_area_fraction!==0||
+         JSON.stringify(ap.canvas_review?.background_rgb16)!=="[32768,32768,32768]"||
+         !Array.isArray(ap.canvas_review?.projected_source_corners_norm)||
+         ap.canvas_review.projected_source_corners_norm.length!==4||
+         !ap.canvas_review.projected_source_corners_norm.every(p=>Array.isArray(p)&&p.length===2&&p.every(x=>Number.isFinite(x)&&x>=0&&x<=1))
+       ))||
        !Number.isFinite(ap?.max_corner_drift_fraction)||ap.max_corner_drift_fraction>.19||
        !Number.isFinite(ap?.vertical_residual_after_deg)||Math.abs(ap.vertical_residual_after_deg)>.45||
        (ap?.facade_frontality_changed===true&&(

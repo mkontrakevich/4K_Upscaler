@@ -218,3 +218,37 @@ assert proof["invalid_border_fraction"]<=.00002
 assert proof["crop_area_fraction"]<=.30
 assert proof["HDR_applied"] is False and proof["generative_processing"] is False
 print("POST_VERTICAL_FRONT_ALIGNMENT_SYNTHETIC_PASS",pre,post)
+
+
+# Forced framing-limit fallback uses the actual measured DSC03826 VP,
+# on a synthetic raster with known geometry; not a claim of real-image QA.
+w,h=1200,800
+grid=np.full((h,w,3),12000,np.uint16)
+for x in range(90,1120,85):cv2.line(grid,(x,40),(x,760),(52000,52000,52000),4)
+for y in range(90,750,85):cv2.line(grid,(40,y),(1160,y),(47000,47000,47000),4)
+vp=(.357751,-3.734883)
+H,_=vp_module._pixel_homography(w,h,vp)
+distorted=cv2.warpPerspective(grid,np.linalg.inv(H),(w,h),borderValue=(12000,12000,12000))
+obs=analyze(distorted)
+old_vp,old_zoom=vp_module._vertical_vp,vp_module.MAX_ZOOM
+try:
+    vp_module._vertical_vp=lambda _: (vp,{"line_count":51,"angular_support_ratio":.94118,"median_angular_error_deg":.25425})
+    vp_module.MAX_ZOOM=1.0
+    corrected,proof=vp_module.apply(distorted,obs)
+finally:
+    vp_module._vertical_vp=old_vp
+    vp_module.MAX_ZOOM=old_zoom
+assert proof["status"]=="APPLIED",proof
+canvas=proof["canvas_review"]
+assert canvas["status"]=="BACKGROUND_FILLED",proof
+assert canvas["source_extent_preserved"] is True
+assert canvas["blank_pixels_excluded_from_geometry_QA"] is True
+assert 0<canvas["background_fraction"]<=.45
+assert proof["crop_area_fraction"]==0 and proof["invalid_border_fraction"]==canvas["background_fraction"]
+assert corrected.shape==distorted.shape
+assert abs(proof["vertical_residual_after_deg"])<=.45
+gray=np.all(corrected==32768,axis=2)
+assert abs(float(gray.mean())-canvas["background_fraction"])<.002
+assert all(0<=v<=1 for p in canvas["projected_source_corners_norm"] for v in p)
+assert proof["generative_processing"] is False
+print("FULL_EXTENT_CANVAS_FALLBACK_PASS",canvas["background_fraction"],proof["vertical_residual_after_deg"])
