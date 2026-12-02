@@ -183,6 +183,9 @@ export async function runCanvasFill(env,id,run,step,processor){
   await step.do("canvas-transfer-master",async()=>{
    await state(b,r,{status:"PROCESSING",stage:"verify_master",progress:10});
    const c=await processor(env);
+   const health=await c.fetch(new Request("http://container/healthz"));
+   const capability=health.ok?await health.json():{};
+   if(capability.editorial_canvas_format_policy!=="CONTENT_SIGNATURE_PNG_JPEG_WEBP_V2")throw Error("CANVAS_PROCESSOR_FORMAT_VERSION_MISMATCH");
    const v=await c.fetch(new Request(endpoint(run,"status")));
    if(!v.ok)throw Error("CANVAS_PROCESSOR_NOT_READY");
    await send(c,b,run,"master",plan.master_key,plan.master_sha256,plan.master_bytes,{"x-canvas-plan":encodeURIComponent(JSON.stringify(plan))});
