@@ -38,8 +38,8 @@ for k in [-.065,.065]:
 w,h=1200,900
 grid=np.full((h,w,3),9000,np.uint16)
 # Disconnected long edges on both axes with wide spatial coverage.
-for y in [90,210,330,570,690,810]:cv2.line(grid,(75,y),(1125,y),(51000,51000,51000),5)
-for x in [110,260,410,790,940,1090]:cv2.line(grid,(x,40),(x,860),(51000,51000,51000),5)
+for y in [65,135,205,695,765,835]:cv2.line(grid,(35,y),(610,y),(51000,51000,51000),5)
+for x in [665,745,825,905,985,1065,1145]:cv2.line(grid,(x,35),(x,865),(51000,51000,51000),5)
 clean=review_image(grid)
 assert clean["status"]=="STRAIGHT_WITHIN_MEASURED_TOLERANCE",clean
 # Build distorted image by known radial inverse remap. A constant border is
