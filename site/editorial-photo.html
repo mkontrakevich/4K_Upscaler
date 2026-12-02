@@ -680,7 +680,7 @@ async function renderCanvasFill(data){
  const fraction=data.automatic_geometry_analysis?.canvas_review?.background_fraction;
  const active=c?.active===true;
  e("intake-canvas-start").disabled=canvasFillBusy||data.can_canvas_fill!==true;
- e("intake-canvas-start").textContent=c?.can_retry?"Повторить заполнение":"Заполнить пустые области";
+ e("intake-canvas-start").textContent=c?.can_reuse_donor?"Восстановить без оплаты":c?.can_retry?"Повторить заполнение":"Заполнить пустые области";
  e("intake-canvas-progress").hidden=!active&&typeof c?.progress!=="number";
  if(typeof c?.progress==="number")e("intake-canvas-progress").value=c.progress;else e("intake-canvas-progress").removeAttribute("value");
  const stages={dispatch:"Запуск",verify_master:"Проверка TIFF и маски",generation:"Генерация окружения",masked_composition:"Совмещение только по маске",verification:"Проверка неизменности исходных пикселей",visual_review:"Ожидает визуальной приёмки"};
@@ -712,10 +712,11 @@ async function renderCanvasFill(data){
 }
 async function launchCanvasFill(){
  if(canvasFillBusy||!intakeId||!intakeState?.can_canvas_fill)return;
- if(!confirm("Запустить один платный запрос Nano Banana Pro для заполнения пустой области? Исходный TIFF не изменяется."))return;
+ const reuse=intakeState.canvas_fill?.can_reuse_donor===true;
+ if(!confirm(reuse?"Повторить сборку из сохранённого результата без нового запроса к генератору?":"Запустить один платный запрос Nano Banana Pro для заполнения пустой области? Исходный TIFF не изменяется."))return;
  const id=intakeId;canvasFillBusy=true;updateIntakeActions();
  try{
-  const r=await fetch(base+"/job/canvas-fill?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify({paid_confirmed:true,master_sha256:intakeState.technical_qa.master_sha256})});
+  const r=await fetch(base+"/job/canvas-fill?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify({paid_confirmed:!reuse,reuse_donor:reuse,master_sha256:intakeState.technical_qa.master_sha256})});
   const d=await r.json();if(!r.ok)throw Error(d.error||"canvas_start_failed");
   await intakeStatus();
  }catch(error){e("intake-canvas-notice").textContent="Ошибка запуска: "+String(error.message||error)}
