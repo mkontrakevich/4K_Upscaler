@@ -2703,8 +2703,8 @@ async function prepareJob(forceNew=false){
     const source=currentSourceItem();
     const faceProtected=portrait||(sceneAnalysis?.relevant_locks||[]).some(x=>x.id==="faces_identity")||(manualLockIds.has("faces_identity")&&locks.faces_identity==="hard");
     if(faceProtected){if(!window.confirm("Текст и лицо защищены. Сохранить весь кадр без генеративной перерисовки?"))return;}
-    else{const choice=await confirmTextRegions(source);if(!choice||currentSourceItem()!==source)return;selectedTextMode=choice.mode;skipSignLock=choice.skipSignLock===true;textRegions=choice.regions;textMask=choice.mask||"";if(selectedTextMode==="selective_text_lock"&&!window.confirm("Запустить платное улучшение вне защищённых областей? Проверьте, что выделены все надписи."))return;if(skipSignLock&&!confirmPaidGeneration())return;}
-    locks.camera="hard";locks.geometry="hard";locks.text_signage="hard";if(faceProtected)locks.faces_identity="hard";
+    else{const choice=await confirmTextRegions(source);if(!choice||currentSourceItem()!==source)return;selectedTextMode=choice.mode;skipSignLock=choice.skipSignLock===true;textRegions=choice.regions;textMask=choice.mask||"";if(selectedTextMode==="selective_text_lock"&&!window.confirm("Запустить платное улучшение вне защищённых областей? Проверьте, что выделены все надписи."))return;if(skipSignLock&&!window.confirm("Запустить платное улучшение без пиксельной защиты вывесок?"))return;}
+    if(!skipSignLock){locks.camera="hard";locks.geometry="hard";locks.text_signage="hard";if(faceProtected)locks.faces_identity="hard";}
   }else if(portrait){
     if(!window.confirm("Обработать полный кадр в PORTRAIT LOCK без генеративной перерисовки?"))return;
     locks.camera="hard";locks.faces_identity="hard";
