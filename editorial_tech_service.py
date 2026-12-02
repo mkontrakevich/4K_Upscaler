@@ -248,8 +248,10 @@ def _canvas_route(handler,method,run_id,action):
                 f.write(b);digest.update(b);remaining-=len(b)
         if remaining or digest.hexdigest()!=expected:raise ValueError("canvas_input_hash_mismatch")
         if action=="canvas-master":
+            from scripts.editorial_canvas_fill import preflight
+            with PROCESS_SLOT:verified=preflight(dst,plan)
             (folder/"plan.json").write_text(json.dumps(plan))
-            with MUTEX:CANVAS[run_id].update(status="MASTER_READY")
+            with MUTEX:CANVAS[run_id].update(status="MASTER_READY",preflight=verified)
         else:
             with MUTEX:CANVAS[run_id].update(status="QUEUED")
             threading.Thread(target=_canvas_worker,args=(run_id,plan),daemon=True,name="canvas-"+run_id[:8]).start()
