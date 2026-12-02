@@ -196,6 +196,17 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         else:
             from editorial_deterministic_correction import correct
         rgb16, correction = correct(rgb16, payload)
+    # Re-detect actual output lines after all spatial operations. Exclude the
+    # neutral canvas polygon so the padding edge never becomes evidence.
+    final_plumb={"policy":"PLUMB_LINE_GUARD_V1","status":"UNVERIFIED","reason":"NO_FINAL_LINE_EVIDENCE"}
+    try:
+        from editorial_plumb_line_guard import review_image
+        mask=None
+        if not correction and auto_perspective and (auto_perspective.get("canvas_review") or {}).get("status")=="BACKGROUND_FILLED":
+            mask=cv2.warpPerspective(np.ones((height,width),np.uint8),np.asarray(auto_perspective["homography"],float),(width,height),flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=0)
+        final_plumb=review_image(rgb16,mask)
+    except Exception as error:
+        final_plumb["reason"]="FINAL_PLUMB_LINE_ENGINE_FAILED_"+type(error).__name__
     report("master_encoding", 82)
     out.mkdir(parents=True, exist_ok=True)
     master = out / "master16.tif"
@@ -281,6 +292,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         "correction": correction,
         "correction_status": correction["correction_status"] if correction else "NOT_REQUESTED",
         "auto_optics_correction": auto_optics,
+        "final_plumb_line_review":final_plumb,
         "auto_geometry_analysis": scene_analysis,
         "auto_geometry_analysis_status": scene_analysis["status"],
         "auto_geometry_correction": auto_geometry,
