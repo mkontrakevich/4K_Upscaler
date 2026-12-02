@@ -389,6 +389,7 @@
         <progress id="intake-canvas-progress" max="100" value="0" style="width:100%" hidden></progress>
         <div class="flex">
           <button class="btn" id="intake-canvas-start" type="button" disabled>Заполнить пустые области</button>
+          <button class="btn mutebtn" id="intake-canvas-regenerate" type="button" disabled hidden>Новая генерация (платно)</button>
           <button class="btn mutebtn" id="intake-canvas-download" type="button" disabled hidden>Скачать заполненный TIFF</button>
         </div>
         <div id="intake-canvas-review" hidden>
@@ -680,7 +681,9 @@ async function renderCanvasFill(data){
  const fraction=data.automatic_geometry_analysis?.canvas_review?.background_fraction;
  const active=c?.active===true;
  e("intake-canvas-start").disabled=canvasFillBusy||data.can_canvas_fill!==true;
- e("intake-canvas-start").textContent=c?.can_reuse_donor?"Восстановить без оплаты":c?.can_retry?"Повторить заполнение":"Заполнить пустые области";
+ e("intake-canvas-start").textContent=c?.can_reuse_donor?"Пересобрать швы без оплаты":c?.can_retry?"Повторить заполнение":"Заполнить пустые области";
+ e("intake-canvas-regenerate").hidden=!(c?.can_reuse_donor&&c?.can_retry);
+ e("intake-canvas-regenerate").disabled=canvasFillBusy||!(c?.can_reuse_donor&&c?.can_retry);
  e("intake-canvas-progress").hidden=!active&&typeof c?.progress!=="number";
  if(typeof c?.progress==="number")e("intake-canvas-progress").value=c.progress;else e("intake-canvas-progress").removeAttribute("value");
  const stages={dispatch:"Запуск",verify_master:"Проверка TIFF и маски",generation:"Генерация окружения",masked_composition:"Совмещение только по маске",verification:"Проверка неизменности исходных пикселей",visual_review:"Ожидает визуальной приёмки"};
@@ -710,9 +713,9 @@ async function renderCanvasFill(data){
   canvasFillPreviewURL=URL.createObjectURL(blob);e("intake-canvas-image").src=canvasFillPreviewURL;
  }catch(error){if(seq===canvasFillLoadSeq){canvasFillPreviewFor="";e("intake-canvas-notice").textContent+=" · "+String(error.message||error)}}
 }
-async function launchCanvasFill(){
+async function launchCanvasFill(forcePaid=false){
  if(canvasFillBusy||!intakeId||!intakeState?.can_canvas_fill)return;
- const reuse=intakeState.canvas_fill?.can_reuse_donor===true;
+ const reuse=!forcePaid&&intakeState.canvas_fill?.can_reuse_donor===true;
  if(!confirm(reuse?"Повторить сборку из сохранённого результата без нового запроса к генератору?":"Запустить один платный запрос Nano Banana Pro для заполнения пустой области? Исходный TIFF не изменяется."))return;
  const id=intakeId;canvasFillBusy=true;updateIntakeActions();
  try{
@@ -1626,7 +1629,8 @@ e("intake-next-revision-link").addEventListener("click",evt=>{
 });
 e("intake-download").addEventListener("click",intakeDownload);
 e("intake-handoff").addEventListener("click",intakeHandoff);
-e("intake-canvas-start").addEventListener("click",launchCanvasFill);
+e("intake-canvas-start").addEventListener("click",()=>launchCanvasFill());
+e("intake-canvas-regenerate").addEventListener("click",()=>launchCanvasFill(true));
 e("intake-canvas-approve").addEventListener("click",()=>decideCanvasFill("APPROVED"));
 e("intake-canvas-reject").addEventListener("click",()=>decideCanvasFill("REJECTED"));
 e("intake-canvas-download").addEventListener("click",downloadCanvasFill);
