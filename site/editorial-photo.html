@@ -680,13 +680,13 @@ async function renderCanvasFill(data){
  const fraction=data.automatic_geometry_analysis?.canvas_review?.background_fraction;
  const active=c?.active===true;
  e("intake-canvas-start").disabled=canvasFillBusy||data.can_canvas_fill!==true;
- e("intake-canvas-start").textContent=c?.can_retry?"Повторить заполнение":"Заполнить пустые области";
+ e("intake-canvas-start").textContent=c?.can_resume?"Продолжить обработку без оплаты":c?.can_retry?"Повторить генерацию":"Заполнить пустые области";
  e("intake-canvas-progress").hidden=!active&&typeof c?.progress!=="number";
  if(typeof c?.progress==="number")e("intake-canvas-progress").value=c.progress;else e("intake-canvas-progress").removeAttribute("value");
  const stages={dispatch:"Запуск",verify_master:"Проверка TIFF и маски",generation:"Генерация окружения",masked_composition:"Совмещение только по маске",verification:"Проверка неизменности исходных пикселей",visual_review:"Ожидает визуальной приёмки"};
  e("intake-canvas-notice").textContent=c?.decision==="APPROVED"?"Заполнение утверждено. Технический мастер сохранён отдельно.":
    c?.decision==="REJECTED"?"Заполнение отклонено. Повторный запуск требует нового подтверждения расходов.":
-   c?.status==="HOLD"||c?.status==="FAILED"?"Заполнение остановлено: "+(c.error||"не пройдена проверка")+". Исходный TIFF сохранён.":
+   c?.status==="HOLD"||c?.status==="FAILED"?"Заполнение остановлено: "+(c.error||"не пройдена проверка")+". Исходный TIFF сохранён. "+(c.can_resume?"Ответ модели сохранён; можно продолжить без нового платного запроса.":c.donor_saved?"Ответ модели сохранён, но не прошёл контроль. Новая генерация платная.":c.provider_dispatched?"Ответ предыдущей генерации не сохранён. Повторный запрос будет платным.":""):
    c?((stages[c.stage]||c.status)+(typeof c.progress==="number"?" · "+c.progress+"%":"")):
    (Number.isFinite(fraction)?"Пустая область: "+(fraction*100).toFixed(1)+"%. ":"")+"После утверждения геометрии заполните только недостающие области. Один платный запрос к Nano Banana Pro.";
  const ready=c?.can_preview===true,review=c?.can_review===true;
@@ -712,10 +712,11 @@ async function renderCanvasFill(data){
 }
 async function launchCanvasFill(){
  if(canvasFillBusy||!intakeId||!intakeState?.can_canvas_fill)return;
- if(!confirm("Запустить один платный запрос Nano Banana Pro для заполнения пустой области? Исходный TIFF не изменяется."))return;
+ const resume=intakeState.canvas_fill?.can_resume===true;
+ if(!confirm(resume?"Продолжить обработку сохранённого ответа модели без нового платного запроса?":"Запустить один платный запрос Nano Banana Pro для заполнения пустой области? Исходный TIFF не изменяется."))return;
  const id=intakeId;canvasFillBusy=true;updateIntakeActions();
  try{
-  const r=await fetch(base+"/job/canvas-fill?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify({paid_confirmed:true,master_sha256:intakeState.technical_qa.master_sha256})});
+  const r=await fetch(base+"/job/canvas-fill?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify({paid_confirmed:!resume,reuse_saved_donor:resume,master_sha256:intakeState.technical_qa.master_sha256})});
   const d=await r.json();if(!r.ok)throw Error(d.error||"canvas_start_failed");
   await intakeStatus();
  }catch(error){e("intake-canvas-notice").textContent="Ошибка запуска: "+String(error.message||error)}

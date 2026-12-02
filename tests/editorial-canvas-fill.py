@@ -9,7 +9,8 @@ import numpy as np
 import tifffile
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"scripts"))
-from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof
+from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,decode_donor
+from PIL import Image
 rng=np.random.default_rng(42)
 w,h=960,640
 donor=np.full((h,w,3),[125,151,179],np.uint8)
@@ -44,6 +45,24 @@ with tempfile.TemporaryDirectory() as tmp:
     try:mask_from_proof(corrupt,plan)
     except FillHold:pass
     else:raise AssertionError("non-gray original pixels in mask accepted")
+    # Provider may ignore requested output_format. Actual JPEG and WebP files,
+    # even with a neutral .bin suffix, must reach the same masked compositor.
+    for fmt in ("JPEG","WEBP"):
+        actual=root/(fmt.lower()+".bin")
+        Image.fromarray(donor).save(actual,format=fmt,quality=98)
+        decoded,detected=decode_donor(actual)
+        assert detected==fmt and decoded.shape==(h,w,3)
+        output=root/fmt
+        proof=complete(master,actual,plan,output)
+        result=tifffile.imread(output/"filled16.tif")
+        assert proof["donor_format"]==fmt and proof["donor_sha256"]==sha(actual)
+        assert np.array_equal(result[~missing],rgb[~missing])
+        assert sha(master)==plan["master_sha256"]
+        print("CANVAS_PROVIDER_FORMAT_PASS",fmt)
+    bad=root/"bad.bin";bad.write_bytes(b"\\xff\\xd8\\xff"+b"x"*1000)
+    try:decode_donor(bad)
+    except FillHold as e:assert str(e)=="CANVAS_PROVIDER_IMAGE_DECODE_FAILED"
+    else:raise AssertionError("Corrupt donor accepted")
     shifted=np.roll(donor,60,axis=1)
     assert cv2.imwrite(str(image),shifted[:,:,::-1])
     try:complete(master,image,plan,root/"shifted")

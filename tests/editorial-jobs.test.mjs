@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createEditorialIntakeJob,editorialJobApi,verifyEditorialArtisticInput} from "../src/editorial_jobs.js";
+import {decodeCanvasImage} from "../src/editorial_canvas_fill.js";
 
 function mockR2(){
  const map=new Map();
@@ -997,6 +998,24 @@ test("canvas completion requires approved masked master, explicit single paid co
  assert.equal((await h.call("/api/editorial/job/canvas-preview?job="+job.job_id)).status,409);
  assert.equal((await h.call("/api/editorial/job/canvas-download?job="+job.job_id)).status,409);
  assert.equal((await (await h.r2.get(k)).json()).master_sha256,sha);
+ // A paid attempt whose JPEG was persisted can resume after a transient fault,
+ // even if the API key is no longer available. No provider authorization needed.
+ const donor=new Uint8Array(1024);donor.set([255,216,255,224]);
+ const digest=await crypto.subtle.digest("SHA-256",donor),hex=Buffer.from(digest).toString("hex");
+ const prefix=root+"canvas-fill/"+run+"/";
+ await h.r2.put(prefix+"donor.bin",donor,{sha256:digest,httpMetadata:{contentType:"image/jpeg"},customMetadata:{sha256:hex}});
+ await h.r2.put(prefix+"provider-dispatched.json",JSON.stringify({model:"google/gemini-3-pro-image"}));
+ await h.r2.put(prefix+"state.json",JSON.stringify({status:"HOLD",error:"CANVAS_PROCESSOR_STATE_LOST"}));
+ const failed=await(await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(failed.canvas_fill.can_resume,true);assert.equal(failed.canvas_fill.donor_saved,true);
+ delete h.env.OPENROUTER_API_KEY;
+ const resumed=await h.call(url,"POST",{paid_confirmed:false,reuse_saved_donor:true,master_sha256:sha});
+ assert.equal(resumed.status,202);
+ const next=(await resumed.json()).run_id;
+ const request=await(await h.r2.get(root+"canvas-fill/"+next+"/request.json")).json();
+ assert.equal(request.paid_confirmed,false);assert.equal(request.reuse_donor_run_id,run);
+ assert.equal(launches.length,2);
+
 });
 
 
@@ -1044,4 +1063,17 @@ test("residual radial curvature detected after projective correction blocks tech
  assert.equal(st.source_verification.plumb_line_review.status,"RESIDUAL_CURVATURE_DETECTED");
  const res=await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS});
  assert.equal(res.status,409);
+});
+
+test("Canvas provider accepts PNG JPEG WebP bytes and data URLs, rejects corrupt or mismatched signatures",()=>{
+ const formats=[["image/png",[137,80,78,71,13,10,26,10]],["image/jpeg",[255,216,255,224]],["image/webp",[82,73,70,70,0,0,0,0,87,69,66,80]]];
+ for(const [mime,signature] of formats){
+  const bytes=new Uint8Array(1024);bytes.set(signature);const base64=Buffer.from(bytes).toString("base64");
+  for(const payload of [base64,"data:"+mime+";base64,"+base64]){
+   const decoded=decodeCanvasImage(payload);assert.equal(decoded.mime,mime);assert.deepEqual(decoded.bytes,bytes);
+  }
+  assert.throws(()=>decodeCanvasImage("data:"+(mime==="image/png"?"image/jpeg":"image/png")+";base64,"+base64),/MIME_MISMATCH/);
+ }
+ assert.throws(()=>decodeCanvasImage("!".repeat(1400)),/DECODE_FAILED/);
+ assert.throws(()=>decodeCanvasImage(Buffer.alloc(1024).toString("base64")),/UNSUPPORTED_IMAGE_FORMAT/);
 });
