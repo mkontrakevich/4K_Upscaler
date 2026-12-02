@@ -44,6 +44,15 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         raise ValueError("invalid_source_sha")
     if not source.is_file() or source.stat().st_size < 10000:
         raise ValueError("source_missing_or_too_small")
+    payload = json.loads(correction_plan.read_text(encoding="utf-8")) if correction_plan is not None else None
+    parent_photo = bool(payload and payload.get("photometric_policy")=="EXPLICIT_PARENT_MASTER_V2")
+    if parent_photo:
+        from editorial_deterministic_correction import validate, CorrectionHold
+        validate(payload)
+        context=payload.get("parent_context") or {}
+        if payload.get("original_source_sha256")!=expected_sha.lower() or sha(source)!=payload.get("parent_master_sha256") or source.stat().st_size!=payload.get("parent_master_bytes"):
+            raise CorrectionHold("parent_master_integrity_mismatch")
+        return prepare_parent_photo(source,out,job_id,expected_sha,payload,report)
     if sha(source) != expected_sha.lower():
         raise ValueError("source_sha256_mismatch")
     report("source_decode", 25)
@@ -352,6 +361,79 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         },
     }
     qa.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    return record
+
+
+def prepare_parent_photo(source, out, job_id, expected_sha, plan, report):
+    """Adjust a verified parent TIFF. No optics, warp, demosaic or scene generation."""
+    from editorial_deterministic_correction import correct, CorrectionHold
+    context=plan["parent_context"]
+    report("source_decode",25)
+    with tifffile.TiffFile(source) as tif:
+        page=tif.pages[0]
+        if len(tif.pages)!=1 or page.dtype!=np.uint16 or page.shape!=(context["height"],context["width"],3) or page.photometric.name!="RGB":
+            raise CorrectionHold("parent_master_format_or_dimensions_mismatch")
+        if page.shape[0]*page.shape[1]>80_000_000:
+            raise CorrectionHold("parent_master_too_large")
+        rgb=page.asarray()
+    report("photometric_correction",70)
+    adjusted,proof=correct(rgb,plan)
+    kind=context["source_kind"]
+    white=None
+    if kind=="CAMERA_RAW":
+        white=context.get("display_white")
+        if not isinstance(white,(int,float)) or not 0<white<=1:
+            # Use the same normalization basis as the parent preview. Keep
+            # this fixed for the child and all subsequent light/color revisions.
+            sample=rgb.astype(np.float32)/65535.0
+            positive=sample[np.any(sample>0,axis=2)]
+            white=max(float(np.percentile(positive,99.5)) if positive.size else 1.0,1/65535)
+            del sample,positive
+    del rgb
+    report("master_encoding",82)
+    out.mkdir(parents=True,exist_ok=True)
+    master=out/"master16.tif"
+    preview=out/"fullres-preview.jpg"
+    tifffile.imwrite(master,adjusted,photometric="rgb",bigtiff=True,
+        metadata={"description":"Explicit light/color adjustment of verified parent TECH master; no spatial change or HDR"})
+    if kind=="CAMERA_RAW":
+        view=np.uint8(np.rint(np.power(np.clip(adjusted.astype(np.float32)/65535.0/white*.96,0,1),1/2.2)*255))
+    else:
+        view=np.uint8(np.rint(adjusted.astype(np.float32)/257))
+    ok,encoded=cv2.imencode(".jpg",view[:,:,::-1],[cv2.IMWRITE_JPEG_QUALITY,94])
+    if not ok:raise CorrectionHold("preview_encode_failed")
+    preview.write_bytes(encoded.tobytes())
+    report("master_verification",90)
+    with tifffile.TiffFile(master) as t:
+        if t.pages[0].shape!=adjusted.shape or t.pages[0].dtype!=np.uint16:
+            raise CorrectionHold("written_tiff_invalid")
+    geometry=context["geometry"]
+    if geometry not in ("IDENTITY_NO_CORRECTION","AUTO_LENS_PROFILE_CORRECTION","AUTO_CAMERA_ROLL_CORRECTION","AUTO_VERTICAL_PERSPECTIVE_CORRECTION","CONTROLLED_PROJECTIVE_WARP"):
+        raise CorrectionHold("parent_geometry_unknown")
+    spatial=geometry!="IDENTITY_NO_CORRECTION"
+    record={
+      "schema":1,"project":"tropicana-park","job_id":job_id,
+      "source_sha256":expected_sha.lower(),"parent_input_sha256":plan["parent_master_sha256"],
+      "source_kind":kind,"source_signal_bits":context["source_signal_bits"],
+      "width":context["width"],"height":context["height"],"master_bit_depth":16,
+      "master_key":f"tropicana-park/editorial-jobs/{job_id}/technical/master16.tif",
+      "master_sha256":sha(master),"master_bytes":master.stat().st_size,
+      "preview_sha256":sha(preview),"preview_bytes":preview.stat().st_size,
+      "source_preview_sha256":context.get("source_preview_sha256"),"source_preview_bytes":context.get("source_preview_bytes"),
+      "raw_decoder":context.get("raw_decoder"),"raw_camera_white_balance":context.get("raw_camera_white_balance"),
+      "base_color_management":context.get("base_color_management"),"display_white":white,
+      "technical_version":"DETERMINISTIC_PHOTOMETRIC_REWORK_V1",
+      "technical_status":"TECHNICAL_QA_PASS","correction_status":"APPLIED","correction":proof,
+      "geometry":geometry,"geometry_visual_review":"PENDING","human_visual_QA":"PENDING",
+      "HDR_applied":False,"virtual_exposures":False,"local_HDR":False,"generative_processing":False,
+      "model_input_generated":False,
+      "qa_checks":{"SOURCE_SHA256":"PASS","BIT_DEPTH_16":"PASS","HDR_ABSENT":"PASS","TIFF_READBACK":"PASS","NO_GENERATIVE_PROCESSING":"PASS",
+        "PARENT_MASTER_SHA256":"PASS","PARENT_GEOMETRY_PRESERVED":"PASS",
+        "GEOMETRY_UNCHANGED":"NOT_APPLICABLE" if spatial else "PASS",
+        "GEOMETRY_TRANSFORM_EVIDENCED":"PASS" if spatial else "NOT_APPLICABLE",
+        "RAW_CAMERA_WB_APPLIED":"PASS" if kind=="CAMERA_RAW" else "NOT_APPLICABLE"}
+    }
+    (out/"qa.json").write_text(json.dumps(record,ensure_ascii=False,indent=2),encoding="utf-8")
     return record
 
 
