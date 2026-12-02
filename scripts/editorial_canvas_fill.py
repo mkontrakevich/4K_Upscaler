@@ -6,6 +6,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import tifffile
+from PIL import Image, UnidentifiedImageError
 
 POLICY="MASKED_CANVAS_FILL_V1"
 GRAY=32768
@@ -74,6 +75,23 @@ def verify_alignment(source,donor,missing):
     require(p90<=.012*diag,"donor_changed_framing")
     return {"matched_features":int(len(pts)),"match_support":float(support.mean()),"alignment_p90_fraction":p90/diag}
 
+def decode_donor(path):
+    # Pillow reads the container and its dimensions before allocating the raster.
+    # No extension assumptions, no auto-orientation, and no animated images.
+    try:
+        with Image.open(path) as im:
+            fmt=im.format
+            require(fmt in ("PNG","JPEG","WEBP"),"CANVAS_PROVIDER_UNSUPPORTED_IMAGE_FORMAT")
+            require(min(im.size)>=512 and max(im.size)<=6144 and im.width*im.height<=30_000_000,"CANVAS_PROVIDER_IMAGE_DIMENSIONS_INVALID")
+            require(getattr(im,"n_frames",1)==1,"CANVAS_PROVIDER_ANIMATED_IMAGE_UNSUPPORTED")
+            require(im.getexif().get(274,1) in (None,1),"CANVAS_PROVIDER_IMAGE_ORIENTATION_UNSUPPORTED")
+            im.verify()
+    except FillHold:raise
+    except Exception as e:raise FillHold("CANVAS_PROVIDER_IMAGE_DECODE_FAILED") from e
+    d=cv2.imread(str(path),cv2.IMREAD_COLOR|cv2.IMREAD_IGNORE_ORIENTATION)
+    require(d is not None and d.ndim==3 and d.shape[2]==3,"CANVAS_PROVIDER_IMAGE_DECODE_FAILED")
+    return d,fmt
+
 def complete(master,donor,plan,out):
     out.mkdir(parents=True,exist_ok=True)
     require(sha(master)==plan["master_sha256"],"parent_master_sha_mismatch")
@@ -83,8 +101,7 @@ def complete(master,donor,plan,out):
         rgb=f.pages[0].asarray()
     h,w=rgb.shape[:2];missing=mask_from_proof(rgb,plan)
     donor_hash=sha(donor)
-    d=cv2.imread(str(donor),cv2.IMREAD_COLOR)
-    require(d is not None and d.ndim==3 and min(d.shape[:2])>=512 and max(d.shape[:2])<=6144,"invalid_generated_donor")
+    d,donor_format=decode_donor(donor)
     dh,dw=d.shape[:2]
     require(abs((dw/dh)/(w/h)-1)<.012,"donor_aspect_ratio_mismatch")
     d=cv2.cvtColor(d,cv2.COLOR_BGR2RGB)
@@ -147,7 +164,7 @@ def complete(master,donor,plan,out):
     view=display8(result,kind,white)
     require(cv2.imwrite(str(out/"preview.jpg"),view[:,:,::-1],[cv2.IMWRITE_JPEG_QUALITY,94]),"preview_encode_failed")
     proof={"schema":1,"policy":POLICY,"status":"AWAITING_HUMAN_QA","master_sha256":plan["master_sha256"],
-        "donor_sha256":donor_hash,"original_source_sha256":plan["original_source_sha256"],
+        "donor_sha256":donor_hash,"donor_format":donor_format,"original_source_sha256":plan["original_source_sha256"],
         "width":w,"height":h,"bit_depth":16,"generated_fraction":float(missing.mean()),
         "protected_pixels_unchanged":True,"protected_sha256":protected_hash.hexdigest(),
         "geometry_transform":"IDENTITY","HDR_applied":False,"generation_scope":"MISSING_CANVAS_ONLY",
