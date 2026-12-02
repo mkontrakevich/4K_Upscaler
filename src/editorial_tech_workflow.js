@@ -1,5 +1,6 @@
 import { WorkflowEntrypoint } from "cloudflare:workers";
 import { getContainer } from "@cloudflare/containers";
+import { runCanvasFill } from "./editorial_canvas_fill.js";
 
 // Independent container instance: no Internet, no OpenRouter credentials, no
 // main MG4K processor recycling, and no accidental paid generation.
@@ -408,6 +409,7 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
     const id=String(payload.job_id||"");
     if(!ID.test(id))throw Error("invalid_technical_job_id");
     const env=this.env,root=ROOT(id);
+    if(payload.canvas_fill_run_id)return runCanvasFill(env,id,String(payload.canvas_fill_run_id),step,processor);
     try {
       const job=await step.do("verify-intake",async()=>{
         const o=await env.TROPICANA_EDITORIAL_R2.get(root+"job.json");
