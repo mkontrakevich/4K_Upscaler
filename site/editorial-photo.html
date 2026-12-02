@@ -745,6 +745,14 @@ function updateSourceVerification(data){
    front?.status==="NO_CHANGE_NEEDED"?"Вертикали исправлены · горизонтали в допуске"+angle:
    stage(v.perspective_correction);
  if(front?.reason)e("intake-source-perspective").title=String(front.reason);else e("intake-source-perspective").removeAttribute("title");
+ const geometry=data.automatic_geometry_analysis||{},canvas=geometry.canvas_review;
+ if(canvas?.status==="BACKGROUND_FILLED"){
+   e("intake-source-perspective").textContent+=" · без обрезки; фон "+(canvas.background_fraction*100).toFixed(1)+"%";
+   e("intake-source-perspective").title="Ограничение кадрирования: преобразование сохранено целиком. Недостающие участки заполнены нейтральным серым фоном, без генерации.";
+ }else if(geometry.perspective_status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(geometry.perspective_reason||"")){
+   e("intake-source-perspective").textContent="Коррекция заблокирована ограничениями кадрирования";
+   e("intake-source-perspective").title="Не удалось безопасно вместить преобразованный кадр. Исходная геометрия не исправлена.";
+ }
  const evidenceOnly=v.photometric_policy==="EVIDENCE_ONLY_V2";
  e("intake-source-exposure").textContent=evidenceOnly?"Сохранена · нет подтверждённой ошибки":stage(v.exposure_correction);
  e("intake-source-color").textContent=evidenceOnly?(v.source_kind==="CAMERA_RAW"?"Сохранён баланс камеры · нет эталона":"Сохранён · нет цветового эталона"):stage(v.color_correction);
@@ -765,6 +773,8 @@ function updateSourceVerification(data){
  ].filter(Boolean);
  e("intake-source-visual-note").textContent=
    (applied.length?"TECH MASTER автоматически исправил: "+applied.join(", ")+". ":"Отдельные технические этапы не потребовали безопасной коррекции. ")+
+   (canvas?.status==="BACKGROUND_FILLED"?"Внимание: "+(canvas.background_fraction*100).toFixed(1)+"% холста — нейтральный фон, не часть исходной фотографии. Генеративного заполнения не было. ":
+    geometry.perspective_status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(geometry.perspective_reason||"")?"Перспектива не исправлена: предел кадрирования/холста. ":"")+
    (evidenceOnly?"Экспозиция и цвет сохранены: нет подтверждённого основания для изменения. ":"HOLD означает, что система не стала угадывать параметры. ")+"Перед утверждением сравните SOURCE / TECH MASTER в «Сплит» при 100% масштабе.";
 }
 let reworkSubmitting=false;
