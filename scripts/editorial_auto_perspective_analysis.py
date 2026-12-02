@@ -106,7 +106,7 @@ def _vanishing_direction(lines):
             "support": support, "support_ratio": round(float(ratio), 4)}
 
 
-def analyze(rgb16):
+def analyze(rgb16, valid_mask=None):
     if not isinstance(rgb16, np.ndarray) or rgb16.ndim != 3 or rgb16.shape[2] != 3:
         raise ValueError("invalid_geometry_analysis_rgb")
     if rgb16.dtype not in (np.uint16, np.uint8):
@@ -138,6 +138,19 @@ def analyze(rgb16):
     # Contrast normalization is analysis-only and keeps geometric positions fixed.
     gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8)).apply(gray)
     detected = _line_features(gray)
+    if valid_mask is not None:
+        if valid_mask.shape!=(h,w):
+            raise ValueError("geometry_valid_mask_size_mismatch")
+        # Exclude artificial canvas boundaries and lines crossing blank areas.
+        mask=cv2.resize(valid_mask.astype(np.uint8),(gray.shape[1],gray.shape[0]),interpolation=cv2.INTER_AREA)
+        mask=cv2.erode((mask>=1).astype(np.uint8),np.ones((9,9),np.uint8),borderType=cv2.BORDER_CONSTANT,borderValue=0)
+        def original_line(item):
+            x,y,u,v=item["p"]
+            t=np.linspace(0,1,33)
+            xx=np.clip(np.rint((x+t*(u-x))*gray.shape[1]).astype(int),0,gray.shape[1]-1)
+            yy=np.clip(np.rint((y+t*(v-y))*gray.shape[0]).astype(int),0,gray.shape[0]-1)
+            return bool(np.all(mask[yy,xx]))
+        detected=[item for item in detected if original_line(item)]
     # Spatially distributed verticals, never a single facade/window edge.
     verts = [v for v in detected if abs(v["vertical_tilt_deg"]) <= 12 and
              abs(v["p"][3]-v["p"][1]) >= .045]
