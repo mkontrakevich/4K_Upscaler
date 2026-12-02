@@ -30,8 +30,8 @@ async function processor(env){
   });
   const health=await c.fetch(new Request("http://container/healthz"));
   const info=health.ok?await health.json():{};
-  if(info.editorial_geometry_policy_version!==3||info.editorial_photometry_policy!=="EVIDENCE_ONLY_V2")
-    throw Error("EDITORIAL_PROCESSOR_VERSION_MISMATCH: deployed container lacks current geometry/photometry policy");
+  if(info.editorial_geometry_policy_version!==3||info.editorial_photometry_policy!=="EVIDENCE_ONLY_V2"||info.editorial_plumb_line_policy!=="PLUMB_LINE_GUARD_V1")
+    throw Error("EDITORIAL_PROCESSOR_VERSION_MISMATCH: deployed container lacks current geometry/photometry/straight-line policy");
   return c;
 }
 async function start(env,id,job,previewOnly=false){
@@ -98,6 +98,7 @@ async function proof(env,id,job){
   const ao=qa.auto_optics_correction,ag=qa.auto_geometry_correction;
   const ap=qa.auto_vertical_perspective_correction,ph=qa.auto_photometric_correction;
   if(!job.correction_plan&&ph?.policy_version!==2)throw Error("EDITORIAL_PHOTOMETRY_POLICY_MISSING");
+  if(!job.correction_plan&&qa.final_plumb_line_review?.policy!=="PLUMB_LINE_GUARD_V1")throw Error("EDITORIAL_PLUMB_LINE_POLICY_MISSING");
   const opticsDistortion=ao?.distortion, opticsCA=ao?.chromatic_aberration, opticsVignette=ao?.vignetting;
   const autoOptics=!job.correction_plan&&opticsDistortion?.status==="APPLIED";
   const autoRoll=!job.correction_plan&&ag?.status==="APPLIED";
