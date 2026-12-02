@@ -1,0 +1,150 @@
+// Separate paid outpainting workflow. Original TECH master is immutable.
+const MODEL="google/gemini-3-pro-image",POLICY="MASKED_CANVAS_FILL_V1";
+const ID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i,SHA=/^[0-9a-f]{64}$/;
+const root=(id,run)=>"tropicana-park/editorial-jobs/"+id+"/canvas-fill/"+run+"/";
+const h=buf=>Array.from(new Uint8Array(buf),x=>x.toString(16).padStart(2,"0")).join("");
+const fromHex=s=>Uint8Array.from(s.match(/../g)||[],x=>parseInt(x,16)).buffer;
+const hash=async b=>h(await crypto.subtle.digest("SHA-256",b));
+const endpoint=(run,action)=>"http://container/editorial-tech/jobs/"+run+"/canvas-"+action;
+const json=async (bucket,key)=>{const o=await bucket.get(key);return o?o.json():null;};
+const putJSON=(b,k,v,opts={})=>b.put(k,JSON.stringify(v),{httpMetadata:{contentType:"application/json"},...opts});
+const state=(b,r,v)=>putJSON(b,r+"state.json",{...v,updated_at:new Date().toISOString()});
+export function canvasPlan(q,job){
+ const ap=q?.auto_vertical_perspective_correction,c=ap?.canvas_review;
+ if(!q||ap?.status!=="APPLIED"||ap.canvas_policy_version!==3||c?.status!=="BACKGROUND_FILLED"||
+    c.source_extent_preserved!==true||c.generative_fill!==false||!(c.background_fraction>0&&c.background_fraction<=.45)||
+    !Array.isArray(ap.homography)||ap.homography.length!==3||!ap.homography.every(a=>Array.isArray(a)&&a.length===3&&a.every(Number.isFinite))||
+    !SHA.test(q.master_sha256||"")||!SHA.test(q.preview_sha256||"")||
+    !["RASTER","CAMERA_RAW"].includes(q.source_kind)||!Number.isInteger(q.width)||!Number.isInteger(q.height)||
+    q.width*q.height>50000000)return null;
+ return {policy:POLICY,master_sha256:q.master_sha256,master_key:q.master_key,master_bytes:q.master_bytes,
+   original_source_sha256:job.source_sha256,source_kind:q.source_kind,width:q.width,height:q.height,
+   background_fraction:c.background_fraction,homography:ap.homography,
+   preview_sha256:q.preview_sha256,preview_bytes:q.preview_bytes};
+}
+export function canvasOutputVerified(proof,plan){
+ return proof?.policy===POLICY&&proof.status==="AWAITING_HUMAN_QA"&&
+  proof.master_sha256===plan.master_sha256&&proof.original_source_sha256===plan.original_source_sha256&&
+  proof.width===plan.width&&proof.height===plan.height&&proof.bit_depth===16&&
+  proof.protected_pixels_unchanged===true&&SHA.test(proof.protected_sha256||"")&&
+  proof.geometry_transform==="IDENTITY"&&proof.generation_scope==="MISSING_CANVAS_ONLY"&&
+  proof.HDR_applied===false&&Math.abs(proof.generated_fraction-plan.background_fraction)<.000002&&
+  SHA.test(proof.donor_sha256||"")&&SHA.test(proof.output_sha256||"")&&SHA.test(proof.preview_sha256||"")&&
+  Number.isSafeInteger(proof.output_bytes)&&proof.output_bytes>10000&&Number.isSafeInteger(proof.preview_bytes)&&proof.preview_bytes>1000&&
+  Number.isFinite(proof.alignment?.alignment_p90_fraction)&&proof.alignment.alignment_p90_fraction<=.012;
+}
+export async function readCanvasState(env,job){
+ const b=env.TROPICANA_EDITORIAL_R2,base="tropicana-park/editorial-jobs/"+job.job_id+"/canvas-fill/";
+ const current=await json(b,base+"current.json");
+ if(!ID.test(current?.run_id||""))return null;
+ const r=root(job.job_id,current.run_id),s=await json(b,r+"state.json"),request=await json(b,r+"request.json");
+ if(!request||request.master_sha256!==current.master_sha256)return null;
+ const d=await json(b,r+"decision.json");
+ const proof=s?.status==="AWAITING_HUMAN_QA"?await json(b,r+"proof.json"):null;
+ const verified=canvasOutputVerified(proof,request);
+ const decision=verified&&d?.output_sha256===proof.output_sha256?d.decision:null;
+ return {run_id:current.run_id,master_sha256:request.master_sha256,status:s?.status||"QUEUED",stage:s?.stage||"dispatch",
+  progress:s?.progress??null,error:s?.error||null,decision,proof:verified?proof:null,
+  can_preview:!!verified,can_download:verified&&decision==="APPROVED",
+  can_review:verified&&!decision,can_retry:["HOLD","FAILED"].includes(s?.status)||decision==="REJECTED",
+  active:!s||["QUEUED","PROCESSING"].includes(s.status)};
+}
+const aspect=(w,h)=>["1:1","2:3","3:2","3:4","4:3","4:5","5:4","9:16","16:9","21:9"].map(s=>{
+ const [a,b]=s.split(":").map(Number);return [s,Math.abs(Math.log((a/b)/(w/h)))]
+}).sort((a,b)=>a[1]-b[1])[0];
+function base64(buf){let s="";const a=new Uint8Array(buf);for(let i=0;i<a.length;i+=32768)s+=String.fromCharCode(...a.subarray(i,i+32768));return btoa(s)}
+async function generate(env,b,r,plan,id){
+ const preview=await b.get("tropicana-park/editorial-jobs/"+id+"/technical/fullres-preview.jpg");
+ if(!preview||preview.size!==plan.preview_bytes||preview.size>16*1024*1024||h(preview.checksums?.sha256||new ArrayBuffer(0))!==plan.preview_sha256)throw Error("preview_integrity_HOLD");
+ const ratio=aspect(plan.width,plan.height);
+ if(ratio[1]>.012)throw Error("provider_native_aspect_ratio_not_supported");
+ const key=String(env.OPENROUTER_API_KEY||"").trim();if(!key)throw Error("OpenRouter_key_missing");
+ // Read-only credit check; network unavailability does not trigger a retry.
+ try{
+  const c=await fetch("https://openrouter.ai/api/v1/key",{headers:{authorization:"Bearer "+key},signal:AbortSignal.timeout(8000)});
+  if([401,402,403].includes(c.status))throw Error("PROVIDER_CREDIT_OR_AUTH_HOLD_"+c.status);
+  if(c.ok){const v=(await c.json()).data;if(v?.is_free_tier===true||(typeof v?.limit_remaining==="number"&&v.limit_remaining<.50))throw Error("PROVIDER_CREDIT_OR_AUTH_HOLD_402")}
+ }catch(e){if(String(e.message).startsWith("PROVIDER_CREDIT_OR_AUTH_HOLD"))throw e;}
+ const existing=await b.head(r+"donor.png");
+ if(existing)return {sha256:existing.customMetadata?.sha256,size:existing.size};
+ const marked=await putJSON(b,r+"provider-dispatched.json",{model:MODEL,at:new Date().toISOString()},{onlyIf:new Headers({"If-None-Match":"*"})});
+ if(!marked)throw Error("PAID_REQUEST_ALREADY_DISPATCHED_NO_AUTOMATIC_RETRY");
+ await state(b,r,{status:"PROCESSING",stage:"generation",progress:25});
+ const prompt="Complete ONLY the neutral gray empty canvas surrounding the transformed photograph. The gray regions outside the irregular photographed polygon are missing pixels, not objects. Continue existing sky, road, snow, buildings, cables, shadows and textures seamlessly at their exact existing boundaries. Retain the entire photographed polygon, composition, geometry, perspective, every sign, window, text, person and material unchanged. No additional framing, crop, enlargement, retouching, HDR, color grade, beautification, new buildings, or new objects except necessary natural continuation at the missing edges. Output one complete image matching the exact provided frame and aspect ratio. Do not output interface or borders.";
+ const response=await fetch("https://openrouter.ai/api/v1/images",{method:"POST",
+  headers:{authorization:"Bearer "+key,"content-type":"application/json","HTTP-Referer":"https://4k-upscaler.kontrakevich.workers.dev/","X-Title":"MG4K Canvas Fill"},
+  body:JSON.stringify({model:MODEL,prompt,input_references:[{type:"image_url",image_url:{url:"data:image/jpeg;base64,"+base64(await preview.arrayBuffer())}}],resolution:"4K",aspect_ratio:ratio[0],output_format:"png",n:1,provider:{order:["google-ai-studio","google-vertex"],allow_fallbacks:true}}),
+  signal:AbortSignal.timeout(240000)});
+ if(!response.ok)throw Error("CANVAS_PROVIDER_HTTP_"+response.status);
+ const v=await response.json();
+ if(v.model&&v.model!==MODEL)throw Error("CANVAS_PROVIDER_MODEL_MISMATCH");
+ const s=v.data?.[0]?.b64_json;
+ if(typeof s!=="string"||s.length<1000||s.length>44*1024*1024)throw Error("CANVAS_PROVIDER_IMAGE_INVALID");
+ const bytes=Uint8Array.from(atob(s),x=>x.charCodeAt(0));
+ if(bytes[0]!==137||bytes[1]!==80||bytes[2]!==78||bytes[3]!==71)throw Error("CANVAS_PROVIDER_NOT_PNG");
+ const digest=await hash(bytes);
+ await b.put(r+"donor.png",bytes,{sha256:fromHex(digest),httpMetadata:{contentType:"image/png"},customMetadata:{sha256:digest,model:MODEL}});
+ await putJSON(b,r+"provider-result.json",{model:MODEL,sha256:digest,bytes:bytes.length,cost_usd:typeof v.usage?.cost==="number"?v.usage.cost:null});
+ return {sha256:digest,size:bytes.length};
+}
+async function send(c,b,run,action,key,digest,size,headers={}){
+ const obj=await b.get(key);
+ if(!obj||obj.size!==size||h(obj.checksums?.sha256||new ArrayBuffer(0))!==digest)throw Error("CANVAS_INPUT_SHA_MISMATCH");
+ const {readable,writable}=new FixedLengthStream(size);
+ const response=c.fetch(new Request(endpoint(run,action),{method:"POST",body:readable,headers:{"x-source-sha256":digest,"x-mg4k-source-size":String(size),...headers}}));
+ const [res]=await Promise.all([response,obj.body.pipeTo(writable)]);
+ const d=await res.json().catch(()=>({}));if(!res.ok)throw Error(d.error||"CANVAS_TRANSFER_HTTP_"+res.status);return d;
+}
+async function persist(c,b,run,r,action,key,bytes,digest,mime){
+ const res=await c.fetch(new Request(endpoint(run,action)));
+ if(!res.ok||Number(res.headers.get("content-length"))!==bytes||res.headers.get("content-type")!==mime)throw Error("CANVAS_OUTPUT_STREAM_INVALID");
+ const {readable,writable}=new FixedLengthStream(bytes);
+ await Promise.all([res.body.pipeTo(writable),b.put(r+key,readable,{sha256:fromHex(digest),httpMetadata:{contentType:mime},customMetadata:{sha256:digest}})]);
+ const obj=await b.head(r+key);
+ if(!obj||obj.size!==bytes||h(obj.checksums?.sha256||new ArrayBuffer(0))!==digest)throw Error("CANVAS_OUTPUT_SHA_MISMATCH");
+}
+export async function runCanvasFill(env,id,run,step,processor){
+ if(!ID.test(id)||!ID.test(run))throw Error("invalid_canvas_ids");
+ const b=env.TROPICANA_EDITORIAL_R2,r=root(id,run);
+ try{
+  const plan=await step.do("canvas-verify-request",async()=>{
+   const p=await json(b,r+"request.json"),qa=await json(b,"tropicana-park/editorial-jobs/"+id+"/technical/qa.json"),
+    job=await json(b,"tropicana-park/editorial-jobs/"+id+"/job.json"),decision=await json(b,"tropicana-park/editorial-jobs/"+id+"/technical/decision.json");
+   const expected=canvasPlan(qa,job||{});
+   if(!p||!expected||JSON.stringify(expected)!==JSON.stringify(Object.fromEntries(Object.keys(expected).map(k=>[k,p[k]])))||
+      p.paid_confirmed!==true||decision?.decision!=="APPROVED"||decision.master_sha256!==p.master_sha256)throw Error("CANVAS_REQUEST_OR_APPROVAL_HOLD");
+   return p;
+  });
+  // Verify new container support and verified TIFF BEFORE spending credits.
+  await step.do("canvas-transfer-master",async()=>{
+   await state(b,r,{status:"PROCESSING",stage:"verify_master",progress:10});
+   const c=await processor(env);
+   const v=await c.fetch(new Request(endpoint(run,"status")));
+   if(!v.ok)throw Error("CANVAS_PROCESSOR_NOT_READY");
+   return send(c,b,run,"master",plan.master_key,plan.master_sha256,plan.master_bytes,{"x-canvas-plan":encodeURIComponent(JSON.stringify(plan))});
+  });
+  const donor=await step.do("canvas-single-paid-generation",{retries:{limit:0,delay:"1 second"},timeout:"5 minutes"},()=>generate(env,b,r,plan,id));
+  await step.do("canvas-transfer-donor", {retries:{limit:0,delay:"1 second"}},async()=>{
+   await state(b,r,{status:"PROCESSING",stage:"masked_composition",progress:65});
+   const c=await processor(env);return send(c,b,run,"donor",r+"donor.png",donor.sha256,donor.size);
+  });
+  let proof=null;
+  for(let n=0;n<96;n++){
+   await step.sleep("canvas-wait-"+n,"5 seconds");
+   const result=await step.do("canvas-poll-"+n,async()=>{const c=await processor(env),q=await c.fetch(new Request(endpoint(run,"status")));return q.json()});
+   if(result.status==="HOLD")throw Error(result.error||"CANVAS_COMPOSITION_HOLD");
+   if(result.status==="READY"){proof=result.proof;break}
+   if(result.status==="NOT_FOUND")throw Error("CANVAS_PROCESSOR_STATE_LOST");
+  }
+  if(!canvasOutputVerified(proof,plan)||proof.donor_sha256!==donor.sha256)throw Error("CANVAS_PROOF_HOLD");
+  await step.do("canvas-persist",async()=>{
+   await state(b,r,{status:"PROCESSING",stage:"verification",progress:92});
+   const c=await processor(env);
+   await persist(c,b,run,r,"result","filled16.tif",proof.output_bytes,proof.output_sha256,"image/tiff");
+   await persist(c,b,run,r,"preview","preview.jpg",proof.preview_bytes,proof.preview_sha256,"image/jpeg");
+   await putJSON(b,r+"proof.json",proof);
+   await state(b,r,{status:"AWAITING_HUMAN_QA",stage:"visual_review",progress:100});
+  });
+  return {run_id:run,status:"AWAITING_HUMAN_QA",sha256:proof.output_sha256};
+ }catch(e){await state(b,r,{status:"HOLD",stage:"canvas_hold",progress:null,error:String(e?.message||e).slice(0,350)});return {run_id:run,status:"HOLD"}}
+}
