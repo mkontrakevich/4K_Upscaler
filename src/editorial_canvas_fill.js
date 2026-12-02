@@ -169,7 +169,7 @@ export async function runCanvasFill(env,id,run,step,processor){
     job=await json(b,"tropicana-park/editorial-jobs/"+id+"/job.json"),decision=await json(b,"tropicana-park/editorial-jobs/"+id+"/technical/decision.json");
    const expected=canvasPlan(qa,job||{});
    if(current?.run_id!==run||!p||!expected||JSON.stringify(expected)!==JSON.stringify(Object.fromEntries(Object.keys(expected).map(k=>[k,p[k]])))||
-      p.paid_confirmed!==true||decision?.decision!=="APPROVED"||decision.master_sha256!==p.master_sha256)throw Error("CANVAS_REQUEST_OR_APPROVAL_HOLD");
+      (p.paid_confirmed!==true&&!ID.test(p.reuse_from_run||""))||decision?.decision!=="APPROVED"||decision.master_sha256!==p.master_sha256)throw Error("CANVAS_REQUEST_OR_APPROVAL_HOLD");
    return p;
   });
   // Verify new container support and verified TIFF BEFORE spending credits.
