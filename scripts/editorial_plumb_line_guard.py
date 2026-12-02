@@ -94,6 +94,17 @@ def extract(rgb,valid_mask=None):
 def radial(points,k):
     return points*(1+k*np.sum(points*points,axis=1,keepdims=True))
 
+def _sensitive(lines):
+    # Short segments can appear straight even on a severely curved facade.
+    # Require the chord to have enough radial leverage to measure distortion
+    # at this proxy resolution, rather than count numerous tiny fragments.
+    selected=[]
+    for p in lines:
+        chord=np.linspace(p[0],p[-1],33)
+        if _metric(radial(chord,.10))>=.00085:
+            selected.append(p)
+    return selected
+
 def _distributed(lines):
     if len(lines)<8:return False
     centers=np.asarray([p.mean(axis=0) for p in lines])
@@ -118,7 +129,9 @@ def _partition(lines):
 def audit(lines):
     """Detect coherent signed curvature using a bounded radial hypothesis.
     The fit is evidence only; it is not applied in this function."""
-    ev={"policy":POLICY,"line_count":len(lines),"tolerance_fraction":TOLERANCE}
+    detected_count=len(lines)
+    lines=_sensitive(lines)
+    ev={"policy":POLICY,"line_count":len(lines),"detected_line_count":detected_count,"tolerance_fraction":TOLERANCE}
     if not _distributed(lines):
         return {**ev,"status":"UNVERIFIED","reason":"INSUFFICIENT_DISTRIBUTED_CURVED_LINE_EVIDENCE"}
     train,hold=_partition(lines)
@@ -144,6 +157,7 @@ def choose_profile(lines,forward):
     """Choose zero or bounded calibrated strength by same-line validation.
     forward(points, strength) maps source samples to candidate output samples."""
     initial=audit(lines)
+    lines=_sensitive(lines)
     proof={"policy":POLICY,"before":initial,"selected_strength":0.0}
     if not _distributed(lines):
         return 0.,{**proof,"status":"UNVERIFIED","reason":"JPEG_CORRECTION_NOT_JUSTIFIED"}
@@ -220,7 +234,7 @@ def correct_residual(rgb,previous_crop=0.):
     zoom=None
     for z in np.linspace(1.,1.115,24):
         # Analytic inverse mapping sampled along the entire four borders.
-        sw,sh=min(256,w),min(192,h)
+        f=min(1.,256/max(w,h));sw,sh=max(2,round(w*f)),max(2,round(h*f))
         _,_,valid=_radial_inverse(sw,sh,k,float(z),0,sh)
         if valid.all() and 1-(1-previous_crop)/(z*z)<=.20:
             zoom=float(z);break
