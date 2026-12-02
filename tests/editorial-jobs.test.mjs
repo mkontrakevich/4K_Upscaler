@@ -899,3 +899,19 @@ test("post-pitch frontal HOLD cannot be presented as complete geometry or approv
  assert.equal(st.automatic_geometry_analysis.frontality_review.status,"HOLD");
  assert.equal((await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS})).status,409);
 });
+
+
+test("evidence-only photometry proof rejects invented exposure adjustments",async()=>{
+ const h=harness(),job=await intake(h);await tech(h,job);
+ const key="tropicana-park/editorial-jobs/"+job.job_id+"/technical/qa.json";
+ const q=await (await h.r2.get(key)).json();
+ q.auto_photometric_correction={...q.auto_photometric_correction,policy_version:2,policy:"EVIDENCE_ONLY_V2",status:"HOLD",exposure_status:"HOLD",color_status:"HOLD",exposure_ev:0,gain_rgb:[1,1,1],changed_mean_absolute_fraction:0,operations:[],decision:"PRESERVE_SOURCE_TONE_AND_COLOR",evidence:{assessment:"OBSERVATION_ONLY",exposure_reference_verified:false,neutral_reference_verified:false}};
+ await h.r2.put(key,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});
+ const st=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(st.technical_master_ready,true);
+ assert.equal(st.source_verification.photometric_policy,"EVIDENCE_ONLY_V2");
+ q.auto_photometric_correction.exposure_ev=-.46;
+ await h.r2.put(key,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});
+ const invalid=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(invalid.technical_master_ready,false);
+});
