@@ -383,6 +383,25 @@
         </div>
         <p id="intake-handoff-receipt" class="muted" role="status">Передача не выполнялась.</p>
       </section>
+      <section id="intake-canvas-fill" hidden style="margin:14px 0;padding:14px;border:1px solid #4d6070">
+        <h3>Достроить окружение</h3>
+        <p id="intake-canvas-notice" class="muted" role="status"></p>
+        <progress id="intake-canvas-progress" max="100" value="0" style="width:100%" hidden></progress>
+        <div class="flex">
+          <button class="btn" id="intake-canvas-start" type="button" disabled>Заполнить пустые области</button>
+          <button class="btn mutebtn" id="intake-canvas-download" type="button" disabled hidden>Скачать заполненный TIFF</button>
+        </div>
+        <div id="intake-canvas-review" hidden>
+          <div class="flex" style="margin:10px 0"><button class="btn mutebtn" id="intake-canvas-compare" type="button">До / после</button></div>
+          <img id="intake-canvas-image" alt="Результат заполнения пустых областей" style="width:100%;object-fit:contain;display:block">
+          <p class="muted" id="intake-canvas-proof"></p>
+          <label><input id="intake-canvas-seam" type="checkbox"> Проверены швы, продолжение архитектуры, освещение и окружение</label>
+          <div class="flex">
+            <button class="btn" id="intake-canvas-approve" type="button" disabled>Утвердить заполнение</button>
+            <button class="btn mutebtn" id="intake-canvas-reject" type="button">На доработку</button>
+          </div>
+        </div>
+      </section>
       <div id="intake-rework-form" hidden style="margin:14px 0;padding:14px;border:1px solid #4d6070">
         <h3>Замечания к техническому мастеру</h3>
         
@@ -648,8 +667,84 @@ async function startTechnicalProcessing(){
  }catch(err){e("intake-message").textContent="HOLD: "+String(err.message||err)}
  finally{intakeBusy=false;updateIntakeActions()}
 }
+let canvasFillBusy=false,canvasFillPreviewURL=null,canvasFillPreviewFor="",canvasFillShowingBefore=false,canvasFillLoadSeq=0;
+function resetCanvasFill(){
+ canvasFillLoadSeq++;canvasFillPreviewFor="";canvasFillShowingBefore=false;
+ if(canvasFillPreviewURL)URL.revokeObjectURL(canvasFillPreviewURL);
+ canvasFillPreviewURL=null;e("intake-canvas-image").removeAttribute("src");e("intake-canvas-seam").checked=false;
+}
+async function renderCanvasFill(data){
+ const c=data.canvas_fill,available=data.canvas_fill_available===true;
+ e("intake-canvas-fill").hidden=!available&&!c;
+ if(!available&&!c){if(canvasFillPreviewFor)resetCanvasFill();return}
+ const fraction=data.automatic_geometry_analysis?.canvas_review?.background_fraction;
+ const active=c?.active===true;
+ e("intake-canvas-start").disabled=canvasFillBusy||data.can_canvas_fill!==true;
+ e("intake-canvas-start").textContent=c?.can_retry?"Повторить заполнение":"Заполнить пустые области";
+ e("intake-canvas-progress").hidden=!active&&typeof c?.progress!=="number";
+ if(typeof c?.progress==="number")e("intake-canvas-progress").value=c.progress;else e("intake-canvas-progress").removeAttribute("value");
+ const stages={dispatch:"Запуск",verify_master:"Проверка TIFF и маски",generation:"Генерация окружения",masked_composition:"Совмещение только по маске",verification:"Проверка неизменности исходных пикселей",visual_review:"Ожидает визуальной приёмки"};
+ e("intake-canvas-notice").textContent=c?.decision==="APPROVED"?"Заполнение утверждено. Технический мастер сохранён отдельно.":
+   c?.decision==="REJECTED"?"Заполнение отклонено. Повторный запуск требует нового подтверждения расходов.":
+   c?.status==="HOLD"||c?.status==="FAILED"?"Заполнение остановлено: "+(c.error||"не пройдена проверка")+". Исходный TIFF сохранён.":
+   c?((stages[c.stage]||c.status)+(typeof c.progress==="number"?" · "+c.progress+"%":"")):
+   (Number.isFinite(fraction)?"Пустая область: "+(fraction*100).toFixed(1)+"%. ":"")+"После утверждения геометрии заполните только недостающие области. Один платный запрос к Nano Banana Pro.";
+ const ready=c?.can_preview===true,review=c?.can_review===true;
+ e("intake-canvas-review").hidden=!ready;
+ e("intake-canvas-download").hidden=c?.can_download!==true;
+ e("intake-canvas-download").disabled=canvasFillBusy||c?.can_download!==true;
+ e("intake-canvas-seam").disabled=!review;
+ e("intake-canvas-approve").hidden=!review;e("intake-canvas-reject").hidden=!review;
+ e("intake-canvas-approve").disabled=canvasFillBusy||!review||!e("intake-canvas-seam").checked;
+ e("intake-canvas-reject").disabled=canvasFillBusy||!review;
+ if(!ready){if(canvasFillPreviewFor)resetCanvasFill();return}
+ const identity=data.job_id+":"+c.run_id;
+ e("intake-canvas-proof").textContent="Исходные пиксели TIFF не изменены. Генеративно заполнено "+(c.proof.generated_fraction*100).toFixed(1)+"% кадра. Размер: "+c.proof.width+" × "+c.proof.height+"; сгенерированный сигнал "+c.proof.generated_signal_native_dimensions.join(" × ")+".";
+ if(canvasFillPreviewFor===identity)return;
+ resetCanvasFill();canvasFillPreviewFor=identity;
+ const seq=canvasFillLoadSeq;
+ try{
+  const r=await fetch(base+"/job/canvas-preview?job="+encodeURIComponent(data.job_id),{headers:sessionHeaders(),cache:"no-store"});
+  if(!r.ok)throw Error("preview_http_"+r.status);
+  const blob=await r.blob();if(seq!==canvasFillLoadSeq||intakeId!==data.job_id)return;
+  canvasFillPreviewURL=URL.createObjectURL(blob);e("intake-canvas-image").src=canvasFillPreviewURL;
+ }catch(error){if(seq===canvasFillLoadSeq){canvasFillPreviewFor="";e("intake-canvas-notice").textContent+=" · "+String(error.message||error)}}
+}
+async function launchCanvasFill(){
+ if(canvasFillBusy||!intakeId||!intakeState?.can_canvas_fill)return;
+ if(!confirm("Запустить один платный запрос Nano Banana Pro для заполнения пустой области? Исходный TIFF не изменяется."))return;
+ const id=intakeId;canvasFillBusy=true;updateIntakeActions();
+ try{
+  const r=await fetch(base+"/job/canvas-fill?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify({paid_confirmed:true,master_sha256:intakeState.technical_qa.master_sha256})});
+  const d=await r.json();if(!r.ok)throw Error(d.error||"canvas_start_failed");
+  await intakeStatus();
+ }catch(error){e("intake-canvas-notice").textContent="Ошибка запуска: "+String(error.message||error)}
+ finally{canvasFillBusy=false;updateIntakeActions()}
+}
+async function decideCanvasFill(decision){
+ const c=intakeState?.canvas_fill;if(canvasFillBusy||!c?.can_review)return;
+ if(decision==="APPROVED"&&!e("intake-canvas-seam").checked)return;
+ canvasFillBusy=true;updateIntakeActions();
+ try{
+  const r=await fetch(base+"/job/canvas-decision?job="+encodeURIComponent(intakeId),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify({run_id:c.run_id,decision,output_sha256:c.proof.output_sha256,seam_reviewed:e("intake-canvas-seam").checked})});
+  const d=await r.json();if(!r.ok)throw Error(d.error);await intakeStatus()
+ }catch(error){e("intake-canvas-notice").textContent="Ошибка приёмки: "+String(error.message||error)}
+ finally{canvasFillBusy=false;updateIntakeActions()}
+}
+async function downloadCanvasFill(){
+ if(!intakeState?.canvas_fill?.can_download||canvasFillBusy)return;
+ canvasFillBusy=true;updateIntakeActions();
+ try{
+  const r=await fetch(base+"/job/canvas-download?job="+encodeURIComponent(intakeId),{headers:sessionHeaders()});
+  if(!r.ok)throw Error("canvas_download_http_"+r.status);
+  const url=URL.createObjectURL(await r.blob()),a=document.createElement("a");
+  a.href=url;a.download="MG4K_CANVAS_"+intakeId+".tif";a.click();setTimeout(()=>URL.revokeObjectURL(url),60000)
+ }catch(error){e("intake-canvas-notice").textContent="Ошибка скачивания: "+String(error.message||error)}
+ finally{canvasFillBusy=false;updateIntakeActions()}
+}
 function updateIntakeActions(){
  const data=intakeState||{};
+ renderCanvasFill(data).catch(()=>{});
  for(const [id,flag] of [["intake-approve","can_approve"],["intake-reject","can_rework"],["intake-download","can_download"],["intake-handoff","can_handoff"]])
    e(id).disabled=intakeBusy||data[flag]!==true||(id==="intake-approve"&&!reviewChecksPass());
  e("intake-reject").textContent=data.can_retry_rework?"Повторить доработку":"На доработку";
@@ -1518,6 +1613,21 @@ e("intake-next-revision-link").addEventListener("click",evt=>{
 });
 e("intake-download").addEventListener("click",intakeDownload);
 e("intake-handoff").addEventListener("click",intakeHandoff);
+e("intake-canvas-start").addEventListener("click",launchCanvasFill);
+e("intake-canvas-approve").addEventListener("click",()=>decideCanvasFill("APPROVED"));
+e("intake-canvas-reject").addEventListener("click",()=>decideCanvasFill("REJECTED"));
+e("intake-canvas-download").addEventListener("click",downloadCanvasFill);
+e("intake-canvas-seam").addEventListener("change",updateIntakeActions);
+e("intake-canvas-compare").addEventListener("click",async()=>{
+ if(!canvasFillPreviewURL)return;
+ if(canvasFillShowingBefore){e("intake-canvas-image").src=canvasFillPreviewURL;canvasFillShowingBefore=false;return}
+ const id=intakeId;
+ const r=await fetch(base+"/job/preview?job="+encodeURIComponent(id),{headers:sessionHeaders(),cache:"no-store"});
+ if(!r.ok||id!==intakeId)return;
+ const url=URL.createObjectURL(await r.blob());
+ const img=e("intake-canvas-image");img.addEventListener("load",()=>URL.revokeObjectURL(url),{once:true});
+ img.src=url;canvasFillShowingBefore=true;
+});
 const hash=new URLSearchParams(location.hash.slice(1));
 if(hash.get("intake")){
  const importedId=hash.get("intake"),capability=hash.get("token");
