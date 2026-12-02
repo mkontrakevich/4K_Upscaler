@@ -250,6 +250,8 @@ async function availability(env,job) {
 // A successful TIFF readback is not proof of corrected camera geometry.
 function measuredGeometryHold(q){
   if(!q||q.correction?.perspective_corrected===true)return false;
+  const frontal=q.auto_vertical_perspective_correction?.frontality_review;
+  if(frontal?.intent==="FRONT_CANDIDATE"&&frontal.status==="HOLD")return true;
   const a=q.auto_geometry_analysis,v=a?.verticals;
   const intent=a?.scene?.intent;
   if(!["ANGLE","FRONT_CANDIDATE"].includes(intent)||v?.status!=="CANDIDATE_FOR_VALIDATION")return false;
@@ -261,6 +263,10 @@ function canGeometryRetry(job,a){
   if(!a.q&&job.parent_job_id&&["HOLD","FAILED"].includes(a.processing?.status))return true;
   if(a.autoHold&&job.correction_plan?.type==="GEOMETRY_FACADE_QUAD_V1")return true;
   if(!a.q)return false;
+  if(a.d&&!(a.d.decision==="REWORK_REQUESTED"&&a.d.categories?.length===1&&a.d.categories[0]==="geometry"))return false;
+  const vp=a.q.auto_vertical_perspective_correction;
+  if(vp?.status==="APPLIED"&&!vp.frontality_review)return true;
+  if(vp?.frontality_review?.status==="HOLD")return true;
   if(a.q.auto_geometry_analysis?.scene?.intent==="FRONT_CANDIDATE"&&a.q.auto_geometry_correction?.policy_version===2)return false;
   if(a.d&&!(a.d.decision==="REWORK_REQUESTED"&&a.d.categories?.length===1&&a.d.categories[0]==="geometry"))return false;
   return measuredGeometryHold(a.q)||(!a.d&&!a.q.auto_geometry_correction&&(job.revision_num||1)===1)||
@@ -351,6 +357,7 @@ function state(job,a) {
       perspective_applied:a.q?.auto_vertical_perspective_correction?.status==="APPLIED",
       perspective_residual_deg:a.q?.auto_vertical_perspective_correction?.vertical_residual_after_deg??null,
       perspective_status:a.q?.auto_vertical_perspective_correction?.status||"NOT_PERFORMED",
+      frontality_review:a.q?.auto_vertical_perspective_correction?.frontality_review||null,
       correction_applied:a.q?.auto_geometry_correction?.status==="APPLIED",
       correction_status:a.q?.auto_geometry_correction?.status||"NOT_PERFORMED",
       roll_correction_deg:a.q?.auto_geometry_correction?.camera_roll_correction_deg??null,
@@ -385,6 +392,7 @@ function state(job,a) {
     progress_kind:a.q?"TECHNICAL_STAGE_COMPLETE":a.processing?.status==="PROCESSING"?"TECHNICAL_STAGE_MILESTONES":"NOT_MEASURED",
     message:a.d?.decision==="REWORK_REQUESTED"?
       "Мастер возвращён на доработку. Для фронтального фасада запустите автоисправление перспективы либо укажите 4 угла; для света и цвета доступен отдельный корректор.":
+      measuredGeometryHold(a.q)?"Геометрия требует доработки: автоматическая коррекция не подтвердила обе оси.":
       a.q?"Технический мастер готов; требуется визуальное утверждение QA.":
       qaIntegrityHold?"HOLD: технический TIFF сохранён, но проверка целостности не подтверждена. Откройте диагностику задания.":
       a.processing?.message||job.message,
