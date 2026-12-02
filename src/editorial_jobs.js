@@ -165,6 +165,17 @@ async function verifiedTech(env,job) {
        ph?.engine!=="AUTO_NEUTRAL_PHOTOMETRY_V1"||
        ph?.HDR_applied!==false||ph?.generative_processing!==false||
        ph?.local_tone_mapping!==false||
+       (ph?.policy_version===2&&(
+         ph.policy!=="EVIDENCE_ONLY_V2"||
+         ph.status!=="HOLD"||ph.exposure_status!=="HOLD"||ph.color_status!=="HOLD"||
+         ph.exposure_ev!==0||ph.changed_mean_absolute_fraction!==0||
+         !Array.isArray(ph.gain_rgb)||ph.gain_rgb.length!==3||ph.gain_rgb.some(x=>x!==1)||
+         !Array.isArray(ph.operations)||ph.operations.length!==0||
+         ph.decision!=="PRESERVE_SOURCE_TONE_AND_COLOR"||
+         ph.evidence?.assessment!=="OBSERVATION_ONLY"||
+         ph.evidence?.exposure_reference_verified!==false||
+         ph.evidence?.neutral_reference_verified!==false
+       ))||
        (ph?.status==="APPLIED"&&(
          !Number.isFinite(ph?.changed_mean_absolute_fraction)||ph.changed_mean_absolute_fraction<.0015||
          !Number.isFinite(ph?.clipped_pixel_fraction)||ph.clipped_pixel_fraction>.006||
@@ -334,6 +345,10 @@ function sourceVerification(job,a){
       autoPerspective?"AUTO_VERTICAL_PERSPECTIVE_PENDING_VISUAL_QA":
       autoLevelled?"AUTO_CAMERA_ROLL_PENDING_VISUAL_QA":"NOT_PERFORMED",
     exposure_correction:q?.auto_photometric_correction?.exposure_status||"NOT_PERFORMED",
+    photometric_policy:q?.auto_photometric_correction?.policy||null,
+    photometric_evidence:q?.auto_photometric_correction?.evidence||null,
+    exposure_correction_reason:q?.auto_photometric_correction?.exposure_reason||null,
+    color_correction_reason:q?.auto_photometric_correction?.color_reason||null,
     color_correction:q?.source_kind==="CAMERA_RAW"&&checks.RAW_CAMERA_WB_APPLIED==="PASS"?
       (q?.auto_photometric_correction?.color_status==="APPLIED"?"CAMERA_WB_PLUS_RESIDUAL_APPLIED":
        q?.auto_photometric_correction?.color_status==="NO_CHANGE_NEEDED"?"CAMERA_WB_APPLIED":
