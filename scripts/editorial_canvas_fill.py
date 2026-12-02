@@ -83,8 +83,11 @@ def complete(master,donor,plan,out):
         rgb=f.pages[0].asarray()
     h,w=rgb.shape[:2];missing=mask_from_proof(rgb,plan)
     donor_hash=sha(donor)
-    d=cv2.imread(str(donor),cv2.IMREAD_COLOR)
+    d=cv2.imread(str(donor),cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
     require(d is not None and d.ndim==3 and min(d.shape[:2])>=512 and max(d.shape[:2])<=6144,"invalid_generated_donor")
+    # The paid bytes remain immutable; create a lossless, decoded PNG for the compositor.
+    normalized=out/"donor.png"
+    require(cv2.imwrite(str(normalized),d),"donor_png_normalization_failed")
     dh,dw=d.shape[:2]
     require(abs((dw/dh)/(w/h)-1)<.012,"donor_aspect_ratio_mismatch")
     d=cv2.cvtColor(d,cv2.COLOR_BGR2RGB)
@@ -147,7 +150,7 @@ def complete(master,donor,plan,out):
     view=display8(result,kind,white)
     require(cv2.imwrite(str(out/"preview.jpg"),view[:,:,::-1],[cv2.IMWRITE_JPEG_QUALITY,94]),"preview_encode_failed")
     proof={"schema":1,"policy":POLICY,"status":"AWAITING_HUMAN_QA","master_sha256":plan["master_sha256"],
-        "donor_sha256":donor_hash,"original_source_sha256":plan["original_source_sha256"],
+        "donor_sha256":donor_hash,"normalized_donor_sha256":sha(normalized),"original_source_sha256":plan["original_source_sha256"],
         "width":w,"height":h,"bit_depth":16,"generated_fraction":float(missing.mean()),
         "protected_pixels_unchanged":True,"protected_sha256":protected_hash.hexdigest(),
         "geometry_transform":"IDENTITY","HDR_applied":False,"generation_scope":"MISSING_CANVAS_ONLY",

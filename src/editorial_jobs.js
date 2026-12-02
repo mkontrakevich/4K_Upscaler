@@ -578,15 +578,17 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
     const plan=canvasPlan(a.q,job);
     if(!a.approved||!plan||measuredGeometryHold(a.q))return json({error:"approved_canvas_master_required"},409);
-    if(input?.paid_confirmed!==true||input.master_sha256!==plan.master_sha256)return json({error:"explicit_paid_canvas_confirmation_required"},422);
+    const reuse=input?.reuse_donor===true;
+    if(input?.master_sha256!==plan.master_sha256||(!reuse&&input?.paid_confirmed!==true))return json({error:"explicit_paid_canvas_confirmation_required"},422);
+    if(reuse&&!a.canvas?.can_reuse_donor)return json({error:"canvas_recovery_donor_unavailable"},409);
     if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"canvas_workflow_missing"},503);
-    if(!env.OPENROUTER_API_KEY)return json({error:"canvas_provider_key_missing"},503);
+    if(!reuse&&!env.OPENROUTER_API_KEY)return json({error:"canvas_provider_key_missing"},503);
     if(a.canvas&&!a.canvas.can_retry)return json({error:"canvas_attempt_exists",canvas_fill:a.canvas},409);
     const base=key(id,"canvas-fill/"),run=crypto.randomUUID(),r=base+run+"/";
     const current=await env.TROPICANA_EDITORIAL_R2.get(base+"current.json");
     if((!!current)!==!!a.canvas)return json({error:"canvas_state_conflict"},409);
     if(current){const existing=await current.json();if(existing.run_id!==a.canvas.run_id)return json({error:"canvas_state_changed"},409)}
-    await env.TROPICANA_EDITORIAL_R2.put(r+"request.json",JSON.stringify({...plan,run_id:run,paid_confirmed:true,at:new Date().toISOString()}),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
+    await env.TROPICANA_EDITORIAL_R2.put(r+"request.json",JSON.stringify({...plan,run_id:run,paid_confirmed:!reuse,...(reuse?{reuse_from_run:a.canvas.run_id}:{}),at:new Date().toISOString()}),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
     const lock=await env.TROPICANA_EDITORIAL_R2.put(base+"current.json",JSON.stringify({run_id:run,master_sha256:plan.master_sha256}),{
       onlyIf:current?{etagMatches:current.etag}:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
     if(!lock)return json({error:"canvas_attempt_race_conflict"},409);

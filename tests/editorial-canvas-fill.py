@@ -44,6 +44,18 @@ with tempfile.TemporaryDirectory() as tmp:
     try:mask_from_proof(corrupt,plan)
     except FillHold:pass
     else:raise AssertionError("non-gray original pixels in mask accepted")
+    for extension,options in [(".jpg",[cv2.IMWRITE_JPEG_QUALITY,98]),(".webp",[cv2.IMWRITE_WEBP_QUALITY,100])]:
+        alt=root/("donor"+extension)
+        assert cv2.imwrite(str(alt),donor[:,:,::-1],options)
+        target=root/("out"+extension)
+        p=complete(master,alt,plan,target)
+        result=tifffile.imread(target/"filled16.tif")
+        assert np.array_equal(result[~missing],rgb[~missing])
+        assert p["donor_sha256"]==sha(alt)
+        assert p["normalized_donor_sha256"]==sha(target/"donor.png")
+        assert (target/"donor.png").read_bytes()[:8]==b"\x89PNG\r\n\x1a\n"
+        assert p["geometry_transform"]=="IDENTITY"
+        assert sha(master)==plan["master_sha256"]
     shifted=np.roll(donor,60,axis=1)
     assert cv2.imwrite(str(image),shifted[:,:,::-1])
     try:complete(master,image,plan,root/"shifted")

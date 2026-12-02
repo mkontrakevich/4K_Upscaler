@@ -997,6 +997,24 @@ test("canvas completion requires approved masked master, explicit single paid co
  assert.equal((await h.call("/api/editorial/job/canvas-preview?job="+job.job_id)).status,409);
  assert.equal((await h.call("/api/editorial/job/canvas-download?job="+job.job_id)).status,409);
  assert.equal((await (await h.r2.get(k)).json()).master_sha256,sha);
+ const runRoot=root+"canvas-fill/"+run+"/";
+ await h.r2.put(runRoot+"state.json",JSON.stringify({status:"HOLD",error:"CANVAS_PROCESSOR_STATE_LOST"}));
+ assert.equal((await h.call(url,"POST",{master_sha256:sha,reuse_donor:true})).status,409);
+ const bytes=new Uint8Array(2048);bytes.set([255,216,255]);
+ const digest=await crypto.subtle.digest("SHA-256",bytes);
+ const donorSHA=[...new Uint8Array(digest)].map(v=>v.toString(16).padStart(2,"0")).join("");
+ await h.r2.put(runRoot+"donor.input",bytes,{sha256:digest,httpMetadata:{contentType:"image/jpeg"},customMetadata:{sha256:donorSHA}});
+ delete h.env.OPENROUTER_API_KEY;
+ const held=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(held.canvas_fill.can_reuse_donor,true);
+ const recovered=await h.call(url,"POST",{master_sha256:sha,reuse_donor:true,paid_confirmed:false});
+ assert.equal(recovered.status,202);
+ const next=(await recovered.json()).run_id;
+ const request=await (await h.r2.get(root+"canvas-fill/"+next+"/request.json")).json();
+ assert.equal(request.reuse_from_run,run);
+ assert.equal(request.paid_confirmed,false);
+ assert.equal(launches.length,2);
+ assert.equal((await h.call(url,"POST",{master_sha256:sha,reuse_donor:true})).status,409);
 });
 
 
@@ -1044,4 +1062,13 @@ test("residual radial curvature detected after projective correction blocks tech
  assert.equal(st.source_verification.plumb_line_review.status,"RESIDUAL_CURVATURE_DETECTED");
  const res=await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS});
  assert.equal(res.status,409);
+});
+
+import {canvasDonorMime} from "../src/editorial_canvas_fill.js";
+test("canvas donor MIME sniffing accepts actual PNG JPEG WebP signatures only",()=>{
+ assert.equal(canvasDonorMime(Uint8Array.from([137,80,78,71,13,10,26,10])),"image/png");
+ assert.equal(canvasDonorMime(Uint8Array.from([255,216,255])),"image/jpeg");
+ assert.equal(canvasDonorMime(Uint8Array.from([82,73,70,70,0,0,0,0,87,69,66,80])),"image/webp");
+ assert.equal(canvasDonorMime(Uint8Array.from([137,80,78,71])),null);
+ assert.equal(canvasDonorMime(new TextEncoder().encode("{invalid payload}")),null);
 });
