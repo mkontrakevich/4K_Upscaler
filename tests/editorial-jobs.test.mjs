@@ -944,6 +944,7 @@ test("declared neutral canvas is accepted only with full-extent proof",async()=>
  const h=harness(),job=await intake(h);await tech(h,job);
  const key="tropicana-park/editorial-jobs/"+job.job_id+"/technical/qa.json";
  const q=await (await h.r2.get(key)).json();
+ q.auto_geometry_analysis={status:"OBSERVATION_ONLY",scene:{intent:"UNKNOWN"},verticals:{status:"HOLD",median_tilt_deg:2.3602}};
  q.geometry="AUTO_VERTICAL_PERSPECTIVE_CORRECTION";
  q.qa_checks.GEOMETRY_UNCHANGED="NOT_APPLICABLE";q.qa_checks.GEOMETRY_TRANSFORM_EVIDENCED="PASS";
  q.qa_checks.AUTO_VERTICAL_PERSPECTIVE_CORRECTED="PASS";
