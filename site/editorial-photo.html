@@ -921,7 +921,7 @@ function setIntake(data){
  e("intake-auto-panel").hidden=data.can_auto_rework!==true;
  e("intake-geometry-first").hidden=!data.can_auto_geometry_reprocess||data.frontal_rework_available===true;
  e("intake-geometry-start").disabled=intakeBusy||!data.can_auto_geometry_reprocess;
- e("intake-geometry-start").textContent="Повторить коррекцию геометрии";
+ e("intake-geometry-start").textContent="Повторить коррекцию с сохранением ракурса";
  e("intake-rework-action").hidden=data.can_geometry_rework!==true||(data.can_auto_geometry_reprocess===true&&!data.frontal_rework_available);
  e("intake-geometry-panel").hidden=true; // legacy UI is inaccessible
  const autoButton=e("intake-auto-rework");
@@ -963,6 +963,7 @@ function setIntake(data){
  }else{
    view.textContent="Автоанализ геометрии ещё не выполнялся для этой версии фотографии.";
  }
+ if(data.geometry_retry_unchanged)view.textContent+=" Повторная обработка не изменила мастер. Новый результат не подтверждён.";
  const correction=data.technical_correction;
  const proofText=e("intake-correction-report");
  proofText.hidden=!correction;
@@ -1200,6 +1201,7 @@ function reworkProgress(message){const el=e("intake-rework-progress");el.hidden=
 async function automaticFrontRework(){
  if(!intakeId||!intakeState?.can_geometry_rework||intakeBusy)return;
  if(intakeState.can_auto_geometry_reprocess&&!intakeState.frontal_rework_available){await startAutoGeometryVersion();return;}
+ if(!intakeState.frontal_rework_available){e("intake-message").textContent="Фронтальная плоскость не подтверждена. Принудительное выравнивание не выполняется.";return;}
  const id=intakeId,token=jobToken(id);
  intakeBusy=true;reworkSubmitting=true;renderTechnicalProgress(intakeState);updateIntakeActions();
  reworkProgress("Запуск коррекции перспективы…");
