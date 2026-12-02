@@ -1586,7 +1586,7 @@ function confirmTextRegions(item){
   const refine=button(editbar,"Уточнить контуры",()=>void refineHints());
   const editNote=document.createElement("p");editNote.style.cssText="font-size:12px;margin:6px 0;color:#9ebdce";editNote.textContent="Зелёная кисть — подсказка для поиска букв, звёзд, волн и логотипов. Ластик стирает подсказку и исключает отмеченные пиксели из маски. Пурпурный — предварительная или проверенная маска. Уточните контуры перед подтверждением.";
   function setEditMode(mode){
-   editMode=mode;for(const [el,v] of [[pan,"pan"],[brush,"add"],[eraser,"erase"]])el.setAttribute("aria-pressed",String(mode===v));
+   editMode=mode;for(const [el,v] of [[pan,"pan"],[brush,"add"],[eraser,"erase"]]){el.setAttribute("aria-pressed",String(mode===v));el.style.borderColor=mode===v?"#00dc8b":"";el.style.background=mode===v?"#123d35":"";}
    brushLayer.style.pointerEvents=mode==="pan"?"none":"auto";brushLayer.style.cursor=mode==="pan"?"default":"crosshair";
    if(mode!=="pan"&&(view.value==="ocr"||view.value==="raw"||view.value==="mask")){view.value="both";updateView();paint()}
    paintHints();
@@ -1672,7 +1672,14 @@ function confirmTextRegions(item){
    if(settled||stopRequested)throw Error("analysis_stopped");
    const timeout=new AbortController(),timer=setTimeout(()=>timeout.abort(),25000);
    const parent=controller.signal,abort=()=>timeout.abort();parent.addEventListener("abort",abort,{once:true});
-   try{if(parent.aborted)abort();return await fetch(url,{...options,signal:timeout.signal});}finally{clearTimeout(timer);parent.removeEventListener("abort",abort)}
+   try{if(parent.aborted)abort();const response=await fetch(url,{...options,signal:timeout.signal});const data=await response.json().catch(e=>{if(timeout.signal.aborted)throw e;return {}});return {ok:response.ok,status:response.status,json:async()=>data};}finally{clearTimeout(timer);parent.removeEventListener("abort",abort)}
+  }
+  async function signSession(){
+   const signal=controller.signal;
+   if(signal.aborted)throw Error("analysis_stopped");
+   let timer,abort;
+   try{return await Promise.race([startCloudSession(),new Promise((_,reject)=>{abort=()=>reject(Error("analysis_stopped"));signal.addEventListener("abort",abort,{once:true});timer=setTimeout(()=>reject(Error("session_start_timeout")),25000);})]);}
+   finally{clearTimeout(timer);if(abort)signal.removeEventListener("abort",abort)}
   }
   async function reviewMasks(session,onlyChanged=false){
    const keepRegions=[],keepMasks=[];
@@ -1715,7 +1722,7 @@ function confirmTextRegions(item){
     const [x,y,w,h]=crops[i],sx=x*img.naturalWidth/10000,sy=y*img.naturalHeight/10000,sw=w*img.naturalWidth/10000,sh=h*img.naturalHeight/10000,scale=Math.min(1,1200/Math.max(sw,sh)),dw=Math.round(sw*scale),dh=Math.round(sh*scale);
     const c=document.createElement("canvas");c.width=dw*2;c.height=dh;const ctx=c.getContext("2d",{alpha:false});
     ctx.drawImage(img,sx,sy,sw,sh,0,0,dw,dh);ctx.drawImage(img,sx,sy,sw,sh,dw,0,dw,dh);
-    let hasMask=false;for(let k=0;k<regions.length;k++){const b=regions[k],m=masks[k];if(!m?.reviewed||ocrOverlap(b,[x,y,x+w,y+h])===0)continue;hasMask=true;
+    let hasMask=false;for(let k=0;k<regions.length;k++){const b=regions[k],m=masks[k];if(!m||ocrOverlap(b,[x,y,x+w,y+h])===0)continue;hasMask=true;
      const mc=document.createElement("canvas");mc.width=m.w;mc.height=m.h;mc.getContext("2d").putImageData(new ImageData(m.preview,m.w,m.h),0,0);
      ctx.save();ctx.beginPath();ctx.rect(dw,0,dw,dh);ctx.clip();ctx.imageSmoothingEnabled=false;ctx.drawImage(mc,dw+(b[0]-x)*dw/w,(b[1]-y)*dh/h,(b[2]-b[0])*dw/w,(b[3]-b[1])*dh/h);ctx.restore();
     }
@@ -1763,13 +1770,13 @@ function confirmTextRegions(item){
     }
     if(rr.length>48)throw Error("Больше 48 областей. Объедините соседние подсказки или защитите весь кадр.");
     regions=rr;masks=mm;snapshot={regions:rr.slice(),masks:mm.map(m=>m?{...m}:null)};invalid=unresolvedHints;editsPending=false;paint();
-    const session=await startCloudSession();if(stopRequested||settled)return;
+    const session=await signSession();if(stopRequested||settled)return;
     await reviewMasks(session,true);
     progress.value=1;
     const missing=await reviewCoverage(session,1);
     invalid+=missing;scanComplete=true;
     hint.textContent=invalid?"Не подтверждены маски/фрагменты: "+invalid+". Уточните зелёной кистью или ластиком.":"Контуры проверены. Визуально проверьте весь текст и графику, затем подтвердите.";
-   }catch(e){if(!settled){if(snapshot){regions=snapshot.regions;masks=snapshot.masks;}editsPending=true;scanComplete=false;hint.textContent="Уточнение не завершено: "+String(e.message||e)+". Правки сохранены. Повторите уточнение.";log("warn","SIGN LOCK: "+String(e.message||e))}}
+   }catch(e){if(!settled){if(snapshot){regions=snapshot.regions;masks=snapshot.masks;editsPending=false;invalid=Math.max(1,invalid);hint.textContent="Контуры построены, AI-проверка не завершена: "+String(e.message||e)+". Доработайте или примите видимую маску.";}else{editsPending=true;hint.textContent="Уточнение не завершено: "+String(e.message||e)+". Правки сохранены. Повторите уточнение.";}scanComplete=false;log("warn","SIGN LOCK: "+String(e.message||e))}}
    finally{if(!settled){searching=false;paint()}}
   }
   async function scan(){
@@ -1812,10 +1819,10 @@ function confirmTextRegions(item){
     // are reused, and no incomplete masks can reach generation.
     // No automatic retry: immediately hand the candidate to the editor.
     scanComplete=true;
-    hint.textContent=!regions.length?"OCR не обнаружил надписи. Выборочная генерация недоступна: повторите поиск или защитите весь кадр.":invalid?"OCR-областей: "+ocrRegions.length+". Не подтверждены маски/фрагменты кадра: "+invalid+". Жёлтые рамки — неполное покрытие. Повторить OCR-поиск — детальный добор именно этих фрагментов.":"OCR-областей: "+rawOCRRegions.length+". Строк: "+ocrRegions.length+". Масок: "+regions.length+". AI-контроль пройден; визуально проверьте все надписи.";
+    hint.textContent=!regions.length?"OCR не обнаружил надписи. Выборочная генерация недоступна: повторите поиск или защитите весь кадр.":invalid?"OCR-областей: "+ocrRegions.length+". Не подтверждены маски/фрагменты кадра: "+invalid+". Можно уточнить кистью и ластиком, принять видимый результат или повторить OCR-поиск.":"OCR-областей: "+rawOCRRegions.length+". Строк: "+ocrRegions.length+". Масок: "+regions.length+". AI-контроль пройден; визуально проверьте все надписи.";
     log(invalid||!regions.length?"warn":"info","Автоматическая защита текста: областей "+regions.length+", неподтверждённых "+invalid+", исключено фона "+rejected);
    }catch(e){if(!settled){scanComplete=false;hint.textContent="Автоматическая защита не завершена: "+String(e.message||e)+". Повторите AI-поиск или защитите весь кадр.";log("warn","Автоматическая защита текста: "+String(e.message||e));}}
-   finally{if(!settled){if(stopRequested&&!masks.some(Boolean)){const boxes=[...completedCrops.values()].flat();ocrRegions=groupOCRLines(mergeOCRRegions(boxes),img.naturalWidth/img.naturalHeight);rawOCRRegions=boxes;buildMasks(ocrRegions.slice(0,48),img.naturalWidth/img.naturalHeight);}if(stopRequested){invalid=Math.max(1,invalid);hint.textContent="Анализ остановлен. Доработайте маску кистью или примите видимый результат.";}baseRegions=regions.map(b=>b.slice());baseMasks=masks.map(m=>m?{...m}:null);searching=false;stopRequested=false;setEditMode("add");paint();}}
+   finally{if(!settled){if(stopRequested&&!masks.some(Boolean)){try{const boxes=[...completedCrops.values()].flat();ocrRegions=groupOCRLines(mergeOCRRegions(boxes),img.naturalWidth/img.naturalHeight);rawOCRRegions=boxes;buildMasks(ocrRegions.slice(0,48),img.naturalWidth/img.naturalHeight);}catch(e){log("warn","Частичная маска: "+String(e.message||e));}}if(stopRequested){invalid=Math.max(1,invalid);hint.textContent="Анализ остановлен. Доработайте маску кистью или примите видимый результат.";}baseRegions=regions.map(b=>b.slice());baseMasks=masks.map(m=>m?{...m}:null);searching=false;stopRequested=false;setEditMode("add");paint();}}
   }
   dlg.addEventListener("cancel",e=>{e.preventDefault();finish(null)});
   img.onload=()=>void scan();img.onerror=()=>{searching=false;hint.textContent="Исходник недоступен для построения маски.";paint()};
