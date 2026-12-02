@@ -726,8 +726,10 @@ function updateSourceVerification(data){
    front?.status==="NO_CHANGE_NEEDED"?"Вертикали исправлены · горизонтали в допуске"+angle:
    stage(v.perspective_correction);
  if(front?.reason)e("intake-source-perspective").title=String(front.reason);else e("intake-source-perspective").removeAttribute("title");
- e("intake-source-exposure").textContent=stage(v.exposure_correction);
- e("intake-source-color").textContent=stage(v.color_correction);
+ const evidenceOnly=v.photometric_policy==="EVIDENCE_ONLY_V2";
+ e("intake-source-exposure").textContent=evidenceOnly?"Сохранена · нет подтверждённой ошибки":stage(v.exposure_correction);
+ e("intake-source-color").textContent=evidenceOnly?(v.source_kind==="CAMERA_RAW"?"Сохранён баланс камеры · нет эталона":"Сохранён · нет цветового эталона"):stage(v.color_correction);
+ if(evidenceOnly){e("intake-source-exposure").title="Яркость сцены сама по себе не доказывает ошибку экспозиции. EV = 0.";e("intake-source-color").title="Малонасыщенный цвет не доказывает нейтральность поверхности. Усиление каналов = 1.";}else{e("intake-source-exposure").removeAttribute("title");e("intake-source-color").removeAttribute("title");}
  const visual=e("intake-source-visual-status");
  visual.textContent=v.visual_review==="INCLUDED_IN_APPROVED_TECH_QA"?
    "Визуальная QA: утверждено человеком":
@@ -744,7 +746,7 @@ function updateSourceVerification(data){
  ].filter(Boolean);
  e("intake-source-visual-note").textContent=
    (applied.length?"TECH MASTER автоматически исправил: "+applied.join(", ")+". ":"Отдельные технические этапы не потребовали безопасной коррекции. ")+
-   "HOLD означает, что система не стала угадывать параметры. Перед утверждением сравните SOURCE / TECH MASTER в «Сплит» при 100% масштабе.";
+   (evidenceOnly?"Экспозиция и цвет сохранены: нет подтверждённого основания для изменения. ":"HOLD означает, что система не стала угадывать параметры. ")+"Перед утверждением сравните SOURCE / TECH MASTER в «Сплит» при 100% масштабе.";
 }
 let reworkSubmitting=false;
 function renderTechnicalProgress(data){
