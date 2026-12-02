@@ -196,7 +196,7 @@ test("unknown optional balance allows one explicit attempt; confirmed exhaustion
 test("portrait lock routes complete source to non-generative processor and requires matching proof",()=>{
  assert.ok(main.includes('id="portrait-lock-toggle"'));
  assert.ok(main.includes('form.append("mode",text?selectedTextMode:portrait?"portrait_lock":"generative")'));
- assert.ok(main.includes('if(protectedSource&&selectedTextMode!=="selective_text_lock")form.append("prompt","");else form.append("prompt",currentPrompt)'));
+ assert.ok(main.includes('if(protectedSource&&!skipSignLock&&selectedTextMode!=="selective_text_lock")form.append("prompt","");else form.append("prompt",currentPrompt)'));
  assert.ok(worker.includes('requirePortrait && health.portrait_lock_version!==1'));
  assert.ok(worker.includes('protectedProofValid(job.mode,job.validation,job.source_sha256,job.result_checksum_sha256,job.text_regions,job.text_mask_sha256)'));
  assert.ok(worker.includes('protectedProofValid(job.mode,validation,job.source_sha256,checksum,job.text_regions,job.text_mask_sha256)'));
@@ -306,9 +306,9 @@ test("automatic text protection maps crop coordinates and does not require manua
  assert.equal(mergeTextRegions([[100,100,1000,1000],[105,105,995,995],[3000,3000,4000,4000]]).length,2);
  const dialog=main.slice(end,main.indexOf("function renderLocks(",end));
  assert.ok(dialog.includes('img.onload=()=>void scan()'));
- assert.ok(dialog.includes('fetch("/api/text-vision"'));
+ assert.ok(dialog.includes('signFetch("/api/text-vision"'));
  assert.ok(!dialog.includes('form.append("purpose","text_localization")'));
- assert.ok(dialog.includes('!scanComplete||!regions.length||invalid>0'));
+ assert.ok(dialog.includes('searching||encoding||editsPending||!masks.some(Boolean)'));
  assert.ok(dialog.includes('brushLayer.addEventListener("pointerdown"'));
  assert.ok(dialog.includes('img.onload=()=>void scan()'));
  assert.ok(worker.includes('form.get("purpose")==="text_localization"'));
@@ -324,7 +324,7 @@ test("text localization uses bounded provider fallback and keeps successful frag
  assert.ok(main.includes('cropsComplete=crops.every((_,i)=>completedCrops.has(i))'));
 });
 
-test("TEXT LOCK 3 uses explicit coordinates and fails closed on incomplete visual review",()=>{
+test("TEXT LOCK 3 uses explicit coordinates and retains visual review warnings",()=>{
  const a=worker.indexOf("function decodeTextLocalization("),b=worker.indexOf("async function analyzeSceneWithOpenRouter(",a);
  const decode=new Function(worker.slice(a,b)+";return decodeTextLocalization;")();
  const data=decode({coordinate_space:"current_image_xy_0_1000",regions:[{left:100,top:200,right:800,bottom:400,text:"SIGN",polarity:"dark"}]});
@@ -343,7 +343,7 @@ test("TEXT LOCK 3 uses explicit coordinates and fails closed on incomplete visua
  assert.throws(()=>review({reviews:[{index:1,decision:"NO_TEXT"},{index:1,decision:"TEXT_MASK_MATCH"}]},2));
  assert.throws(()=>review({reviews:[]},1));
  assert.ok(main.includes('masks.some(m=>!m?.reviewed)'));
- assert.ok(main.includes('if(!m?.reviewed||ocrOverlap'));
+ assert.ok(main.includes('if(!m||ocrOverlap'));
  assert.ok(main.includes('review.decision==="NO_TEXT"&&!m'));
  assert.ok(main.includes('review.decision==="TEXT_MASK_MATCH"&&m'));
  assert.ok(main.includes('const missing=await reviewCoverage(session,scanCount)'));
@@ -466,8 +466,26 @@ test("sign brush is an editable hint, preserves artwork strokes and cannot autho
  assert.ok(main.includes('omit[k]|=replace[k]'));
  assert.ok(main.includes('await reviewMasks(session,true)'));
  assert.ok(main.includes('await reviewCoverage(session,1)'));
- assert.ok(main.includes('editsPending||masks.some(m=>!m?.reviewed)'));
+ assert.ok(main.includes('const warning=!scanComplete||invalid>0||masks.some(m=>!m?.reviewed)'));
  assert.ok(main.includes('brushLayer.setPointerCapture(e.pointerId)'));
  assert.ok(worker.includes('stars, brand waves'));
  assert.ok(worker.includes('signReview?40:20'));
+});
+
+test("SIGN LOCK allows explicit human acceptance, stop, close and per-run skip",()=>{
+ const a=main.indexOf("function confirmTextRegions(item)"),b=main.indexOf("function renderLocks()",a),d=main.slice(a,b);
+ assert.ok(d.includes('button(header,"Закрыть ×",()=>finish(null))'));
+ assert.ok(d.includes('button(footer,"Пропустить защиту"'));
+ assert.ok(d.includes('stopRequested=true;controller?.abort()'));
+ assert.ok(d.includes('setEditMode("add");paint()'));
+ assert.ok(d.includes('const warning=!scanComplete||invalid>0||masks.some(m=>!m?.reviewed)'));
+ assert.ok(d.includes('if(warning&&!window.confirm('));
+ assert.ok(d.includes('pairs.map(x=>x.m)'));
+ assert.ok(!d.includes('return await scan()'));
+ assert.ok(d.includes('buildMasks(merged,aspect);paint()'));
+ assert.ok(d.includes('position:sticky;bottom:0'));
+ assert.ok(main.includes('skipSignLock?{...locks,text_signage:"soft"}:locks'));
+ assert.ok(main.includes('if(skipSignLock&&!window.confirm('));
+ assert.ok(main.includes('form.append("text_lock_policy","strict-v1")'));
+ assert.ok(worker.includes('text_regions_confirmation_required'));
 });
