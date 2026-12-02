@@ -681,7 +681,7 @@ function updateSourceVerification(data){
  const st=v.status||"PENDING";
  const status=e("intake-source-verified");
  status.dataset.status=st;
- status.textContent=st==="TECHNICAL_PASS"?"Технически проверен · PASS":
+ status.textContent=data.geometry_hold?"Геометрия требует доработки · HOLD":st==="TECHNICAL_PASS"?"Целостность файла проверена · PASS":
     st==="INCOMPLETE_EVIDENCE"?"Недостаточно доказательств":"Техническая проверка ожидается";
  const result=x=>x==="PASS"?"PASS":x==="NOT_CONFIRMED"?"Не подтверждено":"Ожидание";
  const short=String(v.source_sha256||data.source_sha256||"");
@@ -718,7 +718,14 @@ function updateSourceVerification(data){
  e("intake-source-optics").textContent=stage(v.optical_correction,v.optical_correction_reason);
  e("intake-source-ca").textContent=stage(v.chromatic_aberration,v.chromatic_aberration_reason);
  e("intake-source-vignetting").textContent=stage(v.vignetting,v.vignetting_reason);
- e("intake-source-perspective").textContent=stage(v.perspective_correction);
+ const front=data.automatic_geometry_analysis?.frontality_review;
+ const frontResult=front?.after||front;
+ const angle=Number.isFinite(frontResult?.p90_deg)?" · горизонтали p90 "+frontResult.p90_deg.toFixed(2)+"°":"";
+ e("intake-source-perspective").textContent=front?.status==="APPLIED"?"Исправлены обе оси"+angle:
+   front?.status==="HOLD"?"Горизонтали требуют доработки"+angle:
+   front?.status==="NO_CHANGE_NEEDED"?"Вертикали исправлены · горизонтали в допуске"+angle:
+   stage(v.perspective_correction);
+ if(front?.reason)e("intake-source-perspective").title=String(front.reason);else e("intake-source-perspective").removeAttribute("title");
  e("intake-source-exposure").textContent=stage(v.exposure_correction);
  e("intake-source-color").textContent=stage(v.color_correction);
  const visual=e("intake-source-visual-status");
