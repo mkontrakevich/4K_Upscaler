@@ -50,12 +50,12 @@ export async function readCanvasState(env,job){
     h(m.checksums?.sha256||new ArrayBuffer(0))===proof.output_sha256&&h(v.checksums?.sha256||new ArrayBuffer(0))===proof.preview_sha256);
  }
  const integrityHold=s?.status==="AWAITING_HUMAN_QA"&&!verified;
- // Reuse only technical/transport failures, not donors rejected for visual quality.
- let reusable=false;
- if(["HOLD","FAILED"].includes(s?.status)&&/CANVAS_(?:TRANSFER|INPUT_SHA|OUTPUT_|PROCESSOR_STATE_LOST|PROOF_HOLD)|network|timeout|fetch|stream|canvas_master_not_ready|canvas_donor_conflict/i.test(s?.error||"")){
-  try{reusable=!!(await storedDonor(b,r))}catch{}
- }
  const decision=verified&&d?.output_sha256===proof.output_sha256&&["APPROVED","REJECTED"].includes(d.decision)?d.decision:null;
+ // Recompose saved generation after a technical failure or an unapproved visual review.
+ let reusable=false;
+ const recoverable=(verified&&decision!=="APPROVED")||
+    (["HOLD","FAILED"].includes(s?.status)&&/CANVAS_(?:TRANSFER|INPUT_SHA|OUTPUT_|PROCESSOR_STATE_LOST|PROOF_HOLD|SEAM_)|network|timeout|fetch|stream|canvas_master_not_ready|canvas_donor_conflict/i.test(s?.error||""));
+ if(recoverable){try{reusable=!!(await storedDonor(b,r))}catch{}}
  return {run_id:current.run_id,master_sha256:request.master_sha256,status:integrityHold?"HOLD":s?.status||"QUEUED",stage:integrityHold?"integrity_hold":s?.stage||"dispatch",
   progress:integrityHold?null:s?.progress??null,error:integrityHold?"CANVAS_OUTPUT_INTEGRITY_HOLD":s?.error||null,decision,proof:verified?proof:null,
   can_preview:!!verified,can_download:verified&&decision==="APPROVED",can_reuse_donor:reusable,
@@ -95,7 +95,7 @@ async function generate(env,b,r,plan,id,run,processor,preflight){
   const prior=root(id,plan.reuse_from_run);
   const old=await json(b,prior+"request.json"),s=await json(b,prior+"state.json");
   if(old?.master_sha256===plan.master_sha256&&old?.original_source_sha256===plan.original_source_sha256&&
-     old?.mask_sha256===plan.mask_sha256&&["HOLD","FAILED"].includes(s?.status)){
+     old?.mask_sha256===plan.mask_sha256&&["HOLD","FAILED","AWAITING_HUMAN_QA"].includes(s?.status)){
    const cached=await storedDonor(b,prior);
    if(cached){
     const obj=await b.get(cached.key);
