@@ -35,3 +35,12 @@ Commercial extension:
 - RU billing gateway + PostgreSQL ledger are included;
 - 2-credit trial, credit reservation/settlement and CloudPayments checkout/webhook foundation are implemented;
 - current workers.dev production keeps billing safely OFF until the RU-hosted billing gateway, merchant account and fiscalization are configured.
+
+## Production release and rollback policy
+
+- Publish each tested implementation to production immediately after merging; do not wait for a separate publication instruction. Verify the live Worker and processor using the production smoke test; distinguish deployment from visual acceptance.
+- Before deployment, record the active Cloudflare deployment/version IDs and retain the new Git commit SHA. The production workflow archives before/after records for 90 days. Never overwrite or delete the previous version to force a rollout.
+- For a Worker-only regression, restore the previous verified version in Cloudflare Deployments. For a change involving the Python processor/container, restore the known-good Git revision by reverting the affected commits and redeploying both Worker and Container; a Worker-only rollback is not evidence that the container reverted. Do not roll back or delete R2 data, job history or paid donor assets.
+- Report the live version, deployment verification and rollback target with each release. Do not claim completion until checked. If the deployment fails, diagnose and restore a compatible verified version rather than leave a broken service active.
+
+First recorded rollback anchor for Resolution Lock (PR #100): Cloudflare Worker version `603318cc-60fd-49d9-b133-017bffd41f99`, deployment `59f05279-2730-4fa7-b11b-cabb9791c0b3`, previous functional source change `f13edddb7697a8a779b51b2914061ff3483f17be` (PR #99). Full-stack rollback should use the corresponding verified source and rebuild, not simply a Worker version switch.
