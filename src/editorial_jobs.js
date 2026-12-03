@@ -504,7 +504,7 @@ function state(job,a) {
     next_revision_job_id:a.revision?.job_id||null,
     canvas_fill:a.canvas||null,
     canvas_fill_available:!!canvasPlan(a.q,job),
-    can_canvas_fill:!!(a.approved&&canvasPlan(a.q,job)&&(!a.canvas||a.canvas.can_retry)),
+    can_canvas_fill:!!(a.approved&&canvasPlan(a.q,job)&&(!a.canvas||a.canvas.can_retry||a.canvas.can_reuse_donor)),
     can_download:a.approved,can_handoff:a.approved&&!a.imported,
     mg4k_imported:!!a.imported,
     mg4k_import_url:a.imported?"/?editorial_import="+encodeURIComponent(job.job_id):null,
@@ -583,7 +583,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     if(reuse&&!a.canvas?.can_reuse_donor)return json({error:"canvas_recovery_donor_unavailable"},409);
     if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"canvas_workflow_missing"},503);
     if(!reuse&&!env.OPENROUTER_API_KEY)return json({error:"canvas_provider_key_missing"},503);
-    if(a.canvas&&!a.canvas.can_retry)return json({error:"canvas_attempt_exists",canvas_fill:a.canvas},409);
+    if(a.canvas&&!(reuse?a.canvas.can_reuse_donor:a.canvas.can_retry))return json({error:"canvas_attempt_exists",canvas_fill:a.canvas},409);
     const base=key(id,"canvas-fill/"),run=crypto.randomUUID(),r=base+run+"/";
     const current=await env.TROPICANA_EDITORIAL_R2.get(base+"current.json");
     if((!!current)!==!!a.canvas)return json({error:"canvas_state_conflict"},409);

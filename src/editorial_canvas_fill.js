@@ -50,12 +50,12 @@ export async function readCanvasState(env,job){
     h(m.checksums?.sha256||new ArrayBuffer(0))===proof.output_sha256&&h(v.checksums?.sha256||new ArrayBuffer(0))===proof.preview_sha256);
  }
  const integrityHold=s?.status==="AWAITING_HUMAN_QA"&&!verified;
- // Reuse only technical/transport failures, not donors rejected for visual quality.
- let reusable=false;
- if(["HOLD","FAILED"].includes(s?.status)&&/CANVAS_(?:TRANSFER|INPUT_SHA|OUTPUT_|PROCESSOR_STATE_LOST|PROOF_HOLD)|network|timeout|fetch|stream|canvas_master_not_ready|canvas_donor_conflict/i.test(s?.error||"")){
-  try{reusable=!!(await storedDonor(b,r))}catch{}
- }
  const decision=verified&&d?.output_sha256===proof.output_sha256&&["APPROVED","REJECTED"].includes(d.decision)?d.decision:null;
+ // Recompose saved generation after a technical failure or an unapproved visual review.
+ let reusable=false;
+ const recoverable=(verified&&decision!=="APPROVED")||
+    (["HOLD","FAILED"].includes(s?.status)&&/CANVAS_(?:TRANSFER|INPUT_SHA|OUTPUT_|PROCESSOR_STATE_LOST|PROOF_HOLD|SEAM_)|network|timeout|fetch|stream|canvas_master_not_ready|canvas_donor_conflict/i.test(s?.error||""));
+ if(recoverable){try{reusable=!!(await storedDonor(b,r))}catch{}}
  return {run_id:current.run_id,master_sha256:request.master_sha256,status:integrityHold?"HOLD":s?.status||"QUEUED",stage:integrityHold?"integrity_hold":s?.stage||"dispatch",
   progress:integrityHold?null:s?.progress??null,error:integrityHold?"CANVAS_OUTPUT_INTEGRITY_HOLD":s?.error||null,decision,proof:verified?proof:null,
   can_preview:!!verified,can_download:verified&&decision==="APPROVED",can_reuse_donor:reusable,
@@ -87,7 +87,7 @@ async function storedDonor(b,r){
  }
  return null;
 }
-async function generate(env,b,r,plan,id){
+async function generate(env,b,r,plan,id,run,processor,preflight){
  // Recovery is deliberately before preview, key and credit checks.
  const existing=await storedDonor(b,r);
  if(existing)return existing;
@@ -95,7 +95,7 @@ async function generate(env,b,r,plan,id){
   const prior=root(id,plan.reuse_from_run);
   const old=await json(b,prior+"request.json"),s=await json(b,prior+"state.json");
   if(old?.master_sha256===plan.master_sha256&&old?.original_source_sha256===plan.original_source_sha256&&
-     old?.mask_sha256===plan.mask_sha256&&["HOLD","FAILED"].includes(s?.status)){
+     old?.mask_sha256===plan.mask_sha256&&["HOLD","FAILED","AWAITING_HUMAN_QA"].includes(s?.status)){
    const cached=await storedDonor(b,prior);
    if(cached){
     const obj=await b.get(cached.key);
@@ -110,10 +110,18 @@ async function generate(env,b,r,plan,id){
   // An explicitly requested recovery must never silently become a paid request.
   throw Error("CANVAS_RECOVERY_DONOR_UNAVAILABLE");
  }
- const preview=await b.get("tropicana-park/editorial-jobs/"+id+"/technical/fullres-preview.jpg");
- if(!preview||preview.size!==plan.preview_bytes||preview.size>16*1024*1024||h(preview.checksums?.sha256||new ArrayBuffer(0))!==plan.preview_sha256)throw Error("preview_integrity_HOLD");
+ // Reference was rendered in the model's native 4K pixel grid before paid dispatch.
  const ratio=aspect(plan.width,plan.height);
  if(ratio[1]>.012)throw Error("provider_native_aspect_ratio_not_supported");
+ const ref=preflight?.reference;
+ if(ref?.policy!=="NATIVE_4K_GRID_V1"||ref.aspect_ratio!==ratio[0]||
+    !Number.isInteger(ref.width)||!Number.isInteger(ref.height)||!SHA.test(ref.sha256||"")||
+    !Number.isSafeInteger(ref.bytes)||ref.bytes<1000||ref.bytes>16*1024*1024)throw Error("CANVAS_NATIVE_REFERENCE_NOT_READY");
+ const c=await processor(env),responseRef=await c.fetch(new Request(endpoint(run,"reference")));
+ if(!responseRef.ok||responseRef.headers.get("content-type")!=="image/jpeg"||Number(responseRef.headers.get("content-length"))!==ref.bytes)throw Error("CANVAS_NATIVE_REFERENCE_TRANSFER_HOLD");
+ const reference=await responseRef.arrayBuffer();
+ if(reference.byteLength!==ref.bytes||await hash(reference)!==ref.sha256)throw Error("CANVAS_NATIVE_REFERENCE_SHA_HOLD");
+ await putJSON(b,r+"reference-grid.json",ref);
  const key=String(env.OPENROUTER_API_KEY||"").trim();if(!key)throw Error("OpenRouter_key_missing");
  // Read-only credit check; network unavailability does not trigger a retry.
  try{
@@ -124,10 +132,10 @@ async function generate(env,b,r,plan,id){
  const marked=await putJSON(b,r+"provider-dispatched.json",{model:MODEL,at:new Date().toISOString()},{onlyIf:new Headers({"If-None-Match":"*"})});
  if(!marked)throw Error("PAID_REQUEST_ALREADY_DISPATCHED_NO_AUTOMATIC_RETRY");
  await state(b,r,{status:"PROCESSING",stage:"generation",progress:25});
- const prompt="Complete ONLY the neutral gray empty canvas surrounding the transformed photograph. The gray regions outside the irregular photographed polygon are missing pixels, not objects. Continue existing sky, road, snow, buildings, cables, shadows and textures seamlessly at their exact existing boundaries. Retain the entire photographed polygon, composition, geometry, perspective, every sign, window, text, person and material unchanged. No additional framing, crop, enlargement, retouching, HDR, color grade, beautification, new buildings, or new objects except necessary natural continuation at the missing edges. Output one complete image matching the exact provided frame and aspect ratio. Do not output interface or borders.";
+ const prompt="Complete ONLY the neutral gray empty canvas surrounding the transformed photograph. The gray regions outside the irregular photographed polygon are missing pixels, not objects. Continue existing sky, road, snow, buildings, cables, shadows and textures seamlessly at their exact existing boundaries. Retain the entire photographed polygon, composition, geometry, perspective, every sign, window, text, person and material unchanged. No additional framing, crop, enlargement, retouching, HDR, color grade, beautification, new buildings, or new objects except necessary natural continuation at the missing edges. Output one complete image matching the exact provided frame, pixel grid and aspect ratio. Align every edge and wire at the existing boundary, without shifting or resizing any photographed feature. Do not output interface or borders.";
  const response=await fetch("https://openrouter.ai/api/v1/images",{method:"POST",
   headers:{authorization:"Bearer "+key,"content-type":"application/json","HTTP-Referer":"https://4k-upscaler.kontrakevich.workers.dev/","X-Title":"MG4K Canvas Fill"},
-  body:JSON.stringify({model:MODEL,prompt,input_references:[{type:"image_url",image_url:{url:"data:image/jpeg;base64,"+base64(await preview.arrayBuffer())}}],resolution:"4K",aspect_ratio:ratio[0],output_format:"png",n:1,provider:{order:["google-ai-studio","google-vertex"],allow_fallbacks:true}}),
+  body:JSON.stringify({model:MODEL,prompt,input_references:[{type:"image_url",image_url:{url:"data:image/jpeg;base64,"+base64(reference)}}],resolution:"4K",aspect_ratio:ratio[0],output_format:"png",n:1,provider:{order:["google-ai-studio","google-vertex"],allow_fallbacks:true}}),
   signal:AbortSignal.timeout(240000)});
  if(!response.ok)throw Error("CANVAS_PROVIDER_HTTP_"+response.status);
  const v=await response.json();
@@ -173,7 +181,7 @@ export async function runCanvasFill(env,id,run,step,processor){
    return p;
   });
   // Verify new container support and verified TIFF BEFORE spending credits.
-  await step.do("canvas-transfer-master",async()=>{
+  const preflight=await step.do("canvas-transfer-master",async()=>{
    await state(b,r,{status:"PROCESSING",stage:"verify_master",progress:10});
    const c=await processor(env);
    const v=await c.fetch(new Request(endpoint(run,"status")));
@@ -187,7 +195,7 @@ export async function runCanvasFill(env,id,run,step,processor){
   const donor=await step.do("canvas-single-paid-generation",{retries:{limit:0,delay:"1 second"},timeout:"5 minutes"},async()=>{
    const current=await json(b,"tropicana-park/editorial-jobs/"+id+"/canvas-fill/current.json");
    if(current?.run_id!==run)throw Error("CANVAS_ATTEMPT_SUPERSEDED");
-   return generate(env,b,r,plan,id);
+   return generate(env,b,r,plan,id,run,processor,preflight);
   });
   await step.do("canvas-transfer-donor", {retries:{limit:0,delay:"1 second"}},async()=>{
    await state(b,r,{status:"PROCESSING",stage:"masked_composition",progress:65});

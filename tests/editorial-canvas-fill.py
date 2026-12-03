@@ -9,7 +9,7 @@ import numpy as np
 import tifffile
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"scripts"))
-from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof
+from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,prepare_reference,native_grid
 rng=np.random.default_rng(42)
 w,h=960,640
 donor=np.full((h,w,3),[125,151,179],np.uint8)
@@ -56,6 +56,23 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (target/"donor.png").read_bytes()[:8]==b"\x89PNG\r\n\x1a\n"
         assert p["geometry_transform"]=="IDENTITY"
         assert sha(master)==plan["master_sha256"]
+    # A model's 3:2 4K raster is 5056x3392, not the master raster.
+    assert native_grid(w,h)==("3:2",(5056,3392))
+    ref=root/"reference.jpg"
+    grid=prepare_reference(master,plan,ref)
+    assert grid["width"]==5056 and grid["height"]==3392 and grid["sha256"]==sha(ref)
+    assert cv2.imread(str(ref)).shape[:2]==(3392,5056)
+    # Different resolution and a small translation are corrected on donor only.
+    high=cv2.resize(donor,(1440,960),interpolation=cv2.INTER_CUBIC)
+    high=cv2.warpAffine(high,np.float32([[1,0,4],[0,1,-3]]),(1440,960),borderMode=cv2.BORDER_REPLICATE)
+    assert cv2.imwrite(str(image),high[:,:,::-1])
+    p=complete(master,image,plan,root/"different-resolution")
+    assert p["generated_signal_native_dimensions"]==[1440,960]
+    assert p["expected_provider_grid"]==[5056,3392]
+    assert p["alignment"]["donor_similarity_applied"]
+    assert p["alignment"]["registered_p90_proxy_px"]<p["alignment"]["alignment_p90_fraction"]*np.hypot(w,h)
+    assert np.array_equal(tifffile.imread(root/"different-resolution/filled16.tif")[~missing],rgb[~missing])
+    assert sha(master)==plan["master_sha256"]
     shifted=np.roll(donor,60,axis=1)
     assert cv2.imwrite(str(image),shifted[:,:,::-1])
     try:complete(master,image,plan,root/"shifted")

@@ -50,6 +50,37 @@ def display8(rgb,kind,white=None):
     if kind=="RASTER":return np.uint8(np.rint(rgb.astype(np.float32)/257))
     require(kind=="CAMERA_RAW" and isinstance(white,(int,float)) and 0<white<=1,"RAW_display_reference_missing")
     return np.uint8(np.rint(np.power(np.clip(rgb.astype(np.float32)/65535/white*.96,0,1),1/2.2)*255))
+# Gemini 3 Pro Image nominal 4K native raster dimensions.
+NATIVE_4K={"1:1":(4096,4096),"2:3":(3392,5056),"3:2":(5056,3392),
+    "3:4":(3584,4800),"4:3":(4800,3584),"4:5":(3712,4608),
+    "5:4":(4608,3712),"9:16":(3072,5504),"16:9":(5504,3072),"21:9":(6336,2688)}
+
+def native_grid(w,h):
+    ratio=min(NATIVE_4K,key=lambda k:abs(np.log((int(k.split(":")[0])/int(k.split(":")[1]))/(w/h))))
+    a,b=map(int,ratio.split(":"))
+    require(abs(np.log((a/b)/(w/h)))<=.012,"provider_native_aspect_ratio_not_supported")
+    return ratio,NATIVE_4K[ratio]
+
+def prepare_reference(master,plan,out):
+    """Prepare a separate, reversible model-grid reference, never resize the TECH master."""
+    require(sha(master)==plan["master_sha256"],"parent_master_sha_mismatch")
+    rgb=tifffile.imread(master)
+    missing=mask_from_proof(rgb,plan)
+    kind=plan["source_kind"];white=None
+    if kind=="CAMERA_RAW":
+        positive=rgb[np.any(rgb>0,axis=2)]
+        white=max(float(np.percentile(positive,99.5))/65535,1/65535) if positive.size else 1.
+        del positive
+    ratio,(gw,gh)=native_grid(plan["width"],plan["height"])
+    ref16=cv2.resize(rgb,(gw,gh),interpolation=cv2.INTER_AREA if gw<=rgb.shape[1] and gh<=rgb.shape[0] else cv2.INTER_CUBIC)
+    del rgb
+    ref=display8(ref16,kind,white)
+    del ref16
+    m=cv2.resize(missing.astype(np.uint8),(gw,gh),interpolation=cv2.INTER_NEAREST)>0
+    ref[m]=128
+    require(cv2.imwrite(str(out),ref[:,:,::-1],[cv2.IMWRITE_JPEG_QUALITY,94]),"canvas_reference_encode_failed")
+    return {"policy":"NATIVE_4K_GRID_V1","aspect_ratio":ratio,"width":gw,"height":gh,"bytes":out.stat().st_size,"sha256":sha(out)}
+
 def verify_alignment(source,donor,missing):
     # Compare real architectural texture only, not the gray boundary or invented fill.
     h,w=source.shape[:2]
@@ -66,13 +97,61 @@ def verify_alignment(source,donor,missing):
     require(H is not None and inliers is not None and np.isfinite(H).all(),"donor_alignment_failed")
     support=inliers.ravel()>0;pts=p[support]
     require(len(pts)>=20 and support.mean()>=.60 and np.ptp(pts[:,0])>=.30*w and np.ptp(pts[:,1])>=.20*h,"donor_alignment_not_distributed")
-    # Do not shift/warp the donor: that may expose new empty borders.
-    # A model that changed framing must be rejected, not blended deceptively.
+    # Estimate a bounded similarity in the shared grid; only donor pixels are sampled.
+    # Large reframing is still rejected, independently of registration.
     displacement=np.linalg.norm(p[support]-q[support],axis=1)
     diag=np.hypot(w,h)
     p90=float(np.quantile(displacement,.90))
     require(p90<=.012*diag,"donor_changed_framing")
-    return {"matched_features":int(len(pts)),"match_support":float(support.mean()),"alignment_p90_fraction":p90/diag}
+    A,ok=cv2.estimateAffinePartial2D(p[support],q[support],method=cv2.RANSAC,ransacReprojThreshold=2.)
+    require(A is not None and ok is not None and np.isfinite(A).all(),"donor_similarity_evidence_missing")
+    scale=float(np.hypot(A[0,0],A[1,0]));angle=float(np.degrees(np.arctan2(A[1,0],A[0,0])))
+    require(abs(scale-1)<=.012 and abs(angle)<=.5,"donor_similarity_out_of_bounds")
+    fitted=p[support]@A[:,:2].T+A[:,2]
+    post=float(np.quantile(np.linalg.norm(fitted-q[support],axis=1),.90))
+    require(post<=max(2.5,.003*diag),"canvas_seam_registration_residual_hold")
+    applied=p90>.45 and post+.2<p90
+    if not applied:A=np.array([[1.,0.,0.],[0.,1.,0.]])
+    return {"matched_features":int(len(pts)),"match_support":float(support.mean()),"alignment_p90_fraction":p90/diag,
+        "registered_p90_proxy_px":post if applied else p90,"donor_similarity_applied":bool(applied),
+        "donor_similarity_scale":scale,"donor_similarity_angle_deg":angle,"donor_sampling_matrix":A.tolist()}
+
+def donor_sampling_maps(mx,my,A,pw,ph,dw,dh):
+    # Pixel-center convention and one direct interpolation from native donor.
+    # Fade displacement only at the outer canvas boundary to avoid invalid pixels.
+    dx=(A[0,0]-1)*mx+A[0,1]*my+A[0,2]
+    dy=A[1,0]*mx+(A[1,1]-1)*my+A[1,2]
+    edge=np.clip(np.minimum(np.minimum(mx+.5,pw-.5-mx),np.minimum(my+.5,ph-.5-my))/16.,0.,1.)
+    sx=(mx+dx*edge+.5)*dw/pw-.5
+    sy=(my+dy*edge+.5)*dh/ph-.5
+    return sx.astype(np.float32),sy.astype(np.float32)
+
+def seam_overlap_qa(source,donor,missing):
+    """Measure residual displacements close to the mask, not just global alignment."""
+    a=cv2.cvtColor(source,cv2.COLOR_RGB2GRAY)
+    b=cv2.cvtColor(donor,cv2.COLOR_RGB2GRAY)
+    h,w=a.shape
+    inner=cv2.distanceTransform((~missing).astype(np.uint8),cv2.DIST_L2,5)
+    shifts=[];evidence=0
+    radius,search=7,6
+    for y in range(16,h-16,16):
+        for x in range(16,w-16,16):
+            if not 14<=inner[y,x]<=55:continue
+            t=a[y-radius:y+radius+1,x-radius:x+radius+1]
+            if float(t.std())<8:continue
+            r=b[y-radius-search:y+radius+search+1,x-radius-search:x+radius+search+1]
+            corr=cv2.matchTemplate(r,t,cv2.TM_CCOEFF_NORMED)
+            base=float(corr[search,search])
+            _,peak,_,pos=cv2.minMaxLoc(corr)
+            if not np.isfinite(peak) or peak<.88:continue
+            evidence+=1
+            if base>=.92 or peak-base<.07:shifts.append(0.);continue
+            dx,dy=pos[0]-search,pos[1]-search
+            shifts.append(float(np.hypot(dx,dy)))
+    bad=sum(x>3. for x in shifts)
+    # A few repetitive textures can have ambiguous peaks; require several agreeing defects.
+    require(bad<3 or bad/max(1,evidence)<=.12,"canvas_seam_local_residual_hold")
+    return {"policy":"SEAM_OVERLAP_QA_V1","evidence_patches":evidence,"offset_p90_proxy_px":float(np.quantile(shifts,.90)) if shifts else None,"unresolved_patches":bad}
 
 def complete(master,donor,plan,out):
     out.mkdir(parents=True,exist_ok=True)
@@ -84,12 +163,13 @@ def complete(master,donor,plan,out):
     h,w=rgb.shape[:2];missing=mask_from_proof(rgb,plan)
     donor_hash=sha(donor)
     d=cv2.imread(str(donor),cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    require(d is not None and d.ndim==3 and min(d.shape[:2])>=512 and max(d.shape[:2])<=6144,"invalid_generated_donor")
+    require(d is not None and d.ndim==3 and min(d.shape[:2])>=512 and max(d.shape[:2])<=6400 and d.shape[0]*d.shape[1]<=18_000_000,"invalid_generated_donor")
     # The paid bytes remain immutable; create a lossless, decoded PNG for the compositor.
     normalized=out/"donor.png"
     require(cv2.imwrite(str(normalized),d),"donor_png_normalization_failed")
     dh,dw=d.shape[:2]
-    require(abs((dw/dh)/(w/h)-1)<.012,"donor_aspect_ratio_mismatch")
+    _,(gw,gh)=native_grid(w,h)
+    require(min(abs((dw/dh)/(w/h)-1),abs((dw/dh)/(gw/gh)-1))<.012,"donor_aspect_ratio_mismatch")
     d=cv2.cvtColor(d,cv2.COLOR_BGR2RGB)
     kind=plan["source_kind"];white=None
     if kind=="CAMERA_RAW":
@@ -101,23 +181,33 @@ def complete(master,donor,plan,out):
     dp=cv2.resize(d,(pw,ph),interpolation=cv2.INTER_AREA)
     mp=cv2.resize(missing.astype(np.uint8),(pw,ph),interpolation=cv2.INTER_NEAREST)>0
     alignment=verify_alignment(s,dp,mp)
+    A=np.asarray(alignment["donor_sampling_matrix"],np.float32)
+    if alignment["donor_similarity_applied"]:
+        gx,gy=np.meshgrid(np.arange(pw,dtype=np.float32),np.arange(ph,dtype=np.float32))
+        sx,sy=donor_sampling_maps(gx,gy,A,pw,ph,dw,dh)
+        dp=cv2.remap(d,sx,sy,cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
+    seam_qa=seam_overlap_qa(s,dp,mp)
     # Local, smoothly decaying color adaptation on the generated side ONLY.
     # Compare source and donor in a narrow strip just inside real image.
     inner=cv2.distanceTransform((~mp).astype(np.uint8),cv2.DIST_L2,5)
     band=((inner>=3)&(inner<=22)&(~mp)).astype(np.float32)
     delta=s.astype(np.float32)-dp.astype(np.float32)
-    denom=cv2.GaussianBlur(band,(0,0),12)
-    residual=np.stack([cv2.GaussianBlur(delta[:,:,i]*band,(0,0),12)/np.maximum(denom,1e-5) for i in range(3)],axis=2)
+    # Estimate low-frequency tone from the nearest reliable source pixels,
+    # weighting down high-contrast architecture so displaced edges do not create halos.
+    g=cv2.cvtColor(s,cv2.COLOR_RGB2GRAY).astype(np.float32)
+    grad=cv2.magnitude(cv2.Sobel(g,cv2.CV_32F,1,0),cv2.Sobel(g,cv2.CV_32F,0,1))
+    weight=band*np.exp(-inner/10.)/(1.+grad/60.)
+    denom=cv2.GaussianBlur(weight,(0,0),9)
+    residual=np.stack([cv2.GaussianBlur(delta[:,:,i]*weight,(0,0),9)/np.maximum(denom,1e-5) for i in range(3)],axis=2)
     # Propagate the nearest valid boundary correction, decaying outwards.
     dist,labels=cv2.distanceTransformWithLabels(mp.astype(np.uint8),cv2.DIST_L2,5,labelType=cv2.DIST_LABEL_PIXEL)
     table=np.zeros((int(labels.max())+1,3),np.float32)
     table[labels[~mp]]=np.clip(residual[~mp],-35,35)
-    offsets=table[labels]*np.exp(-dist[:,:,None]/20.)
+    offsets=table[labels]*np.exp(-dist[:,:,None]/32.)
     # Reject donors with major mismatches near the overlap seam.
     before=float(np.median(np.mean(np.abs(delta[band>0]),axis=1))) if np.any(band) else 255.
     require(before<=38,"donor_boundary_color_or_structure_mismatch")
     # Full-resolution output: exact original TIFF sample values outside mask.
-    resized=cv2.resize(d,(w,h),interpolation=cv2.INTER_CUBIC)
     result=rgb.copy()
     for y in range(0,h,128):
         m=missing[y:y+128]
@@ -125,11 +215,12 @@ def complete(master,donor,plan,out):
         mx=np.tile((np.arange(w,dtype=np.float32)+.5)*pw/w-.5,(m.shape[0],1))
         my=np.broadcast_to(((np.arange(y,y+m.shape[0],dtype=np.float32)+.5)*ph/h-.5)[:,None],mx.shape).copy()
         adjust=cv2.remap(offsets,mx,my,cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
-        pix=np.clip(resized[y:y+128].astype(np.float32)+adjust,0,255)/255.
+        sx,sy=donor_sampling_maps(mx,my,A,pw,ph,dw,dh)
+        samples=cv2.remap(d,sx,sy,cv2.INTER_CUBIC,borderMode=cv2.BORDER_REPLICATE)
+        pix=np.clip(samples.astype(np.float32)+adjust,0,255)/255.
         if kind=="CAMERA_RAW":pix=np.clip(pix**2.2*white/.96,0,1)
         vals=np.uint16(np.rint(pix*65535))
         result[y:y+128][m]=vals[m]
-    del resized
     protected_hash=hashlib.sha256();result_hash=hashlib.sha256();remaining=0;changed=0
     for y in range(0,h,128):
         m=missing[y:y+128];a=rgb[y:y+128];b=result[y:y+128]
@@ -154,8 +245,8 @@ def complete(master,donor,plan,out):
         "width":w,"height":h,"bit_depth":16,"generated_fraction":float(missing.mean()),
         "protected_pixels_unchanged":True,"protected_sha256":protected_hash.hexdigest(),
         "geometry_transform":"IDENTITY","HDR_applied":False,"generation_scope":"MISSING_CANVAS_ONLY",
-        "alignment":alignment,"boundary_overlap_median_rgb_difference":before,
-        "generated_signal_native_dimensions":[dw,dh],"generated_signal_resampled":(dw,dh)!=(w,h),
+        "alignment":alignment,"seam_overlap_qa":seam_qa,"boundary_overlap_median_rgb_difference":before,
+        "resolution_policy":"NATIVE_GRID_SINGLE_RESAMPLE_V1","expected_provider_grid":list(native_grid(w,h)[1]),"generated_signal_native_dimensions":[dw,dh],"generated_signal_resampled":(dw,dh)!=(w,h),
         "output_sha256":sha(target),"output_bytes":target.stat().st_size,
         "preview_sha256":sha(out/"preview.jpg"),"preview_bytes":(out/"preview.jpg").stat().st_size}
     (out/"proof.json").write_text(json.dumps(proof,ensure_ascii=False),encoding="utf-8")
