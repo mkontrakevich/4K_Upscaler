@@ -12,8 +12,7 @@ on:
       - 'portrait_source_lock.py'
       - 'tests/portrait-source-lock.py'
       - 'editorial_tech_service.py'
-      - 'scripts/editorial_raster_technical_master.py'
-      - 'scripts/editorial_cloud_smoke.py'
+      - 'scripts/**'
       - 'requirements.txt'
       - 'cloudflare_bridge.py'
       - 'site/**'
@@ -85,6 +84,20 @@ jobs:
           print("Nano Banana Pro provider routing contract: PASSED")
           PY
 
+      # Record the live rollback target before replacing it. This does not roll back R2 or other data.
+      - name: Record previous production deployment
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-record
+          printf '%s\n' "$GITHUB_SHA" > release-record/git-sha.txt
+          curl -fsS --retry 2 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/4k-upscaler/deployments?per_page=1" > release-record/before.json
+          python - <<'PY'
+          import json
+          d=json.load(open("release-record/before.json"))
+          assert d.get("success") and d.get("result",{}).get("deployments"), "Previous deployment not recorded"
+          PY
+
       - name: Deploy Worker and Container
         run: npx wrangler deploy --config wrangler.jsonc
 
@@ -114,3 +127,17 @@ jobs:
           set -euo pipefail
           python scripts/editorial_cloud_smoke.py --url "https://4k-upscaler.kontrakevich.workers.dev" --timeout 240
 
+      - name: Record final production deployment
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p release-record
+          curl -fsS --retry 2 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/4k-upscaler/deployments?per_page=1" > release-record/after.json || rm -f release-record/after.json
+
+      - name: Archive release and rollback targets
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-release-${{ github.sha }}
+          path: release-record/
+          retention-days: 90
