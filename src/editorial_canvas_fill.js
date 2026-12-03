@@ -83,7 +83,7 @@ async function storedDonor(b,r){
      !Number.isSafeInteger(o.size)||o.size<750||o.size>18*1024*1024||
      !["image/png","image/jpeg","image/webp"].includes(o.httpMetadata?.contentType))
    throw Error("CANVAS_STORED_DONOR_INTEGRITY_HOLD");
-  return {key,sha256:digest,size:o.size};
+  return {key,sha256:digest,size:o.size,grid_policy:o.customMetadata?.grid_policy==="ASPECT_RATIO_LOCK_V2"?"ASPECT_RATIO_LOCK_V2":"LEGACY_STRETCH"};
  }
  return null;
 }
@@ -102,9 +102,9 @@ async function generate(env,b,r,plan,id,run,processor,preflight){
     if(!obj||obj.size!==cached.size||h(obj.checksums?.sha256||new ArrayBuffer(0))!==cached.sha256)throw Error("CANVAS_STORED_DONOR_INTEGRITY_HOLD");
     const bytes=await obj.arrayBuffer(),mime=canvasDonorMime(bytes);
     if(!mime||await hash(bytes)!==cached.sha256)throw Error("CANVAS_STORED_DONOR_INTEGRITY_HOLD");
-    await b.put(r+"donor.input",bytes,{sha256:fromHex(cached.sha256),httpMetadata:{contentType:mime},customMetadata:{sha256:cached.sha256,model:MODEL}});
+    await b.put(r+"donor.input",bytes,{sha256:fromHex(cached.sha256),httpMetadata:{contentType:mime},customMetadata:{sha256:cached.sha256,model:MODEL,grid_policy:cached.grid_policy}});
     await putJSON(b,r+"provider-result.json",{model:MODEL,sha256:cached.sha256,bytes:cached.size,mime,reused_from_run:plan.reuse_from_run,cost_usd:0});
-    return {key:r+"donor.input",sha256:cached.sha256,size:cached.size};
+    return {key:r+"donor.input",sha256:cached.sha256,size:cached.size,grid_policy:cached.grid_policy};
    }
   }
   // An explicitly requested recovery must never silently become a paid request.
@@ -114,7 +114,7 @@ async function generate(env,b,r,plan,id,run,processor,preflight){
  const ratio=aspect(plan.width,plan.height);
  if(ratio[1]>.012)throw Error("provider_native_aspect_ratio_not_supported");
  const ref=preflight?.reference;
- if(ref?.policy!=="NATIVE_4K_GRID_V1"||ref.aspect_ratio!==ratio[0]||
+ if(ref?.policy!=="ASPECT_RATIO_LOCK_V2"||ref.aspect_ratio!==ratio[0]||
     !Number.isInteger(ref.width)||!Number.isInteger(ref.height)||!SHA.test(ref.sha256||"")||
     !Number.isSafeInteger(ref.bytes)||ref.bytes<1000||ref.bytes>16*1024*1024)throw Error("CANVAS_NATIVE_REFERENCE_NOT_READY");
  const c=await processor(env),responseRef=await c.fetch(new Request(endpoint(run,"reference")));
@@ -132,7 +132,7 @@ async function generate(env,b,r,plan,id,run,processor,preflight){
  const marked=await putJSON(b,r+"provider-dispatched.json",{model:MODEL,at:new Date().toISOString()},{onlyIf:new Headers({"If-None-Match":"*"})});
  if(!marked)throw Error("PAID_REQUEST_ALREADY_DISPATCHED_NO_AUTOMATIC_RETRY");
  await state(b,r,{status:"PROCESSING",stage:"generation",progress:25});
- const prompt="Complete ONLY the neutral gray empty canvas surrounding the transformed photograph. The gray regions outside the irregular photographed polygon are missing pixels, not objects. Continue existing sky, road, snow, buildings, cables, shadows and textures seamlessly at their exact existing boundaries. Retain the entire photographed polygon, composition, geometry, perspective, every sign, window, text, person and material unchanged. No additional framing, crop, enlargement, retouching, HDR, color grade, beautification, new buildings, or new objects except necessary natural continuation at the missing edges. Output one complete image matching the exact provided frame, pixel grid and aspect ratio. Align every edge and wire at the existing boundary, without shifting or resizing any photographed feature. Do not output interface or borders.";
+ const prompt="Complete ONLY the neutral gray empty canvas surrounding the transformed photograph. The gray regions outside the irregular photographed polygon are missing pixels, not objects. Continue existing sky, road, snow, buildings, cables, shadows and textures seamlessly at their exact existing boundaries. Retain the entire photographed polygon, composition, geometry, perspective, every sign, window, text, person and material unchanged. No additional framing, crop, enlargement, retouching, HDR, color grade, beautification, new buildings, or new objects except necessary natural continuation at the missing edges. Output one complete image matching the exact provided frame, pixel grid and aspect ratio. Preserve the position and uniform scale of the reference content including its centered compensation padding. Fill that padding too; never crop, stretch or zoom the reference. Align every edge and wire at the existing boundary, without shifting or resizing any photographed feature. Do not output interface or borders.";
  const response=await fetch("https://openrouter.ai/api/v1/images",{method:"POST",
   headers:{authorization:"Bearer "+key,"content-type":"application/json","HTTP-Referer":"https://4k-upscaler.kontrakevich.workers.dev/","X-Title":"MG4K Canvas Fill"},
   body:JSON.stringify({model:MODEL,prompt,input_references:[{type:"image_url",image_url:{url:"data:image/jpeg;base64,"+base64(reference)}}],resolution:"4K",aspect_ratio:ratio[0],output_format:"png",n:1,provider:{order:["google-ai-studio","google-vertex"],allow_fallbacks:true}}),
@@ -147,9 +147,9 @@ async function generate(env,b,r,plan,id,run,processor,preflight){
  if(!mime)throw Error("CANVAS_PROVIDER_IMAGE_FORMAT_UNSUPPORTED");
  const digest=await hash(bytes);
  // Preserve exact paid bytes first; the processor normalizes decoded pixels losslessly.
- await b.put(r+"donor.input",bytes,{sha256:fromHex(digest),httpMetadata:{contentType:mime},customMetadata:{sha256:digest,model:MODEL}});
+ await b.put(r+"donor.input",bytes,{sha256:fromHex(digest),httpMetadata:{contentType:mime},customMetadata:{sha256:digest,model:MODEL,grid_policy:"ASPECT_RATIO_LOCK_V2"}});
  await putJSON(b,r+"provider-result.json",{model:MODEL,sha256:digest,bytes:bytes.length,mime,cost_usd:typeof v.usage?.cost==="number"?v.usage.cost:null});
- return {key:r+"donor.input",sha256:digest,size:bytes.length};
+ return {key:r+"donor.input",sha256:digest,size:bytes.length,grid_policy:"ASPECT_RATIO_LOCK_V2"};
 }
 async function send(c,b,run,action,key,digest,size,headers={}){
  const obj=await b.get(key);
@@ -189,7 +189,7 @@ export async function runCanvasFill(env,id,run,step,processor){
    await send(c,b,run,"master",plan.master_key,plan.master_sha256,plan.master_bytes,{"x-canvas-plan":encodeURIComponent(JSON.stringify(plan))});
    const preflight=await c.fetch(new Request(endpoint(run,"status")));
    const ready=preflight.ok?await preflight.json():{};
-   if(ready.status!=="MASTER_READY"||ready.preflight?.mask_verified!==true)throw Error("CANVAS_MASK_PREFLIGHT_HOLD");
+   if(ready.status!=="MASTER_READY"||ready.preflight?.mask_verified!==true||ready.preflight?.reference?.policy!=="ASPECT_RATIO_LOCK_V2")throw Error("CANVAS_MASK_PREFLIGHT_HOLD");
    return ready.preflight;
   });
   const donor=await step.do("canvas-single-paid-generation",{retries:{limit:0,delay:"1 second"},timeout:"5 minutes"},async()=>{
@@ -199,7 +199,7 @@ export async function runCanvasFill(env,id,run,step,processor){
   });
   await step.do("canvas-transfer-donor", {retries:{limit:0,delay:"1 second"}},async()=>{
    await state(b,r,{status:"PROCESSING",stage:"masked_composition",progress:65});
-   const c=await processor(env);return send(c,b,run,"donor",donor.key||r+"donor.png",donor.sha256,donor.size);
+   const c=await processor(env);return send(c,b,run,"donor",donor.key||r+"donor.png",donor.sha256,donor.size,{"x-canvas-donor-grid":donor.grid_policy||"LEGACY_STRETCH"});
   });
   let proof=null;
   for(let n=0;n<96;n++){
@@ -209,7 +209,7 @@ export async function runCanvasFill(env,id,run,step,processor){
    if(result.status==="READY"){proof=result.proof;break}
    if(result.status==="NOT_FOUND")throw Error("CANVAS_PROCESSOR_STATE_LOST");
   }
-  if(!canvasOutputVerified(proof,plan)||proof.donor_sha256!==donor.sha256)throw Error("CANVAS_PROOF_HOLD");
+  if(!canvasOutputVerified(proof,plan)||proof.donor_sha256!==donor.sha256||proof.resolution_policy!=="ASPECT_RATIO_LOCK_V2"||proof.donor_grid_policy!==(donor.grid_policy||"LEGACY_STRETCH"))throw Error("CANVAS_PROOF_HOLD");
   await step.do("canvas-persist",async()=>{
    await state(b,r,{status:"PROCESSING",stage:"verification",progress:92});
    const c=await processor(env);

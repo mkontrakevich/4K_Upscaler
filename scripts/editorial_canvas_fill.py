@@ -61,6 +61,13 @@ def native_grid(w,h):
     require(abs(np.log((a/b)/(w/h)))<=.012,"provider_native_aspect_ratio_not_supported")
     return ratio,NATIVE_4K[ratio]
 
+ASPECT_POLICY="ASPECT_RATIO_LOCK_V2"
+
+def fit_grid(w,h,gw,gh):
+    # Pixel-edge coordinates: one scale for both axes, including fractional padding.
+    scale=min(gw/w,gh/h)
+    return scale,(gw-w*scale)/2.,(gh-h*scale)/2.
+
 def prepare_reference(master,plan,out):
     """Prepare a separate, reversible model-grid reference, never resize the TECH master."""
     require(sha(master)==plan["master_sha256"],"parent_master_sha_mismatch")
@@ -72,14 +79,16 @@ def prepare_reference(master,plan,out):
         white=max(float(np.percentile(positive,99.5))/65535,1/65535) if positive.size else 1.
         del positive
     ratio,(gw,gh)=native_grid(plan["width"],plan["height"])
-    ref16=cv2.resize(rgb,(gw,gh),interpolation=cv2.INTER_AREA if gw<=rgb.shape[1] and gh<=rgb.shape[0] else cv2.INTER_CUBIC)
+    scale,px,py=fit_grid(rgb.shape[1],rgb.shape[0],gw,gh)
+    transform=np.array([[scale,0.,px+(scale-1)/2],[0.,scale,py+(scale-1)/2]],np.float64)
+    ref16=cv2.warpAffine(rgb,transform,(gw,gh),flags=cv2.INTER_LINEAR,borderMode=cv2.BORDER_CONSTANT,borderValue=(GRAY,GRAY,GRAY))
     del rgb
     ref=display8(ref16,kind,white)
     del ref16
-    m=cv2.resize(missing.astype(np.uint8),(gw,gh),interpolation=cv2.INTER_NEAREST)>0
+    m=cv2.warpAffine(missing.astype(np.uint8),transform,(gw,gh),flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=1)>0
     ref[m]=128
     require(cv2.imwrite(str(out),ref[:,:,::-1],[cv2.IMWRITE_JPEG_QUALITY,94]),"canvas_reference_encode_failed")
-    return {"policy":"NATIVE_4K_GRID_V1","aspect_ratio":ratio,"width":gw,"height":gh,"bytes":out.stat().st_size,"sha256":sha(out)}
+    return {"policy":ASPECT_POLICY,"aspect_ratio":ratio,"width":gw,"height":gh,"scale":scale,"padding_xy":[px,py],"bytes":out.stat().st_size,"sha256":sha(out)}
 
 def verify_alignment(source,donor,missing):
     # Compare real architectural texture only, not the gray boundary or invented fill.
@@ -116,23 +125,37 @@ def verify_alignment(source,donor,missing):
         "registered_p90_proxy_px":post if applied else p90,"donor_similarity_applied":bool(applied),
         "donor_similarity_scale":scale,"donor_similarity_angle_deg":angle,"donor_sampling_matrix":A.tolist()}
 
-def donor_sampling_maps(mx,my,A,pw,ph,dw,dh):
+def donor_sampling_maps(mx,my,A,pw,ph,dw,dh,w=None,h=None,policy=None,local=None):
     # Pixel-center convention and one direct interpolation from native donor.
     # Fade displacement only at the outer canvas boundary to avoid invalid pixels.
     dx=(A[0,0]-1)*mx+A[0,1]*my+A[0,2]
     dy=A[1,0]*mx+(A[1,1]-1)*my+A[1,2]
     edge=np.clip(np.minimum(np.minimum(mx+.5,pw-.5-mx),np.minimum(my+.5,ph-.5-my))/16.,0.,1.)
-    sx=(mx+dx*edge+.5)*dw/pw-.5
-    sy=(my+dy*edge+.5)*dh/ph-.5
+    if local is not None:
+        dx=dx+local[:,:,0]
+        dy=dy+local[:,:,1]
+    xx=mx+dx*edge+.5
+    yy=my+dy*edge+.5
+    if policy==ASPECT_POLICY:
+        _,(gw,gh)=native_grid(w,h)
+        require(abs(np.log((dw/dh)/(gw/gh)))<=.002,"canvas_donor_native_grid_mismatch")
+        scale,px,py=fit_grid(w,h,gw,gh)
+        # Exact inverse of the reference grid; remove letterbox without integer crop.
+        sx=(xx*w/pw*scale+px)*dw/gw-.5
+        sy=(yy*h/ph*scale+py)*dh/gh-.5
+    else:
+        # Legacy donors were generated from a stretched reference. Do not invent padding.
+        sx=xx*dw/pw-.5
+        sy=yy*dh/ph-.5
     return sx.astype(np.float32),sy.astype(np.float32)
 
-def seam_overlap_qa(source,donor,missing):
+def seam_overlap_qa(source,donor,missing,measure_only=False):
     """Measure residual displacements close to the mask, not just global alignment."""
     a=cv2.cvtColor(source,cv2.COLOR_RGB2GRAY)
     b=cv2.cvtColor(donor,cv2.COLOR_RGB2GRAY)
     h,w=a.shape
     inner=cv2.distanceTransform((~missing).astype(np.uint8),cv2.DIST_L2,5)
-    shifts=[];evidence=0
+    shifts=[];evidence=0;points=[]
     radius,search=7,6
     for y in range(16,h-16,16):
         for x in range(16,w-16,16):
@@ -145,13 +168,29 @@ def seam_overlap_qa(source,donor,missing):
             _,peak,_,pos=cv2.minMaxLoc(corr)
             if not np.isfinite(peak) or peak<.88:continue
             evidence+=1
-            if base>=.92 or peak-base<.07:shifts.append(0.);continue
+            if base>=.92 or peak-base<.07:shifts.append(0.);points.append((x,y,0.,0.));continue
             dx,dy=pos[0]-search,pos[1]-search
-            shifts.append(float(np.hypot(dx,dy)))
+            shifts.append(float(np.hypot(dx,dy)));points.append((x,y,float(dx),float(dy)))
     bad=sum(x>3. for x in shifts)
     # A few repetitive textures can have ambiguous peaks; require several agreeing defects.
+    if measure_only:return points
     require(bad<3 or bad/max(1,evidence)<=.12,"canvas_seam_local_residual_hold")
     return {"policy":"SEAM_OVERLAP_QA_V1","evidence_patches":evidence,"offset_p90_proxy_px":float(np.quantile(shifts,.90)) if shifts else None,"unresolved_patches":bad}
+
+def local_seam_field(source,donor,missing):
+    # Smooth bounded correction inferred only from real overlap, never from gray pixels.
+    points=seam_overlap_qa(source,donor,missing,measure_only=True)
+    ph,pw=missing.shape
+    field=np.zeros((ph,pw,2),np.float32)
+    if sum(np.hypot(dx,dy)>1. for _,_,dx,dy in points)<3:return field
+    count=np.zeros((ph,pw),np.float32)
+    for x,y,dx,dy in points:
+        field[y,x]=[dx,dy];count[y,x]=1.
+    weight=cv2.GaussianBlur(count,(0,0),24)
+    for i in range(2):
+        field[:,:,i]=cv2.GaussianBlur(field[:,:,i],(0,0),24)/np.maximum(weight,1e-5)
+    field*=np.minimum(weight*400.,1.)[:,:,None]
+    return np.clip(field,-5.,5.)
 
 def complete(master,donor,plan,out):
     out.mkdir(parents=True,exist_ok=True)
@@ -178,15 +217,28 @@ def complete(master,donor,plan,out):
         white=max(float(np.percentile(positive,99.5))/65535,1/65535) if positive.size else 1.
         del positive
     s=proxy(display8(rgb,kind,white));ph,pw=s.shape[:2]
-    dp=cv2.resize(d,(pw,ph),interpolation=cv2.INTER_AREA)
+    policy=plan.get("donor_grid_policy","LEGACY_STRETCH")
+    require(policy in (ASPECT_POLICY,"LEGACY_STRETCH"),"canvas_donor_grid_policy_unknown")
+    gx,gy=np.meshgrid(np.arange(pw,dtype=np.float32),np.arange(ph,dtype=np.float32))
+    I=np.array([[1.,0.,0.],[0.,1.,0.]],np.float32)
+    sx,sy=donor_sampling_maps(gx,gy,I,pw,ph,dw,dh,w,h,policy)
+    dp=cv2.remap(d,sx,sy,cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE) if policy==ASPECT_POLICY else cv2.resize(d,(pw,ph),interpolation=cv2.INTER_AREA)
     mp=cv2.resize(missing.astype(np.uint8),(pw,ph),interpolation=cv2.INTER_NEAREST)>0
     alignment=verify_alignment(s,dp,mp)
     A=np.asarray(alignment["donor_sampling_matrix"],np.float32)
     if alignment["donor_similarity_applied"]:
-        gx,gy=np.meshgrid(np.arange(pw,dtype=np.float32),np.arange(ph,dtype=np.float32))
-        sx,sy=donor_sampling_maps(gx,gy,A,pw,ph,dw,dh)
+        sx,sy=donor_sampling_maps(gx,gy,A,pw,ph,dw,dh,w,h,policy)
         dp=cv2.remap(d,sx,sy,cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
+    local=local_seam_field(s,dp,mp)
+    local_applied=bool(np.max(np.abs(local))>.15)
+    if local_applied:
+        sx,sy=donor_sampling_maps(gx,gy,A,pw,ph,dw,dh,w,h,policy,local)
+        corrected=cv2.remap(d,sx,sy,cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
+        # The independent gate below evaluates the actual corrected sampling.
+        dp=corrected
     seam_qa=seam_overlap_qa(s,dp,mp)
+    seam_qa["local_registration_applied"]=local_applied
+    seam_qa["local_max_proxy_px"]=float(np.max(np.abs(local)))
     # Local, smoothly decaying color adaptation on the generated side ONLY.
     # Compare source and donor in a narrow strip just inside real image.
     inner=cv2.distanceTransform((~mp).astype(np.uint8),cv2.DIST_L2,5)
@@ -215,7 +267,8 @@ def complete(master,donor,plan,out):
         mx=np.tile((np.arange(w,dtype=np.float32)+.5)*pw/w-.5,(m.shape[0],1))
         my=np.broadcast_to(((np.arange(y,y+m.shape[0],dtype=np.float32)+.5)*ph/h-.5)[:,None],mx.shape).copy()
         adjust=cv2.remap(offsets,mx,my,cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
-        sx,sy=donor_sampling_maps(mx,my,A,pw,ph,dw,dh)
+        local_strip=cv2.remap(local,mx,my,cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE) if local_applied else None
+        sx,sy=donor_sampling_maps(mx,my,A,pw,ph,dw,dh,w,h,policy,local_strip)
         samples=cv2.remap(d,sx,sy,cv2.INTER_CUBIC,borderMode=cv2.BORDER_REPLICATE)
         pix=np.clip(samples.astype(np.float32)+adjust,0,255)/255.
         if kind=="CAMERA_RAW":pix=np.clip(pix**2.2*white/.96,0,1)
@@ -246,7 +299,7 @@ def complete(master,donor,plan,out):
         "protected_pixels_unchanged":True,"protected_sha256":protected_hash.hexdigest(),
         "geometry_transform":"IDENTITY","HDR_applied":False,"generation_scope":"MISSING_CANVAS_ONLY",
         "alignment":alignment,"seam_overlap_qa":seam_qa,"boundary_overlap_median_rgb_difference":before,
-        "resolution_policy":"NATIVE_GRID_SINGLE_RESAMPLE_V1","expected_provider_grid":list(native_grid(w,h)[1]),"generated_signal_native_dimensions":[dw,dh],"generated_signal_resampled":(dw,dh)!=(w,h),
+        "resolution_policy":ASPECT_POLICY,"donor_grid_policy":policy,"reference_grid_fit":list(fit_grid(w,h,gw,gh)),"expected_provider_grid":list(native_grid(w,h)[1]),"generated_signal_native_dimensions":[dw,dh],"generated_signal_resampled":(dw,dh)!=(w,h),
         "output_sha256":sha(target),"output_bytes":target.stat().st_size,
         "preview_sha256":sha(out/"preview.jpg"),"preview_bytes":(out/"preview.jpg").stat().st_size}
     (out/"proof.json").write_text(json.dumps(proof,ensure_ascii=False),encoding="utf-8")

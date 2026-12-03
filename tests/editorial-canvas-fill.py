@@ -9,7 +9,7 @@ import numpy as np
 import tifffile
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"scripts"))
-from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,prepare_reference,native_grid
+from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,prepare_reference,native_grid,fit_grid,donor_sampling_maps,ASPECT_POLICY
 rng=np.random.default_rng(42)
 w,h=960,640
 donor=np.full((h,w,3),[125,151,179],np.uint8)
@@ -60,6 +60,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert native_grid(w,h)==("3:2",(5056,3392))
     ref=root/"reference.jpg"
     grid=prepare_reference(master,plan,ref)
+    assert grid["policy"]==ASPECT_POLICY
     assert grid["width"]==5056 and grid["height"]==3392 and grid["sha256"]==sha(ref)
     assert cv2.imread(str(ref)).shape[:2]==(3392,5056)
     # Different resolution and a small translation are corrected on donor only.
@@ -72,6 +73,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert p["alignment"]["donor_similarity_applied"]
     assert p["alignment"]["registered_p90_proxy_px"]<p["alignment"]["alignment_p90_fraction"]*np.hypot(w,h)
     assert np.array_equal(tifffile.imread(root/"different-resolution/filled16.tif")[~missing],rgb[~missing])
+    assert sha(master)==plan["master_sha256"]
+    # Exact coordinate regression for user's 6000x4000 -> 5056x3392 case.
+    scale,px,py=fit_grid(6000,4000,5056,3392)
+    assert abs(scale-5056/6000)<1e-12 and px==0 and abs(py-10.6666666667)<1e-8
+    I=np.float32([[1,0,0],[0,1,0]])
+    gx=np.float32([[0,2999.5,5999]]);gy=np.float32([[0,1999.5,3999]])
+    sx,sy=donor_sampling_maps(gx,gy,I,6000,4000,5056,3392,6000,4000,ASPECT_POLICY)
+    assert np.allclose(sx,(gx+.5)*scale+px-.5,atol=.001)
+    assert np.allclose(sy,(gy+.5)*scale+py-.5,atol=.001)
+    # End-to-end padded donor with exact source pixels and same aspect as native output.
+    scale,px,py=fit_grid(w,h,2528,1696)
+    T=np.float64([[scale,0,px+(scale-1)/2],[0,scale,py+(scale-1)/2]])
+    padded=cv2.warpAffine(donor,T,(2528,1696),flags=cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
+    assert cv2.imwrite(str(image),padded[:,:,::-1])
+    p=complete(master,image,{**plan,"donor_grid_policy":ASPECT_POLICY},root/"aspect-locked")
+    assert p["resolution_policy"]==ASPECT_POLICY and p["donor_grid_policy"]==ASPECT_POLICY
+    assert np.array_equal(tifffile.imread(root/"aspect-locked/filled16.tif")[~missing],rgb[~missing])
     assert sha(master)==plan["master_sha256"]
     shifted=np.roll(donor,60,axis=1)
     assert cv2.imwrite(str(image),shifted[:,:,::-1])
