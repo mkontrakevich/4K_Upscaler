@@ -234,6 +234,9 @@ def _canvas_route(handler,method,run_id,action):
         else:
             if state.get("status")!="MASTER_READY":raise ValueError("canvas_master_not_ready")
             plan=json.loads((folder/"plan.json").read_text())
+            grid_policy=handler.headers.get("x-canvas-donor-grid","LEGACY_STRETCH")
+            if grid_policy not in ("LEGACY_STRETCH","ASPECT_RATIO_LOCK_V2"):raise ValueError("canvas_donor_grid_policy_unknown")
+            plan["donor_grid_policy"]=grid_policy
         folder.mkdir(parents=True,exist_ok=True)
         dst=folder/("master" if action=="canvas-master" else "donor")
         with MUTEX:
