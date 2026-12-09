@@ -123,3 +123,18 @@ test("rework displays one revision-aware server progress bar, including unmeasur
  assert.equal(e("intake-progress").value,100);
  assert.match(e("intake-live-action").textContent,/Готово/);
 });
+
+test("expired upload session renews and retries only a definitive authorization rejection",async()=>{
+ const code=between("let sessionStarting=null;","async function health()");
+ const storage=new Map([["session",JSON.stringify({id:"old",token:"old",expiresAt:0})]]);
+ let starts=0;
+ const api=new Script("let session=null;"+code+";({sessionStart,withUploadSession})").runInNewContext({sessionStore:"session",sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},fetch:async()=>({ok:true,json:async()=>({id:"fresh"+(++starts),token:"test",ttl_seconds:600})})});
+ const ids=[];const rejected={status:403,clone:()=>({json:async()=>({error:"session_required"})})};
+ const good={status:201};
+ assert.equal(await api.withUploadSession(async s=>{ids.push(s.id);return ids.length===1?rejected:good}),good);
+ assert.deepEqual(ids,["fresh1","fresh2"]);
+ let attempts=0;const limit={status:429};
+ assert.equal(await api.withUploadSession(async()=>{attempts++;return limit}),limit);
+ assert.equal(attempts,1);assert.equal(starts,2);
+ attempts=0;assert.equal(await api.withUploadSession(async()=>{attempts++;return rejected}),rejected);assert.equal(attempts,2);
+});
