@@ -216,8 +216,9 @@ assert proof["frontality_review"]["status"]=="APPLIED",proof
 assert proof["facade_frontality_changed"] is True,proof
 assert proof["frontality_review"]["after"]["p90_deg"]<=.30,proof
 assert abs(proof["vertical_residual_after_deg"])<=.45
-assert proof["invalid_border_fraction"]<=.00002
-assert proof["crop_area_fraction"]<=.30
+assert 0<proof["invalid_border_fraction"]<=.45
+assert proof["crop_area_fraction"]==0
+assert proof["canvas_review"]["source_extent_preserved"] is True
 assert proof["HDR_applied"] is False and proof["generative_processing"] is False
 print("POST_VERTICAL_FRONT_ALIGNMENT_SYNTHETIC_PASS",pre,post)
 
