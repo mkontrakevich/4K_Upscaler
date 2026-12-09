@@ -153,10 +153,19 @@ test("source UX separates upload, confirmed storage, readiness, and recoverable 
  const code=between("let sourceUI=","function getIntakeSplitViewer()");
  const nodes=new Map();const e=id=>{if(!nodes.has(id))nodes.set(id,{dataset:{},hidden:false});return nodes.get(id)};
  const run=new Script('let intakeId="",intakeStagePreviewFor="",sourceUploadBusy=false,intakeBusy=false;'+code.slice(0,code.indexOf('let yandexPublicUrl='))+';({setSourceUI,syncSourceUI,setJob:(id,preview)=>{intakeId=id;intakeStagePreviewFor=preview}})').runInNewContext({e,studioEmbedded:false});
- run.setSourceUI("uploading",{filename:"photo.jpg",kind:"local"});assert.equal(e("source-state-title").textContent,"Загружаем фотографию");assert.equal(e("source-state-progress").hidden,false);
+ run.setSourceUI("uploading",{filename:"photo.jpg",kind:"local"});assert.equal(e("source-state-title").textContent,"Загружаем фотографию");assert.equal(e("intake-status-row").hidden,true);assert.equal(e("source-state-progress").hidden,false);
  run.setSourceUI("error",{error:"Сервер отклонил загрузку"});assert.equal(e("source-state-title").textContent,"Фото не загружено");assert.equal(e("source-state-retry").hidden,false);
  run.setJob("job","");run.syncSourceUI({job_id:"job",status:"AWAITING_TECH_PROCESSING",can_start_processing:true});assert.equal(e("source-state-title").textContent,"Фото загружено");
  run.setJob("job","job");run.syncSourceUI({job_id:"job",status:"AWAITING_TECH_PROCESSING",can_start_processing:true});assert.equal(e("source-state-title").textContent,"Фото загружено. Можно начинать");assert.equal(e("source-state-progress").hidden,true);
- run.syncSourceUI({job_id:"job",status:"PROCESSING"});assert.equal(e("source-upload-state").hidden,true);
+ run.syncSourceUI({job_id:"job",status:"PROCESSING"});assert.equal(e("source-upload-state").hidden,true);assert.equal(e("intake-status-row").hidden,false);
  assert.match(html,/id="source-state-progress"[^>]+hidden/);assert.match(html,/if\(image.decode\)await image.decode\(\)/);
+});
+
+test("source screen hides future QA and does not race concurrent preview requests",()=>{
+ assert.match(html,/id="intake-qa-actions" hidden/);
+ assert.match(html,/e\("intake-qa-actions"\).hidden=!\(data.can_approve\|\|data.can_rework\)/);
+ assert.match(html,/if\(sourcePreviewRequest\?\.id===id\)return sourcePreviewRequest.promise/);
+ assert.match(html,/if\(sourcePreviewRequest===request\)sourcePreviewRequest=null/);
+ assert.match(html,/AWAITING_TECH_PROCESSING:"Исходник сохранён"/);
+ assert.match(html,/intakeState=null;updateIntakeActions\(\);setSourceUI\("confirmation_error"\)/);
 });
