@@ -537,7 +537,7 @@ const base="/api/editorial";let session=null,sourceURL=null;
 const RAW_EXTENSIONS=new Set(["arw","dng","nef","nrw","cr2","cr3","raf","orf","rw2","pef","srw","3fr","iiq","x3f"]);
 const hexBytes=buffer=>[...new Uint8Array(buffer)].map(v=>v.toString(16).padStart(2,"0")).join("");
 const fileExt=file=>String(file?.name||"").split(".").pop().toLowerCase();
-let intakeId="",intakeProof=null,intakePoll=null,intakeBusy=false,intakeState=null;
+let intakeId="",intakeProof=null,intakePoll=null,intakeBusy=false,intakeState=null,sourceUploadBusy=false;
 let comparisonFor="",comparisonUrls=[];
 let yandexPublicUrl="",yandexCurrentPath="",yandexSelected=null,yandexHistory=[];
 
@@ -612,12 +612,13 @@ async function loadComparison(data){
    if(!response.ok)throw Error("Сравнение версий недоступно: "+kind+" HTTP "+response.status);
    if(intakeId!==data.job_id)return;
    if(name==="previous")e("compare-previous").closest("figure").hidden=false;
-   const objectURL=URL.createObjectURL(await response.blob());
+   const blob=await response.blob();if(intakeId!==data.job_id||comparisonFor!==signature)return;
+   const objectURL=URL.createObjectURL(blob);
    comparisonUrls.push(objectURL);
    e("compare-"+name).src=objectURL;e("compare-"+name+"-link").href=objectURL;
   }
   e("intake-comparison").hidden=false;
- }catch(err){comparisonFor="";e("intake-message").textContent=String(err)}
+ }catch(err){if(intakeId===data.job_id&&comparisonFor===signature){comparisonFor="";e("intake-message").textContent=String(err)}}
 }
 async function ensureIntakeSource(requestedId){
  if(intakeSourceFor===requestedId&&intakeSourceURL)return intakeSourceURL;
@@ -833,6 +834,7 @@ async function loadIntakePreview(id,sha){
  intakePreviewFor=id+sha;intakePreviewReady=false;
  const r=await fetch(base+"/job/preview?job="+encodeURIComponent(id),{
   headers:sessionHeaders(),cache:"no-store"});
+ if(intakeId!==id||intakePreviewFor!==id+sha)return;
  if(!r.ok){intakePreviewFor="";throw Error("Превью технического мастера пока недоступно")}
  const blob=await r.blob();if(blob.type!=="image/jpeg")throw Error("Некорректный формат превью");
  if(intakeId!==id||intakePreviewFor!==id+sha)return;
@@ -1064,10 +1066,10 @@ async function intakeStatus(){
  if(!r.ok){e("intake-status").textContent="Ошибка "+r.status;e("intake-message").textContent=d.error||"Нет доступа к заданию";return}
  setIntake(d);
  if(d.source_preview_ready&&intakeStagePreviewFor!==intakeId)
-  loadSourceStagePreview(intakeId).catch(err=>{e("intake-message").textContent="Превью: "+String(err.message||err)});
+  loadSourceStagePreview(intakeId).catch(err=>{if(intakeId===requestedId)e("intake-message").textContent="Превью: "+String(err.message||err)});
  if(d.technical_master_ready&&d.technical_qa?.master_sha256)
   loadIntakePreview(intakeId,d.technical_qa.master_sha256).catch(err=>{
-   e("intake-message").textContent=String(err);updateIntakeActions();
+   if(intakeId===requestedId){e("intake-message").textContent=String(err);updateIntakeActions();}
   });
  if(d.parent_job_id&&d.technical_master_ready)
   loadComparison(d).catch(err=>{e("intake-message").textContent=String(err)});
@@ -1089,15 +1091,18 @@ async function recheckIntegrity(){
  }finally{intakeBusy=false;updateIntakeActions()}
 }
 
-function activateIntake(id,revision=null){
- if(!/^[0-9a-f-]{36}$/i.test(id))return;
- intakeId=id;location.hash="intake="+encodeURIComponent(id);
- reworkSubmitting=false;
- renderTechnicalProgress({job_id:id,revision_num:revision||1,status:revision?"QUEUED":"SOURCE_RECEIVED",stage:revision?"revision_queued":"source_stored",progress:revision?0:null});
- e("intake-empty").hidden=true;
- if(jobToken(id))try{localStorage.setItem(lastJobStore,id)}catch{}
-
+function clearIntakeBuffer(){
+ if(intakePoll)clearInterval(intakePoll);intakePoll=null;
+ intakeId="";reworkSubmitting=false;
  intakePreviewFor="";intakePreviewReady=false;intakeState=null;intakeProof=null;
+ if(intakePreviewURL){URL.revokeObjectURL(intakePreviewURL);intakePreviewURL=null}
+ e("intake-preview").removeAttribute("src");
+ e("intake-preview-native").removeAttribute("href");e("intake-preview-native").hidden=true;
+ e("intake-import-link").removeAttribute("href");e("intake-import-link").hidden=true;
+ e("intake-id").textContent="—";e("intake-status").textContent="Ожидает нового исходника";
+ e("intake-stage").textContent="—";e("intake-message").textContent="";
+ e("intake-correction-report").hidden=true;e("intake-auto-geometry-status").textContent="";
+ e("intake-source-stage").hidden=true;
  e("intake-rework-note").value="";
  ["ev","r","g","b"].forEach(k=>e("intake-rework-"+k).value="0");
  e("intake-rework-categories").querySelectorAll("input").forEach(x=>x.checked=false);
@@ -1127,9 +1132,26 @@ function activateIntake(id,revision=null){
  resetComparison();e("intake-rework-form").hidden=true;e("intake-revision-panel").hidden=true;
  ["intake-check-preview","intake-check-geometry","intake-check-materials"].forEach(k=>e(k).checked=false);
  e("intake-visual-checks").hidden=true;e("intake-preview-frame").hidden=true;
- if(intakePoll)clearInterval(intakePoll);
- intakeStatus().catch(err=>{e("intake-message").textContent=String(err)});
- intakePoll=setInterval(()=>intakeStatus().catch(err=>{e("intake-message").textContent=String(err)}),5000);
+ e("intake-empty").hidden=false;
+ updateIntakeActions();
+}
+function beginNewSource(){
+ clearIntakeBuffer();
+ // Only the active pointer is cleared. Job tokens, R2 masters and prior runs remain intact.
+ try{localStorage.removeItem(lastJobStore)}catch{}
+ history.replaceState(null,"",location.pathname+location.search);
+ e("intake-empty").textContent="Новый исходник · ожидается загрузка";
+ if(studioEmbedded)window.parent.postMessage({type:"MG4K_TECH_NEW_SOURCE"},location.origin);
+}
+function activateIntake(id,revision=null){
+ if(!/^[0-9a-f-]{36}$/i.test(id))return;
+ clearIntakeBuffer();
+ intakeId=id;location.hash="intake="+encodeURIComponent(id);
+ if(jobToken(id))try{localStorage.setItem(lastJobStore,id)}catch{}
+ renderTechnicalProgress({job_id:id,revision_num:revision||1,status:revision?"QUEUED":"SOURCE_RECEIVED",stage:revision?"revision_queued":"source_stored",progress:revision?0:null});
+ e("intake-empty").hidden=true;
+ intakeStatus().catch(err=>{if(intakeId===id)e("intake-message").textContent=String(err)});
+ intakePoll=setInterval(()=>intakeStatus().catch(err=>{if(intakeId===id)e("intake-message").textContent=String(err)}),5000);
 }
 function updatePhotoParameters(){
  const cats=reworkCategories();
@@ -1357,7 +1379,7 @@ async function intakeDecision(decision){
   });
   const d=await r.json();if(!r.ok)throw Error(d.error||"QA decision failed");
   await intakeStatus();
-  if(decision==="APPROVED"&&document.documentElement.classList.contains("mg4k-embedded")){e("intake-destination").value="marins-mg4k";await intakeHandoff();}
+  if(decision==="APPROVED"&&document.documentElement.classList.contains("mg4k-embedded")&&!intakeState?.canvas_fill_available){e("intake-destination").value="marins-mg4k";await intakeHandoff();}
  }catch(err){e("intake-message").textContent=String(err)}
  finally{intakeBusy=false}
 }
@@ -1494,31 +1516,38 @@ async function openYandexFolder(path="",resetHistory=true){
  }finally{e("yandex-open").disabled=false}
 }
 async function importYandexSelection(){
- if(!yandexSelected||!yandexPublicUrl)return;
- const s=await sessionStart();
+ if(!yandexSelected||!yandexPublicUrl||sourceUploadBusy||intakeBusy||canvasFillBusy)return;
+ const selection=yandexSelected.path,url=yandexPublicUrl;
+ beginNewSource();sourceUploadBusy=true;e("file").disabled=true;e("upload").disabled=true;
  e("yandex-import").disabled=true;e("yandex-open").disabled=true;
  e("yandex-status").textContent="Сохраняю оригинал в TECH MASTER…";
  try{
+   const s=await sessionStart();
    const r=await fetch(base+"/yandex/import",{
      method:"POST",headers:{"content-type":"application/json","x-session-id":s.id,"x-session-token":s.token},
-     body:JSON.stringify({url:yandexPublicUrl,path:yandexSelected.path})
+     body:JSON.stringify({url,path:selection})
    });
    const data=await r.json().catch(()=>({}));
    if(!r.ok)throw Error(data.reason||data.error||"Не удалось получить оригинал");
    e("yandex-status").textContent="Оригинал сохранён. Следующий шаг — создать TECH MASTER.";
    e("upload-result").textContent=data.filename+" · "+String(data.sha256||"").slice(0,12)+"…";
-   if(data.job_id){persistJobToken(data.job_id,data.job_token);activateIntake(data.job_id)}
+   if(!data.job_id)throw Error("Сервер не создал новое задание");
+   persistJobToken(data.job_id,data.job_token);activateIntake(data.job_id);
  }finally{
+   sourceUploadBusy=false;e("file").disabled=false;e("upload").disabled=false;
    e("yandex-open").disabled=false;
    e("yandex-import").disabled=!yandexSelected;
  }
 }
 
 async function upload(){
+ if(sourceUploadBusy||intakeBusy||canvasFillBusy)return;
  const file=e("file").files[0];if(!file)throw Error("Выберите RAW, JPG, PNG или WEBP");
  const ext=fileExt(file),isRaw=RAW_EXTENSIONS.has(ext);
  if(isRaw&&file.size>90*1024*1024)throw Error("RAW больше 90 MiB");
  if(!isRaw&&file.size>8*1024*1024)throw Error("Растровый источник больше 8 МБ");
+ beginNewSource();sourceUploadBusy=true;e("file").disabled=true;e("upload").disabled=true;e("yandex-import").disabled=true;
+ try{
  const s=await sessionStart();
  let r;
  if(isRaw){
@@ -1545,7 +1574,8 @@ async function upload(){
  if(!r.ok)throw Error(data.error||JSON.stringify(data));
  e("upload-result").textContent=(isRaw?"RAW · ":"")+data.source_key+" · "+String(data.sha256||"").slice(0,16);
  say(data);
- if(data.job_id){persistJobToken(data.job_id,data.job_token);activateIntake(data.job_id)}
+ if(!data.job_id)throw Error("Сервер не создал новое задание");
+ persistJobToken(data.job_id,data.job_token);activateIntake(data.job_id);
  if(sourceURL)URL.revokeObjectURL(sourceURL);
  if(!isRaw){
    sourceURL=URL.createObjectURL(file);e("source").src=sourceURL;e("source").classList.add("ready");e("source-label").hidden=true;
@@ -1553,6 +1583,7 @@ async function upload(){
    sourceURL=null;e("source").removeAttribute("src");e("source").classList.remove("ready");e("source-label").hidden=false;
    e("source-label").textContent="RAW загружен · превью подготавливается без технической коррекции";
  }
+ }finally{sourceUploadBusy=false;e("file").disabled=false;e("upload").disabled=false;e("yandex-import").disabled=!yandexSelected;}
 }
 async function load(){const id=e("job").value.trim();if(!/^[0-9a-f-]{36}$/i.test(id))return say("Укажите UUID задания");const r=await fetch(base+"/view?job="+encodeURIComponent(id)+"&kind=manifest");const data=await r.json();if(!r.ok)return say(data);e("status").textContent=data.status||"REVIEW";say(data);e("source").src=base+"/view?job="+encodeURIComponent(id)+"&kind=source";e("source").classList.add("ready");e("source-label").hidden=true;
 e("optical").src=base+"/view?job="+encodeURIComponent(id)+"&kind=optical";e("optical").classList.add("ready");e("optical-label").hidden=true;
@@ -1589,6 +1620,9 @@ e("yandex-up").addEventListener("click",()=>{
 e("yandex-url").addEventListener("keydown",ev=>{if(ev.key==="Enter"){ev.preventDefault();openYandexFolder("",true).catch(err=>e("yandex-status").textContent=String(err.message||err))}});
 e("file").addEventListener("change",()=>{
  const file=e("file").files[0];
+ if(!file)return;
+ if(sourceUploadBusy||intakeBusy||canvasFillBusy){e("file").value="";e("upload-result").textContent="Завершите текущий запрос, затем выберите новый файл.";return;}
+ beginNewSource();
  if(localSourceStageURL){URL.revokeObjectURL(localSourceStageURL);localSourceStageURL=null}
  if(file&&!RAW_EXTENSIONS.has(fileExt(file))&&file.type.startsWith("image/")){
    localSourceStageURL=URL.createObjectURL(file);
@@ -1599,6 +1633,7 @@ e("file").addEventListener("change",()=>{
    e("intake-source-stage").hidden=true;
    e("intake-source-caption").textContent="После загрузки сервер отдельно извлечёт RAW-превью.";
  }
+ upload().catch(err=>{e("upload-result").textContent=String(err.message||err);say(String(err));});
 });
 e("intake-process").addEventListener("click",startTechnicalProcessing);
 e("intake-recheck").addEventListener("click",recheckIntegrity);
