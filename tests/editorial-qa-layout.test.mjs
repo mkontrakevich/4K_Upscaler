@@ -138,3 +138,13 @@ test("expired upload session renews and retries only a definitive authorization 
  assert.equal(attempts,1);assert.equal(starts,2);
  attempts=0;assert.equal(await api.withUploadSession(async()=>{attempts++;return rejected}),rejected);assert.equal(attempts,2);
 });
+
+test("source upload capacity and quota messages preserve the existing hourly guard",()=>{
+ const server=readFileSync("src/editorial_photo.js","utf8");
+ assert.match(server,/const MAX_UPLOADS_PER_SESSION=5;/);
+ assert.equal((server.match(/if\(usage>=MAX_UPLOADS_PER_SESSION\)return uploadSessionLimit\(\);/g)||[]).length,3);
+ assert.match(server,/Number\(ipCount\|\|0\)>=5\|\|Number\(globalCount\|\|0\)>=30/);
+ const fn=new Script(between("function sourceUploadError(","async function withUploadSession(")+";sourceUploadError").runInNewContext({});
+ assert.match(fn({error:"upload_session_limit",limit:5}),/5/);
+ assert.match(fn({error:"editorial_upload_hourly_limit"}),/часовой лимит/);
+});
