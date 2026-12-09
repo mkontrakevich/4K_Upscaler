@@ -97,7 +97,8 @@ test("Yandex thumbnail gallery preserves original identity and labels unambiguou
  assert.ok(html.includes('img.loading="lazy"'));
  assert.ok(html.includes('Парный JPG'));
  assert.ok(html.includes('object-fit:contain'));
- assert.ok(html.includes('path:yandexSelected.path'));
+ assert.ok(html.includes('const selection=yandexSelected.path,url=yandexPublicUrl;'));
+ assert.ok(html.includes('body:JSON.stringify({url,path:selection})'));
  assert.ok(html.includes('Превью недоступно'));
 });
 

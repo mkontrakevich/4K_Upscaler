@@ -2681,7 +2681,9 @@ async function resumeCreditJob(job){
 }
 async function prepareJob(forceNew=false){
   if(document.querySelector('[data-text-lock-dialog]'))return;
-  if(window.MG4KUnifiedActive&&(!currentSourceItem()?.editorialImport||!sceneAnalysis||sceneAnalysisBusy)){setStatus("Сначала утвердите TECH MASTER и завершите AI-анализ.","warn");return;}
+  if(window.MG4KUnifiedActive&&(!currentSourceItem()?.editorialImport||!sceneAnalysis||sceneAnalysisBusy||!window.MG4KStudioSourceAllowed?.(currentSourceItem()?.editorialImport?.jobId))){setStatus("Сначала утвердите TECH MASTER и завершите AI-анализ.","warn");return;}
+  const sourceAtStart=currentSourceItem();
+  const sourceStillCurrent=()=>currentSourceItem()===sourceAtStart&&(!window.MG4KUnifiedActive||window.MG4KStudioSourceAllowed?.(sourceAtStart?.editorialImport?.jobId));
   const text=textLockActive();
   const portrait=portraitLockActive();
   const protectedSource=text||portrait;
@@ -2708,9 +2710,11 @@ async function prepareJob(forceNew=false){
     locks.camera="hard";locks.faces_identity="hard";
   }else if(!confirmPaidGeneration())return;
 
+  if(!sourceStillCurrent())return;
   let billingPermit=null;
   try{billingPermit=await billingAcquirePermit()}catch(error){setStatus("Генерация не запущена: "+error.message,"warn");return}
 
+  if(!sourceStillCurrent()){await billingReleasePendingReservation();return;}
   currentJob=null;latestJobState=null;resetResult();setReviewActions();
   $("action-process").disabled=true;$("mobile-process").disabled=true;$("action-process").textContent="Загрузка…";$("mobile-process").textContent="Загрузка…";
   setStatus("Передаю исходник и LOCK-профиль во временную очередь Cloudflare…");
@@ -2730,12 +2734,14 @@ async function prepareJob(forceNew=false){
       headers["X-Editorial-Job-Token"]=item.editorialImport.token;
     }
     if(billingPermit)headers["X-MG4K-Entitlement"]=billingPermit;
+    if(!sourceStillCurrent()){await billingReleasePendingReservation();return;}
     const r=await fetchNetworkRetry("/api/jobs",{method:"POST",headers,body:form},3);
     const d=await r.json().catch(()=>({}));
     if(!r.ok)throw new Error(d.message||d.error||"upload_failed");
-    currentJob={id:d.id,token:d.token};billing.pendingReservationId=null;
-    if(item){item.pendingJobRequestId=null;item.job=currentJob;item.lastState={id:d.id,status:d.status,stage:d.stage,progress:d.progress,filename:currentFile?.name,content_type:currentFile?.type,bytes:currentFile?.size}}
-    persistSessionHistory();
+    const acceptedJob={id:d.id,token:d.token};billing.pendingReservationId=null;
+    if(item){item.pendingJobRequestId=null;item.job=acceptedJob;item.lastState={id:d.id,status:d.status,stage:d.stage,progress:d.progress,filename:item.file?.name,content_type:item.file?.type,bytes:item.file?.size}}
+    if(!sourceStillCurrent()){persistSessionHistory();return;}
+    currentJob=acceptedJob;persistSessionHistory();
     $("action-process").textContent="Обработка…";$("mobile-process").textContent="Обработка";
     setStatus("Задача "+d.id.slice(0,8)+" принята. Облачный processor запускается.","ok");setProgress(d.progress||5,(d.progress||5)+"%");
     if(billing.config?.enabled)billingRefreshAccount().catch(()=>{});
