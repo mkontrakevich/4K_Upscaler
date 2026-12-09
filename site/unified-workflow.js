@@ -11,6 +11,8 @@ shell.querySelector(".brand-copy span").hidden=true;
 shell.querySelector(".studio-tab")?.setAttribute("aria-current","page");
 const tabs=shell.querySelector(".top-actions"),old=document.createElement("a");
 old.href="/";old.className="studio-tab";old.textContent="4K Upscaler";tabs.prepend(old);
+const historyLink=document.createElement("a");historyLink.href="/editorial-photo.html?history=1";historyLink.className="studio-tab";historyLink.textContent="История";tabs.prepend(historyLink);
+historyLink.addEventListener("click",event=>{event.preventDefault();showTech();try{const panel=frame.contentDocument?.getElementById("editorial-history");if(panel){panel.open=true;panel.scrollIntoView({block:"start"});return;}}catch{} frame.src="/editorial-photo.html?embedded=1&history=1";});
 const labels=["SOURCE","TECH","AI LOCK","MG4K","REVIEW","FINAL"];
 const hints=["Загрузите оригинальную фотографию.","Проверьте технический мастер и утвердите его.","Проверьте локеры и запустите обработку.","Дождитесь окончания обработки.","Сравните изображение и утвердите результат.","Скачайте готовую фотографию."];
 nav.replaceChildren(...labels.map((label,i)=>{

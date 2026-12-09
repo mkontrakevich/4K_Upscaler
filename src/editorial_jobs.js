@@ -430,6 +430,7 @@ function state(job,a) {
     a.d?.decision==="REWORK_REQUESTED"?(a.revision?"REVISION_CREATED":"REWORK_REQUESTED"):a.d?.decision==="REJECTED"?"REJECTED":a.imported?"MG4K_MASTER_IMPORTED":a.approved?"TECH_MASTER_APPROVED":measuredGeometryHold(a.q)?"GEOMETRY_HOLD":a.q?"AWAITING_HUMAN_QA":a.processing?.status||job.status;
   return {
     ok:true,job_id:job.job_id,filename:job.filename,project:job.project,
+    created_at:job.created_at||null,
     revision_num:job.revision_num||1,parent_job_id:job.parent_job_id||null,
     root_job_id:job.root_job_id||job.job_id,
     source_sha256:job.source_sha256,source_bytes:job.source_bytes,

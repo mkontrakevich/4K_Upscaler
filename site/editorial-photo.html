@@ -165,6 +165,7 @@
 #intake-rework-action,#intake-revision-panel,#intake-auto-panel{padding:0!important;border:0!important;margin:10px 0!important}
 #intake-rework-action button{width:100%}
 #intake-comparison figure{margin:0}
+.history-list{display:grid;gap:8px;margin:12px 0}.history-row{display:flex;align-items:center;gap:10px;padding:10px;border:1px solid #365970;background:#0b1c2a;min-width:0}.history-row img{width:80px;height:60px;object-fit:contain;background:#08121b;flex:none}.history-row-info{flex:1;min-width:0;overflow-wrap:anywhere}.history-row-info strong,.history-row-info span{display:block}.history-row-info span{font-size:12px;color:#a6bbcf}.history-row .btn{flex:none}.history-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.history-tools input{flex:1;min-width:120px}.history-panel summary{cursor:pointer;font-weight:600}.history-panel summary::marker{color:#8ab9d4}@media(max-width:600px){.history-row{flex-wrap:wrap}.history-row .btn{margin-left:auto}.history-row img{width:64px;height:48px}}
 </style><link rel="stylesheet" href="/editorial-compare.css"></head><body>
 <header><div class="brand">MG <span>4K</span> / TECH MASTER</div><nav><a href="/">MG4K GENERATIVE</a> <a href="/studio">MG4K Studio</a></nav></header>
 <style>.mg4k-embedded body>header{display:none!important}.mg4k-embedded body{padding-top:0}</style><link rel="stylesheet" href="/studio.css">
@@ -225,6 +226,20 @@
     </section>
   </aside>
   <section class="stack workspace-primary">
+    <details class="panel history-panel" id="editorial-history">
+      <summary>История обработок <span class="muted" id="editorial-history-count"></span></summary>
+      <p class="muted">Задания, доступные в этом браузере. Открытие не запускает обработку повторно.</p>
+      <div class="history-tools">
+        <button class="btn mutebtn" id="editorial-history-refresh" type="button">Обновить</button>
+        <span class="muted" id="editorial-history-status" role="status"></span>
+      </div>
+      <div class="history-list" id="editorial-history-list"></div>
+      <div class="history-tools">
+        <button class="btn mutebtn" id="editorial-history-prev" type="button" disabled>Назад</button>
+        <span class="muted" id="editorial-history-page"></span>
+        <button class="btn mutebtn" id="editorial-history-next" type="button" disabled>Далее</button>
+      </div>
+    </details>
     <section class="panel qa-panel" aria-label="Текущий Tech Master и визуальное QA">
       <div class="qa-head">
         <div><div class="eyebrow qa-eyebrow">ТЕКУЩАЯ ФОТОГРАФИЯ</div>
@@ -578,9 +593,71 @@ function persistJobToken(id,token){
  const now=Date.now();
  for(const [k,v] of Object.entries(current)){if(!v||now-Number(v.at||0)>30*24*3600*1000)delete current[k]}
  current[id]={token,at:now};localStorage.setItem(jobAccessStore,JSON.stringify(current));
+ updateHistoryCount();
 }
 const readableStatus={GEOMETRY_HOLD:"Геометрия требует коррекции",AWAITING_TECH_PROCESSING:"Исходник готов · можно создавать TECH MASTER",QA_INTEGRITY_HOLD:"Нужно повторить проверку результата",HOLD:"Коррекция остановлена безопасно",QUEUED:"TECH MASTER в очереди",PROCESSING:"Создаётся TECH MASTER",TECHNICAL_QA_PENDING:"Проверяю TECH MASTER",AWAITING_HUMAN_QA:"TECH MASTER готов · сравните с исходником",TECH_MASTER_APPROVED:"TECH MASTER утверждён",MG4K_MASTER_IMPORTED:"Передано в MG4K",FAILED:"Обработка не завершена",REWORK_REQUESTED:"Нужна доработка",REVISION_CREATED:"Исправленная версия создана",REJECTED:"Результат отклонён"};
 function sessionHeaders(extra={}){return {...extra,"x-session-id":session?.id||"","x-session-token":session?.token||"","x-editorial-job-token":jobToken(intakeId)}}
+const HISTORY_PAGE_SIZE=8;
+let historyPage=0,historySeq=0,historyThumbs=[];
+function historyEntries(){
+ try{return Object.entries(JSON.parse(localStorage.getItem(jobAccessStore)||"{}"))
+  .filter(([id,x])=>/^[0-9a-f-]{36}$/i.test(id)&&/^[a-f0-9]{64}$/.test(x?.token||""))
+  .sort((a,b)=>Number(b[1].at||0)-Number(a[1].at||0));}catch{return []}
+}
+function updateHistoryCount(){e("editorial-history-count").textContent="· "+historyEntries().length;}
+function clearHistoryThumbs(){for(const url of historyThumbs)URL.revokeObjectURL(url);historyThumbs=[];}
+async function loadEditorialHistory(){
+ const entries=historyEntries(),pages=Math.max(1,Math.ceil(entries.length/HISTORY_PAGE_SIZE));
+ historyPage=Math.min(Math.max(0,historyPage),pages-1);
+ const seq=++historySeq,list=e("editorial-history-list");
+ clearHistoryThumbs();list.replaceChildren();updateHistoryCount();
+ e("editorial-history-page").textContent=(historyPage+1)+" / "+pages;
+ e("editorial-history-prev").disabled=historyPage===0;
+ e("editorial-history-next").disabled=historyPage+1>=pages;
+ e("editorial-history-status").textContent=entries.length?"Проверяю состояние…":"История пуста";
+ if(!entries.length)return;
+ let inaccessible=0;
+ const jobs=entries.slice(historyPage*HISTORY_PAGE_SIZE,(historyPage+1)*HISTORY_PAGE_SIZE);
+ await Promise.all(jobs.map(async ([id,record])=>{
+  const row=document.createElement("div");row.className="history-row";
+  const img=document.createElement("img");img.alt="Превью фотографии";img.hidden=true;
+  const info=document.createElement("div");info.className="history-row-info";
+  const name=document.createElement("strong"),status=document.createElement("span"),date=document.createElement("span");
+  name.textContent=id.slice(0,8);status.textContent="Проверяю доступ…";
+  const open=document.createElement("button");open.type="button";open.className="btn mutebtn";open.textContent="Открыть";open.disabled=true;
+  info.append(name,date,status);row.append(img,info,open);list.append(row);
+  const query="?job="+encodeURIComponent(id),opts={cache:"no-store",headers:{"x-editorial-job-token":record.token}};
+  try{
+   const r=await fetch(base+"/job/status"+query,opts);
+   if(!r.ok)throw Error("Доступ не подтверждён");
+   const d=await r.json();if(seq!==historySeq)return;
+   if(d.job_id!==id)throw Error("Некорректный ответ");
+   name.textContent=d.filename||id.slice(0,8);
+   const stamp=new Date(d.created_at||record.at||0);
+   date.textContent=(Number.isFinite(stamp.getTime())?stamp.toLocaleString("ru-RU"):"Дата неизвестна")+" · V"+(d.revision_num||1);
+   const canvas=d.canvas_fill?.decision==="APPROVED"?" · Заполнение утверждено":d.canvas_fill?.can_review?" · Заполнение на приёмке":"";
+   status.textContent=(readableStatus[d.status]||d.status||"Неизвестно")+canvas+(id===intakeId?" · Текущая":"");
+   open.disabled=false;
+   open.onclick=()=>{
+    if(sourceUploadBusy||intakeBusy||canvasFillBusy){e("editorial-history-status").textContent="Завершите текущий запрос перед переключением.";return;}
+    if(!jobToken(id))return;
+    if(id!==intakeId){beginNewSource();activateIntake(id,d.revision_num||1);}
+    e("editorial-history").open=false;
+    e("intake-id").scrollIntoView({block:"nearest"});
+   };
+   const kind=d.canvas_fill?.can_preview?"canvas-preview":d.technical_master_ready?"preview":d.source_preview_ready?"source":null;
+   if(kind){
+    const p=await fetch(base+"/job/"+kind+query,opts);
+    if(p.ok){
+     const blob=await p.blob();
+     if(seq!==historySeq||!["image/jpeg","image/png","image/webp"].includes(blob.type))return;
+     const url=URL.createObjectURL(blob);historyThumbs.push(url);img.src=url;img.hidden=false;
+    }
+   }
+  }catch(err){if(seq===historySeq){inaccessible++;status.textContent=String(err.message||err);}}
+ }));
+ if(seq===historySeq)e("editorial-history-status").textContent=inaccessible?"Недоступных заданий: "+inaccessible:"Состояние обновлено";
+}
 function reviewChecksPass(){
  return intakePreviewReady&&["intake-check-preview","intake-check-geometry","intake-check-materials"].every(id=>e(id).checked);
 }
@@ -1622,6 +1699,14 @@ e("yandex-up").addEventListener("click",()=>{
  openYandexFolder(previous||"",false).catch(err=>e("yandex-status").textContent=String(err.message||err));
 });
 e("yandex-url").addEventListener("keydown",ev=>{if(ev.key==="Enter"){ev.preventDefault();openYandexFolder("",true).catch(err=>e("yandex-status").textContent=String(err.message||err))}});
+e("editorial-history").addEventListener("toggle",()=>{
+ if(e("editorial-history").open)loadEditorialHistory().catch(()=>{});
+ else{historySeq++;clearHistoryThumbs();}
+});
+e("editorial-history-refresh").addEventListener("click",()=>loadEditorialHistory().catch(()=>{}));
+e("editorial-history-prev").addEventListener("click",()=>{historyPage--;loadEditorialHistory().catch(()=>{})});
+e("editorial-history-next").addEventListener("click",()=>{historyPage++;loadEditorialHistory().catch(()=>{})});
+updateHistoryCount();
 e("file").addEventListener("change",()=>{
  const file=e("file").files[0];
  if(!file)return;
@@ -1718,6 +1803,7 @@ e("intake-canvas-reject").addEventListener("click",()=>decideCanvasFill("REJECTE
 e("intake-canvas-download").addEventListener("click",downloadCanvasFill);
 e("intake-canvas-seam").addEventListener("change",updateIntakeActions);
 const hash=new URLSearchParams(location.hash.slice(1));
+if(new URLSearchParams(location.search).get("history")==="1")e("editorial-history").open=true;
 if(hash.get("intake")){
  const importedId=hash.get("intake"),capability=hash.get("token");
  if(capability!==null){

@@ -123,3 +123,22 @@ test("rework displays one revision-aware server progress bar, including unmeasur
  assert.equal(e("intake-progress").value,100);
  assert.match(e("intake-live-action").textContent,/Готово/);
 });
+
+ test("history registry lists only locally authorized job IDs and resumes without generation",async()=>{
+ const code=between("const HISTORY_PAGE_SIZE=8;","function reviewChecksPass(){");
+ const a="11111111-1111-4111-8111-111111111111",b="22222222-2222-4222-8222-222222222222",bad="33333333-3333-4333-8333-333333333333";
+ const entries={[a]:{token:"a".repeat(64),at:1},[b]:{token:"b".repeat(64),at:2},[bad]:{token:"invalid",at:3}};
+ const nodes=new Map();const make=()=>({children:[],textContent:"",append(...x){this.children.push(...x)},replaceChildren(){this.children=[]},scrollIntoView(){}});
+ const e=id=>{if(!nodes.has(id))nodes.set(id,make());return nodes.get(id)};
+ const requests=[],opened=[];
+ const context={localStorage:{getItem:()=>JSON.stringify(entries)},jobAccessStore:"authorized",e,document:{createElement:make},URL:{revokeObjectURL(){},createObjectURL(){return "blob:test"}},base:"/api/editorial",readableStatus:{TECH_MASTER_APPROVED:"Утверждено"},intakeId:"",sourceUploadBusy:false,intakeBusy:false,canvasFillBusy:false,jobToken:id=>entries[id]?.token,beginNewSource:()=>opened.push("reset"),activateIntake:(id,v)=>opened.push([id,v]),fetch:async(url,opts)=>{requests.push([url,opts]);const id=new URLSearchParams(url.split("?")[1]).get("job");return {ok:true,json:async()=>({job_id:id,filename:"photo.jpg",revision_num:2,status:"TECH_MASTER_APPROVED",created_at:"2026-12-01T10:00:00Z"})};}};
+ const run=new Script(code+";({historyEntries,loadEditorialHistory})").runInNewContext(context);
+ assert.equal(run.historyEntries().map(x=>x[0]).join(","),b+","+a);
+ await run.loadEditorialHistory();
+ assert.equal(requests.length,2);
+ assert.ok(requests.every(([url,opts])=>url.includes("/job/status?")&&opts.headers["x-editorial-job-token"]&&opts.cache==="no-store"));
+ const rows=e("editorial-history-list").children;
+ assert.equal(rows.length,2);assert.equal(rows[0].children[1].children[0].textContent,"photo.jpg");
+ rows[0].children[2].onclick();assert.deepEqual(opened,["reset",[b,2]]);
+ assert.ok(!html.includes("/job/history?public"));
+ });
