@@ -1072,7 +1072,7 @@ async function intakeStatus(){
    if(intakeId===requestedId){e("intake-message").textContent=String(err);updateIntakeActions();}
   });
  if(d.parent_job_id&&d.technical_master_ready)
-  loadComparison(d).catch(err=>{e("intake-message").textContent=String(err)});
+  loadComparison(d).catch(err=>{if(intakeId===requestedId)e("intake-message").textContent=String(err)});
 }
 async function recheckIntegrity(){
  if(!intakeId||intakeBusy)return;
@@ -1532,7 +1532,7 @@ async function importYandexSelection(){
    e("yandex-status").textContent="Оригинал сохранён. Следующий шаг — создать TECH MASTER.";
    e("upload-result").textContent=data.filename+" · "+String(data.sha256||"").slice(0,12)+"…";
    if(!data.job_id)throw Error("Сервер не создал новое задание");
-   persistJobToken(data.job_id,data.job_token);activateIntake(data.job_id);
+   persistJobToken(data.job_id,data.job_token);activateIntake(data.job_id);e("file").value="";
  }finally{
    sourceUploadBusy=false;e("file").disabled=false;e("upload").disabled=false;
    e("yandex-open").disabled=false;
@@ -1547,6 +1547,10 @@ async function upload(){
  if(isRaw&&file.size>90*1024*1024)throw Error("RAW больше 90 MiB");
  if(!isRaw&&file.size>8*1024*1024)throw Error("Растровый источник больше 8 МБ");
  beginNewSource();sourceUploadBusy=true;e("file").disabled=true;e("upload").disabled=true;e("yandex-import").disabled=true;
+ if(!isRaw&&file.type.startsWith("image/")){
+   localSourceStageURL=URL.createObjectURL(file);e("intake-source-image").src=localSourceStageURL;
+   e("intake-source-stage").hidden=false;e("intake-source-caption").textContent="Локальное превью · загружается оригинал.";
+ }
  try{
  const s=await sessionStart();
  let r;
@@ -1575,7 +1579,7 @@ async function upload(){
  e("upload-result").textContent=(isRaw?"RAW · ":"")+data.source_key+" · "+String(data.sha256||"").slice(0,16);
  say(data);
  if(!data.job_id)throw Error("Сервер не создал новое задание");
- persistJobToken(data.job_id,data.job_token);activateIntake(data.job_id);
+ persistJobToken(data.job_id,data.job_token);activateIntake(data.job_id);e("file").value="";
  if(sourceURL)URL.revokeObjectURL(sourceURL);
  if(!isRaw){
    sourceURL=URL.createObjectURL(file);e("source").src=sourceURL;e("source").classList.add("ready");e("source-label").hidden=true;
@@ -1622,17 +1626,6 @@ e("file").addEventListener("change",()=>{
  const file=e("file").files[0];
  if(!file)return;
  if(sourceUploadBusy||intakeBusy||canvasFillBusy){e("file").value="";e("upload-result").textContent="Завершите текущий запрос, затем выберите новый файл.";return;}
- beginNewSource();
- if(localSourceStageURL){URL.revokeObjectURL(localSourceStageURL);localSourceStageURL=null}
- if(file&&!RAW_EXTENSIONS.has(fileExt(file))&&file.type.startsWith("image/")){
-   localSourceStageURL=URL.createObjectURL(file);
-   e("intake-source-image").src=localSourceStageURL;
-   e("intake-source-stage").hidden=false;
-   e("intake-source-caption").textContent="Локальное превью · сначала загрузите файл. Исходник ещё не отправлен.";
- }else if(file){
-   e("intake-source-stage").hidden=true;
-   e("intake-source-caption").textContent="После загрузки сервер отдельно извлечёт RAW-превью.";
- }
  upload().catch(err=>{e("upload-result").textContent=String(err.message||err);say(String(err));});
 });
 e("intake-process").addEventListener("click",startTechnicalProcessing);
