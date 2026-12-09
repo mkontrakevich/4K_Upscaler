@@ -254,7 +254,7 @@
         <button class="btn primary-action" type="button" id="intake-process" disabled>Создать TECH MASTER</button>
         <span class="muted" id="intake-process-notice">Сначала загрузите оригинал и дождитесь его превью.</span>
       </div>
-      <div id="intake-rework-action" hidden style="padding:14px;margin:12px 0;border:1px solid #3f6b82"><button class="btn" type="button" id="intake-front-auto">Исправить перспективу</button><button class="btn mutebtn" type="button" id="intake-geometry-open" hidden disabled inert aria-hidden="true"></button></div>
+      <div id="intake-rework-action" hidden style="padding:14px;margin:12px 0;border:1px solid #3f6b82"><button class="btn" type="button" id="intake-front-auto">Исправить фронтальность фасада</button><button class="btn mutebtn" type="button" id="intake-geometry-open" hidden disabled inert aria-hidden="true"></button></div>
       <p id="intake-rework-progress" role="status" aria-live="polite" style="color:#a9e7fa" hidden></p>
       <p id="intake-auto-geometry-status" class="muted secondary-status" aria-live="polite">Проверка геометрии ещё не выполнялась.</p>
       <section id="intake-geometry-first" class="geometry-first" hidden aria-label="Автоматическая техническая коррекция">
@@ -910,8 +910,8 @@ function updateSourceVerification(data){
  if(front?.reason)e("intake-source-perspective").title=String(front.reason);else e("intake-source-perspective").removeAttribute("title");
  const geometry=data.automatic_geometry_analysis||{},canvas=geometry.canvas_review;
  if(canvas?.status==="BACKGROUND_FILLED"){
-   e("intake-source-perspective").textContent+=" · без обрезки; фон "+(canvas.background_fraction*100).toFixed(1)+"%";
-   e("intake-source-perspective").title="Ограничение кадрирования: преобразование сохранено целиком. Недостающие участки заполнены нейтральным серым фоном, без генерации.";
+   e("intake-source-perspective").textContent+=" · обрезка 0%; требуется заполнить "+(canvas.background_fraction*100).toFixed(1)+"%";
+   e("intake-source-perspective").title="Весь преобразованный кадр пропорционально вписан в холст. Пустая область передаётся в Canvas Fill после приёмки геометрии.";
  }else if(geometry.perspective_status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(geometry.perspective_reason||"")){
    e("intake-source-perspective").textContent="Коррекция заблокирована ограничениями кадрирования";
    e("intake-source-perspective").title="Не удалось безопасно вместить преобразованный кадр. Исходная геометрия не исправлена.";
@@ -1290,15 +1290,15 @@ function updateGeometryPreviewCut(){
 function reworkProgress(message){const el=e("intake-rework-progress");el.hidden=false;el.textContent=message;}
 async function automaticFrontRework(){
  if(!intakeId||!intakeState?.can_geometry_rework||intakeBusy)return;
- if(intakeState.can_auto_geometry_reprocess&&!intakeState.frontal_rework_available){await startAutoGeometryVersion();return;}
- if(!intakeState.frontal_rework_available){e("intake-message").textContent="Фронтальная плоскость не подтверждена. Принудительное выравнивание не выполняется.";return;}
+ const explicit=!intakeState.frontal_rework_available;
+ if(explicit&&!confirm("Главный фасад должен быть фронтальным? Система проверит единую плоскость по линиям и остановится при неоднозначности. Ракурс не будет изменён без достаточных оснований."))return;
  const id=intakeId,token=jobToken(id);
  intakeBusy=true;reworkSubmitting=true;renderTechnicalProgress(intakeState);updateIntakeActions();
  reworkProgress("Запуск коррекции перспективы…");
  try{
    const response=await fetch(base+"/job/rework/geometry?job="+encodeURIComponent(id),{
      method:"POST",headers:sessionHeaders({"content-type":"application/json"}),
-     body:JSON.stringify({anchor_mode:"AUTO_FRONT",frontality_requested:true,
+     body:JSON.stringify({anchor_mode:"AUTO_FRONT",frontality_requested:true,dominant_facade_confirmed:explicit,
        commit_parent_return:intakeState.can_rework===true,
        master_sha256:intakeProof?.master_sha256,
        note:"Автоматически исправить боковое смещение фронтальной перспективы фасада. Сохранить архитектуру и проверенные вертикали."})
