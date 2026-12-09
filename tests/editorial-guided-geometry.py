@@ -63,7 +63,12 @@ assert proof["generative_processing"] is False
 assert proof["human_visual_QA"]=="PENDING"
 assert proof["off_plane_geometry_review_required"] is True
 assert proof["changed_mean_absolute_fraction"]>.003
-assert proof["invalid_border_fraction"]<=.001
+assert 0<proof["invalid_border_fraction"]<=.45
+assert proof["crop_area_fraction"]==0 and proof["canvas_review"]["source_extent_preserved"] is True
+mask=cv2.warpPerspective(np.ones((h,w),np.uint8),np.asarray(proof["homography"]),(w,h),flags=cv2.INTER_NEAREST)
+assert np.all(fixed[mask==0]==32768)
+assert hashlib.sha256(mask.tobytes()).hexdigest()==proof["canvas_review"]["valid_mask_sha256"]
+assert all(0<=v<=1 for p in proof["canvas_review"]["projected_source_corners_norm"] for v in p)
 assert proof["max_normalized_displacement"]<=.18
 q=np.asarray(proof["corrected_quad_norm"],float)
 assert max(abs(q[0,0]-q[3,0]),abs(q[1,0]-q[2,0]),
@@ -114,6 +119,8 @@ axis_analysis={**analysis,"diagnostic_lines":lines[:9],"axis_diagnostic_lines":{
 q2,_,_,_=infer_front_quad(axis_analysis,w,h)
 assert np.allclose(q,q2)
 assert len(q)==4 and evidence["horizontal"]["distinct_levels"]>=5
+q3,_,_,_=infer_front_quad({**analysis,"scene":{"intent":"ANGLE"}},w,h,dominant_facade_confirmed=True)
+assert np.allclose(q,q3)
 # Warp a source pattern by the synthetic camera model.
 N=np.array([[1/(w-1),0,-.5],[0,1/(h-1),-.5],[0,0,1]],float)
 synthetic=cv2.warpPerspective(pattern,np.linalg.inv(N)@np.array([[1,0,0],[0,1,0],[.12,0,1]],float)@N,(w,h),borderMode=cv2.BORDER_REFLECT)
