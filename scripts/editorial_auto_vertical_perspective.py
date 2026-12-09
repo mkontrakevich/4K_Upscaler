@@ -281,45 +281,13 @@ def apply(rgb16, analysis):
     diag = math.hypot(w, h)
     corners = np.float32([[[0, 0]], [[w - 1, 0]], [[w - 1, h - 1]], [[0, h - 1]]])
 
-    def choose_candidate(base_h, prior_zoom=1.0):
-        # Coarse-to-fine validity keeps the full-resolution path deterministic
-        # while avoiding dozens of large temporary masks.
-        sw, sh = max(320, round(w * min(1.0, 900 / max(w, h)))), max(240, round(h * min(1.0, 900 / max(w, h))))
-        sx, sy = sw / w, sh / h
-        S = np.array([[sx, 0, 0], [0, sy, 0], [0, 0, 1]], dtype=np.float64)
-        Si = np.linalg.inv(S)
-        chosen_local = None
-        for zoom_local in np.linspace(1.0, MAX_ZOOM/prior_zoom, 41):
-            z = np.array([[zoom_local, 0, (1 - zoom_local) * (w - 1) * 0.5],
-                          [0, zoom_local, (1 - zoom_local) * (h - 1) * 0.5],
-                          [0, 0, 1]], dtype=np.float64)
-            H_local = z @ base_h
-            Hs = S @ H_local @ Si
-            mask_small = cv2.warpPerspective(np.ones((sh, sw), np.uint8), Hs, (sw, sh),
-                                             flags=cv2.INTER_NEAREST,
-                                             borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-            invalid_small = 1.0 - float(np.mean(mask_small))
-            if invalid_small > 0.0015:
-                continue
-            moved = cv2.perspectiveTransform(corners, H_local).reshape(-1, 2)
-            drift_local = float(np.max(np.linalg.norm(moved - corners.reshape(-1, 2), axis=1)) / diag)
-            total_zoom=float(zoom_local)*prior_zoom
-            crop_local = 1.0 - 1.0 / (total_zoom ** 2)
-            if drift_local > MAX_CORNER_DRIFT or crop_local > MAX_CROP_FRACTION:
-                continue
-            mask = cv2.warpPerspective(np.ones((h, w), np.uint8), H_local, (w, h),
-                                       flags=cv2.INTER_NEAREST,
-                                       borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-            invalid_local = 1.0 - float(np.mean(mask))
-            if invalid_local <= 0.00002:
-                chosen_local = (H_local, total_zoom, invalid_local, drift_local, crop_local)
-                break
-        return chosen_local
-
     def fit_canvas(base_h):
         # Preserve the entire transformed quadrilateral within the original
         # output dimensions. Uniform fit/translation never changes angles.
         # No content synthesis, reflection or artificial extension of edges.
+        flat=corners.reshape(-1,2).astype(np.float64)
+        den=flat@base_h[2,:2]+base_h[2,2]
+        if np.min(np.abs(den))<1e-6 or np.min(den)*np.max(den)<=0:return None
         moved=cv2.perspectiveTransform(corners,base_h).reshape(-1,2).astype(np.float64)
         if not np.all(np.isfinite(moved)):
             return None
@@ -346,7 +314,7 @@ def apply(rgb16, analysis):
         padded=blank>.00002
         # Explicit gray padding is not original scene content.
         image=cv2.warpPerspective(rgb16,matrix,(w,h),flags=cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_CONSTANT,borderValue=BACKGROUND_RGB16 if padded else (0,0,0))
+            borderMode=cv2.BORDER_REPLICATE)
         mask=None
         if padded:
             mask=cv2.warpPerspective(np.ones((h,w),np.uint8),matrix,(w,h),
