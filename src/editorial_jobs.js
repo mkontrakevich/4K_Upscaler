@@ -268,17 +268,29 @@ async function decision(env,id) {
   const o=await env.TROPICANA_EDITORIAL_R2.get(key(id,"technical/decision.json"));
   return o?o.json():null;
 }
+// The approved canvas result is a separate immutable output, never a rewrite of TECH.
+function finalMaster(job,q,canvas){
+  if(!q)return null;
+  if(!canvas)return {...q,output_kind:"TECH_MASTER",handoff_record:"handoff.json",preview_key:key(job.job_id,"technical/fullres-preview.jpg")};
+  if(canvas.can_download!==true||canvas.decision!=="APPROVED"||canvas.master_sha256!==q.master_sha256||!canvas.proof)return null;
+  const p=canvas.proof,folder="canvas-fill/"+canvas.run_id+"/";
+  return {...q,master_key:key(job.job_id,folder+"filled16.tif"),master_sha256:p.output_sha256,master_bytes:p.output_bytes,
+    preview_key:key(job.job_id,folder+"preview.jpg"),preview_sha256:p.preview_sha256,preview_bytes:p.preview_bytes,
+    output_kind:"CANVAS_FILLED",canvas_run_id:canvas.run_id,parent_master_sha256:q.master_sha256,handoff_record:folder+"handoff.json"};
+}
 async function availability(env,job) {
   const q=await verifiedTech(env,job),d=await decision(env,job.job_id);
   const approved=!!(q&&d&&d.decision==="APPROVED"&&d.master_sha256===q.master_sha256&&d.source_sha256===q.source_sha256);
+  const canvas=await readCanvasState(env,job);
+  const output=approved?finalMaster(job,q,canvas):null;
   let imported=null;
-  if(approved&&env.TEMP_BUFFER_R7){
-    const record=await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"handoff.json"));
+  if(output&&env.TEMP_BUFFER_R7){
+    const record=await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,output.handoff_record));
     if(record){
       const m=await record.json();
-      const target=m.schema===2&&m.master_sha256===q.master_sha256&&m.generation_authorized===false
+      const target=m.schema===2&&m.master_sha256===output.master_sha256&&m.generation_authorized===false
         ?await env.TEMP_BUFFER_R7.head(m.mg4k_master_key):null;
-      if(target&&target.size===q.master_bytes&&target.customMetadata?.technical_master_sha256===q.master_sha256)
+      if(target&&target.size===output.master_bytes&&target.customMetadata?.technical_master_sha256===output.master_sha256&&hex(target.checksums?.sha256||new ArrayBuffer(0))===output.master_sha256)
         imported=m;
     }
   }
@@ -299,8 +311,7 @@ async function availability(env,job) {
     previewHead.customMetadata?.sha256===previewState.preview_sha256&&
     previewHead.customMetadata?.source_sha256===job.source_sha256&&
     previewHead.checksums?.sha256&&hex(previewHead.checksums.sha256)===previewState.preview_sha256);
-  const canvas=await readCanvasState(env,job);
-  return {q,d,approved,imported,processing,revision,autoHold,previewReady,previewState,canvas};
+  return {q,d,approved,imported,processing,revision,autoHold,previewReady,previewState,canvas,output};
 }
 // A successful TIFF readback is not proof of corrected camera geometry.
 function measuredGeometryHold(q){
@@ -505,7 +516,8 @@ function state(job,a) {
     canvas_fill:a.canvas||null,
     canvas_fill_available:!!canvasPlan(a.q,job),
     can_canvas_fill:!!(a.approved&&canvasPlan(a.q,job)&&(!a.canvas||a.canvas.can_retry||a.canvas.can_reuse_donor)),
-    can_download:a.approved,can_handoff:a.approved&&!a.imported,
+    can_download:a.approved,can_handoff:!!a.output&&!a.imported,
+    handoff_output_kind:a.output?.output_kind||null,
     mg4k_imported:!!a.imported,
     mg4k_import_url:a.imported?"/?editorial_import="+encodeURIComponent(job.job_id):null,
     auto_generation:false
@@ -517,10 +529,10 @@ function state(job,a) {
 // processor job is created and the imported TIFF is never passed to a model.
 async function importIntoMg4k(env,job,q) {
   if(!env.TEMP_BUFFER_R7)return {error:"mg4k_storage_missing",code:503};
-  const dest="editorial-imports/"+job.job_id+"/approved-master16.tif";
+  const dest="editorial-imports/"+job.job_id+"/"+(q.output_kind==="CANVAS_FILLED"?"canvas-"+q.canvas_run_id+"-approved16.tif":"approved-master16.tif");
   const source=await env.TROPICANA_EDITORIAL_R2.get(q.master_key);
   if(!source||source.size!==q.master_bytes||source.httpMetadata?.contentType!=="image/tiff"||
-    source.customMetadata?.sha256!==q.master_sha256)return {error:"technical_master_integrity_mismatch",code:409};
+    source.customMetadata?.sha256!==q.master_sha256||hex(source.checksums?.sha256||new ArrayBuffer(0))!==q.master_sha256)return {error:"technical_master_integrity_mismatch",code:409};
   const metadata={source_project:job.project,editorial_job_id:job.job_id,source_sha256:job.source_sha256,
     technical_master_sha256:q.master_sha256,qa_status:"APPROVED",generation_authorized:"false"};
   const committed=await env.TEMP_BUFFER_R7.put(dest,source.body,{
@@ -530,7 +542,7 @@ async function importIntoMg4k(env,job,q) {
   const target=await env.TEMP_BUFFER_R7.head(dest);
   if(!target||target.size!==q.master_bytes||target.httpMetadata?.contentType!=="image/tiff"||
       target.customMetadata?.technical_master_sha256!==q.master_sha256||
-      target.customMetadata?.editorial_job_id!==job.job_id)
+      target.customMetadata?.editorial_job_id!==job.job_id||hex(target.checksums?.sha256||new ArrayBuffer(0))!==q.master_sha256)
     return {error:"mg4k_import_verification_failed",code:409};
   return {dest,size:target.size,created:!!committed};
 }
@@ -550,19 +562,21 @@ export async function verifyEditorialArtisticInput(env,id,bearer,bytes){
  if(!a.approved||!a.imported||!a.q||a.d?.decision!=="APPROVED"||
     !["preview_reviewed","geometry","materials","no_hdr"].every(k=>a.d.visual_qa_checks?.[k]===true))
    throw Error("editorial_import_not_human_QA_approved");
- const preview=await env.TROPICANA_EDITORIAL_R2.head(key(id,"technical/fullres-preview.jpg"));
- if(!preview||preview.size!==a.q.preview_bytes||
+ const output=a.output;
+ if(!output)throw Error("editorial_import_output_not_approved");
+ const preview=await env.TROPICANA_EDITORIAL_R2.head(output.preview_key);
+ if(!preview||preview.size!==output.preview_bytes||
     preview.httpMetadata?.contentType!=="image/jpeg"||
-    hex(preview.checksums?.sha256||new ArrayBuffer(0))!==a.q.preview_sha256)
+    hex(preview.checksums?.sha256||new ArrayBuffer(0))!==output.preview_sha256)
    throw Error("editorial_import_preview_lineage_HOLD");
- if((await hash(bytes))!==a.q.preview_sha256)throw Error("editorial_import_bytes_do_not_match_approved_proxy");
+ if((await hash(bytes))!==output.preview_sha256)throw Error("editorial_import_bytes_do_not_match_approved_proxy");
  const master=await env.TEMP_BUFFER_R7.head(a.imported.mg4k_master_key);
- if(!master||master.size!==a.q.master_bytes||
-    hex(master.checksums?.sha256||new ArrayBuffer(0))!==a.q.master_sha256)
+ if(!master||master.size!==output.master_bytes||
+    hex(master.checksums?.sha256||new ArrayBuffer(0))!==output.master_sha256)
    throw Error("editorial_import_master_hash_HOLD");
  return {locks:{...a.imported.mg4k_locks},job_id:id,project:job.project,
-    approved_master_sha256:a.q.master_sha256,original_source_sha256:job.source_sha256,
-    approved_proxy_sha256:a.q.preview_sha256,qa_approved_at:a.d.at,
+    approved_master_sha256:output.master_sha256,original_source_sha256:job.source_sha256,
+    approved_proxy_sha256:output.preview_sha256,qa_approved_at:a.d.at,output_kind:output.output_kind,canvas_run_id:output.canvas_run_id||null,
     technical_geometry:a.q.geometry||null,technical_geometry_unchanged:a.q.qa_checks?.GEOMETRY_UNCHANGED==="PASS"};
 }
 
@@ -1046,13 +1060,20 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     return new Response(obj.body,{headers:{"content-type":"image/jpeg",
       "cache-control":"private,no-store","x-content-type-options":"nosniff"}});
   }
+  if(path==="/api/editorial/job/import-preview"&&method==="GET"){
+    if(!a.imported||!a.output)return json({error:"mg4k_import_not_ready"},409);
+    const q=a.output,o=await env.TROPICANA_EDITORIAL_R2.get(q.preview_key);
+    if(!o||o.size!==q.preview_bytes||o.httpMetadata?.contentType!=="image/jpeg"||hex(o.checksums?.sha256||new ArrayBuffer(0))!==q.preview_sha256)
+      return json({error:"editorial_import_preview_lineage_HOLD"},409);
+    return new Response(o.body,{headers:{"content-type":"image/jpeg","cache-control":"private,no-store","x-content-type-options":"nosniff","x-editorial-master-sha256":q.master_sha256}});
+  }
   if(path==="/api/editorial/job/import-status"&&method==="GET") {
     if(!a.imported)return json({error:"mg4k_import_not_ready"},409);
     const m=a.imported;
     return json({ok:true,job_id:id,project:job.project,filename:job.filename,
       stage:"MG4K_MASTER_IMPORTED",source_sha256:job.source_sha256,
       master_sha256:m.master_sha256,master_bytes:m.master_bytes,
-      master_bit_depth:m.master_bit_depth,locked:true,
+      master_bit_depth:m.master_bit_depth,locked:true,output_kind:a.output.output_kind,canvas_run_id:a.output.canvas_run_id||null,
       locks:m.locks,mg4k_locks:m.mg4k_locks,
       human_QA_at:m.QA.at,generation_started:false,
       message:"Файл в хранилище MG 4K. Художественная генерация не запускалась."});
@@ -1108,24 +1129,27 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       return json({error:"receiver_not_integrated_for_16bit_TIFF",
         requested_target:target,available_target:"marins-mg4k"},409);
     if(!a.approved)return json({error:"human_QA_approval_required"},409);
-    const transfer=await importIntoMg4k(env,job,a.q);
+    const output=a.output;
+    if(!output)return json({error:"canvas_visual_review_required_before_handoff"},409);
+    const transfer=await importIntoMg4k(env,job,output);
     if(transfer.error)return json({error:transfer.error},transfer.code);
     const manifest={
       schema:2,type:"MG4K_TECHNICAL_HANDOFF",job_id:id,project:job.project,
       source_key:job.source_key,source_sha256:job.source_sha256,
-      master_key:a.q.master_key,master_sha256:a.q.master_sha256,
-      master_bytes:a.q.master_bytes,master_bit_depth:16,
+      master_key:output.master_key,master_sha256:output.master_sha256,
+      master_bytes:output.master_bytes,master_bit_depth:16,output_kind:output.output_kind,
+      parent_master_sha256:output.parent_master_sha256||null,canvas_run_id:output.canvas_run_id||null,
       QA:{decision:"APPROVED",at:a.d.at,source_sha256:a.d.source_sha256,master_sha256:a.d.master_sha256},
       locks:LOCKS,mg4k_locks:{camera:"hard",composition:"hard",geometry:"hard",architecture:"hard",facade_details:"hard",textures:"hard",text_signage:"hard",interior:"hard",furniture:"hard"},
       mg4k_master_key:transfer.dest,mg4k_master_bytes:transfer.size,
       generation_authorized:false,stage:"MG4K_MASTER_IMPORTED"
     };
-    const result=await env.TROPICANA_EDITORIAL_R2.put(key(id,"handoff.json"),JSON.stringify(manifest),{
+    const result=await env.TROPICANA_EDITORIAL_R2.put(key(id,output.handoff_record),JSON.stringify(manifest),{
       onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}
     });
     // Stages an immutable manifest; does not create or launch an expensive MG4K job.
     if(!result) {
-      const old=await env.TROPICANA_EDITORIAL_R2.get(key(id,"handoff.json"));
+      const old=await env.TROPICANA_EDITORIAL_R2.get(key(id,output.handoff_record));
       if(!old)return json({error:"handoff_conflict"},409);
       const existing=await old.json();
       if(existing.master_sha256!==manifest.master_sha256)return json({error:"handoff_hash_conflict"},409);
