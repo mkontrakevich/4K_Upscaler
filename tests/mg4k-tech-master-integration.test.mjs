@@ -221,7 +221,7 @@ test("portrait lock routes complete source to non-generative processor and requi
  assert.ok(ui.includes('response.headers.get("x-editorial-master-sha256")!==data.master_sha256'));
  assert.ok(ui.includes('frame.src="/editorial-photo.html?embedded=1"'));
  assert.doesNotMatch(ui,/prepareJob\(|\/api\/jobs[^/]/);
- assert.ok(tech.includes('if(decision==="APPROVED"&&document.documentElement.classList.contains("mg4k-embedded"))'));
+ assert.ok(tech.includes('if(decision==="APPROVED"&&document.documentElement.classList.contains("mg4k-embedded")&&!intakeState?.canvas_fill_available)'));
  assert.ok(worker.includes('PORTRAIT_TECH_GEOMETRY_HOLD'));
  assert.ok(editorial.includes('technical_geometry_unchanged:a.q.qa_checks?.GEOMETRY_UNCHANGED==="PASS"'));
  });
@@ -490,4 +490,17 @@ test("SIGN LOCK allows explicit human acceptance, stop, close and per-run skip",
  assert.ok(main.includes('if(skipSignLock&&!window.confirm('));
  assert.ok(main.includes('form.append("text_lock_policy","strict-v1")'));
  assert.ok(worker.includes('text_regions_confirmation_required'));
+});
+
+test("new SOURCE upload resets active buffer and gates old artistic handoffs",()=>{
+ const ui=readFileSync("site/unified-workflow.js","utf8");
+ const reset=tech.slice(tech.indexOf("function clearIntakeBuffer(){"),tech.indexOf("function updatePhotoParameters(){"));
+ for(const token of ['intakeId=""','clearInterval(intakePoll)','intakeState=null','resetCanvasFill()','intakeSplitViewer.reset()','URL.revokeObjectURL(intakePreviewURL)','localStorage.removeItem(lastJobStore)','MG4K_TECH_NEW_SOURCE'])assert.ok(reset.includes(token),token);
+ assert.doesNotMatch(reset,/localStorage\.removeItem\(jobAccessStore\)|\/api\/.*delete/);
+ assert.match(tech,/beginNewSource\(\);sourceUploadBusy=true/);
+ assert.match(tech,/upload\(\)\.catch\(err=>\{e\("upload-result"\)/);
+ assert.match(ui,/sourceEpoch\+\+;activeTechId=""/);
+ assert.match(ui,/const isCurrent=\(\)=>epoch===sourceEpoch&&id===activeTechId/);
+ assert.match(ui,/if\(!isCurrent\(\)\)return;\s*window\.MG4KImportEditorial/);
+ assert.match(main,/MG4KStudioSourceAllowed\?\.\(currentSourceItem\(\)\?\.editorialImport\?\.jobId\)/);
 });
