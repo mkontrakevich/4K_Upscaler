@@ -10,8 +10,8 @@ const json=async (bucket,key)=>{const o=await bucket.get(key);return o?o.json():
 const putJSON=(b,k,v,opts={})=>b.put(k,JSON.stringify(v),{httpMetadata:{contentType:"application/json"},...opts});
 const state=(b,r,v)=>putJSON(b,r+"state.json",{...v,updated_at:new Date().toISOString()});
 export function canvasPlan(q,job){
- const ap=q?.auto_vertical_perspective_correction,c=ap?.canvas_review;
- if(!q||ap?.status!=="APPLIED"||ap.canvas_policy_version!==3||c?.status!=="BACKGROUND_FILLED"||
+ const ap=[q?.correction,q?.auto_vertical_perspective_correction,q?.auto_geometry_correction].find(x=>(x?.status==="APPLIED"||x?.correction_status==="APPLIED")&&x?.canvas_review?.status==="BACKGROUND_FILLED"),c=ap?.canvas_review;
+ if(!q||!ap||ap.canvas_policy_version!==3||c?.status!=="BACKGROUND_FILLED"||
     c.source_extent_preserved!==true||c.generative_fill!==false||!(c.background_fraction>0&&c.background_fraction<=.45)||
     !Array.isArray(ap.homography)||ap.homography.length!==3||!ap.homography.every(a=>Array.isArray(a)&&a.length===3&&a.every(Number.isFinite))||
     !SHA.test(q.master_sha256||"")||!SHA.test(q.preview_sha256||"")||
