@@ -137,10 +137,10 @@ def _fit_axis(raw, horizontal, aspect):
         "reference_levels":[float(np.quantile(bx,.10)),float(np.quantile(bx,.90))]
     }
 
-def infer_front_quad(analysis, width, height):
+def infer_front_quad(analysis, width, height, dominant_facade_confirmed=False):
     if analysis.get("status")!="OBSERVATION_ONLY":
         _hold("facade_analysis_unavailable")
-    if (analysis.get("scene") or {}).get("intent")=="ANGLE":
+    if (analysis.get("scene") or {}).get("intent")=="ANGLE" and not dominant_facade_confirmed:
         _hold("multiple_architectural_directions_detected")
     raw=analysis.get("diagnostic_lines") or []
     axes=analysis.get("axis_diagnostic_lines") or {}
@@ -166,7 +166,7 @@ def correct(rgb16, plan):
             _hold("explicit_frontality_request_required")
         from editorial_auto_perspective_analysis import analyze
         h,w=rgb16.shape[:2]
-        q,hl,vl,evidence=infer_front_quad(analyze(rgb16),w,h)
+        q,hl,vl,evidence=infer_front_quad(analyze(rgb16),w,h,plan.get("dominant_facade_confirmed") is True)
         plan={**plan,"source_quad_norm":q,"automatic_anchor_evidence":evidence}
     src_quad, target_quad = validate(plan)
     if not isinstance(rgb16, np.ndarray) or rgb16.ndim != 3 or rgb16.shape[2] != 3 or rgb16.dtype != np.uint16:
