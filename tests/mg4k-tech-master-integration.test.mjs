@@ -216,7 +216,9 @@ test("portrait lock routes complete source to non-generative processor and requi
  assert.ok(main.includes('!currentSourceItem()?.editorialImport||!sceneAnalysis||sceneAnalysisBusy'));
  assert.ok(ui.includes('event.origin!==location.origin||event.source!==frame.contentWindow'));
  assert.ok(ui.includes('data.stage!=="MG4K_MASTER_IMPORTED"'));
- assert.ok(ui.includes('window.MG4KImportEditorial(file,{jobId:id,token})'));
+ assert.ok(ui.includes('window.MG4KImportEditorial(file,{jobId:id,token,masterSHA:data.master_sha256})'))
+ assert.ok(ui.includes('/api/editorial/job/import-preview'))
+ assert.ok(ui.includes('response.headers.get("x-editorial-master-sha256")!==data.master_sha256'));
  assert.ok(ui.includes('frame.src="/editorial-photo.html?embedded=1"'));
  assert.doesNotMatch(ui,/prepareJob\(|\/api\/jobs[^/]/);
  assert.ok(tech.includes('if(decision==="APPROVED"&&document.documentElement.classList.contains("mg4k-embedded"))'));

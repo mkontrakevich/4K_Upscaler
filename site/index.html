@@ -1954,12 +1954,12 @@ function addSourceFile(file,source="Системный файловый мене
 window.MG4KImportEditorial=(file,meta)=>{
  if(!file||file.type!=="image/jpeg"||!/^[0-9a-f-]{36}$/i.test(meta?.jobId||"")||
    !/^[a-f0-9]{64}$/i.test(meta?.token||""))throw Error("invalid_editorial_import");
- const existing=sourceItems.findIndex(x=>x.editorialImport?.jobId===meta.jobId);
+ const existing=sourceItems.findIndex(x=>x.editorialImport?.jobId===meta.jobId&&x.editorialImport?.masterSHA===meta.masterSHA);
  if(existing>=0){selectSource(existing);return;}
- addSourceFile(file,"QA-approved Tech Master",{jobId:meta.jobId,token:meta.token});
+ addSourceFile(file,"QA-approved Tech Master",{jobId:meta.jobId,token:meta.token,masterSHA:meta.masterSHA});
  const item=currentSourceItem();
  if(!item)throw Error("mg4k_import_queue_missing");
- item.editorialImport={jobId:meta.jobId,token:meta.token};
+ item.editorialImport={jobId:meta.jobId,token:meta.token,masterSHA:meta.masterSHA};
  const lockedIds=["camera","composition","geometry","architecture","facade_details","textures",
    "text_signage","interior","furniture"];
  for(const id of lockedIds)if(lockCatalogById[id])locks[id]="hard";

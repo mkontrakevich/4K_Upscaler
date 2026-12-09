@@ -24,7 +24,7 @@ function mockR2(){
    async get(key,opts={}){const obj=map.get(key);if(!obj)return null;
      const part=opts.range?obj.bytes.subarray(opts.range.offset||0,(opts.range.offset||0)+(opts.range.length||obj.bytes.length)):obj.bytes;
      return {
-       size:obj.bytes.length,body:part,httpMetadata:obj.httpMetadata,customMetadata:obj.customMetadata,
+       size:obj.bytes.length,body:part,httpMetadata:obj.httpMetadata,customMetadata:obj.customMetadata,checksums:obj.checksums,
        async arrayBuffer(){return part.buffer.slice(part.byteOffset,part.byteOffset+part.byteLength)},
        async json(){return JSON.parse(new TextDecoder().decode(part))}
      };
@@ -1015,6 +1015,37 @@ test("canvas completion requires approved masked master, explicit single paid co
  assert.equal(request.paid_confirmed,false);
  assert.equal(launches.length,2);
  assert.equal((await h.call(url,"POST",{master_sha256:sha,reuse_donor:true})).status,409);
+ const handoff="/api/editorial/job/handoff?job="+job.job_id;
+ assert.equal((await h.call(handoff,"POST")).status,409);
+ const out=root+"canvas-fill/"+next+"/";
+ async function putAsset(name,b,mime){
+   const d=await crypto.subtle.digest("SHA-256",b),s=[...new Uint8Array(d)].map(v=>v.toString(16).padStart(2,"0")).join("");
+   await h.r2.put(out+name,b,{sha256:d,httpMetadata:{contentType:mime},customMetadata:{sha256:s}});return s;
+ }
+ const filled=new Uint8Array(1200000);filled.set([73,73,43,0,9]);
+ const preview=new Uint8Array(2048);preview.set([255,216,255,9]);
+ const outputSHA=await putAsset("filled16.tif",filled,"image/tiff"),previewSHA=await putAsset("preview.jpg",preview,"image/jpeg");
+ const proof={policy:"MASKED_CANVAS_FILL_V1",status:"AWAITING_HUMAN_QA",master_sha256:sha,original_source_sha256:job.source_sha256,
+  width:q.width,height:q.height,bit_depth:16,protected_pixels_unchanged:true,protected_sha256:"b".repeat(64),geometry_transform:"IDENTITY",generation_scope:"MISSING_CANVAS_ONLY",HDR_applied:false,generated_fraction:.2,donor_sha256:donorSHA,output_sha256:outputSHA,output_bytes:filled.length,preview_sha256:previewSHA,preview_bytes:preview.length,alignment:{alignment_p90_fraction:0},generated_signal_native_dimensions:[640,480]};
+ await h.r2.put(out+"proof.json",JSON.stringify(proof));
+ await h.r2.put(out+"state.json",JSON.stringify({status:"AWAITING_HUMAN_QA"}));
+ assert.equal((await h.call(handoff,"POST")).status,409);
+ const decide="/api/editorial/job/canvas-decision?job="+job.job_id;
+ assert.equal((await h.call(decide,"POST",{decision:"APPROVED",run_id:next,output_sha256:outputSHA,seam_reviewed:false})).status,409);
+ assert.equal((await h.call(decide,"POST",{decision:"APPROVED",run_id:next,output_sha256:outputSHA,seam_reviewed:true})).status,200);
+ const save=await h.call("/api/editorial/job/canvas-download?job="+job.job_id);
+ assert.equal(save.status,200);assert.deepEqual(new Uint8Array(await save.arrayBuffer()),filled);
+ const received=await h.call(handoff,"POST");assert.equal(received.status,200);
+ const record=await (await h.r2.get(out+"handoff.json")).json();
+ assert.equal(record.master_sha256,outputSHA);assert.equal(record.parent_master_sha256,sha);
+ assert.deepEqual((await h.mg4k.get(record.mg4k_master_key)).body,filled);
+ const r=await h.call("/api/editorial/job/import-preview?job="+job.job_id);
+ assert.equal(r.status,200);assert.equal(r.headers.get("x-editorial-master-sha256"),outputSHA);
+ assert.deepEqual(new Uint8Array(await r.arrayBuffer()),preview);
+ const verified=await verifyEditorialArtisticInput(h.env,job.job_id,job.job_token,preview);
+ assert.equal(verified.approved_master_sha256,outputSHA);
+ await assert.rejects(verifyEditorialArtisticInput(h.env,job.job_id,job.job_token,(await h.r2.get(root+"technical/fullres-preview.jpg")).body),/bytes_do_not_match/);
+ assert.equal((await (await h.r2.get(k)).json()).master_sha256,sha);
 });
 
 

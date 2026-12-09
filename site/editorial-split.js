@@ -8,17 +8,20 @@
     a.naturalWidth===b.naturalWidth&&a.naturalHeight===b.naturalHeight);
   const byId=(root,id)=>root.querySelector("#"+id);
 
-  function create(root) {
+  function create(root, options={}) {
     if(!root)throw Error("editorial_split_root_missing");
-    const canvas=byId(root,"intake-split-canvas");
-    const viewport=byId(root,"intake-split-viewport");
-    const range=byId(root,"intake-split-range");
-    const handle=byId(root,"intake-split-handle");
-    const percent=byId(root,"intake-split-percent");
-    const notice=byId(root,"intake-split-notice");
-    const zoomLabel=byId(root,"intake-split-zoom-label");
-    const nativeSource=byId(root,"intake-split-source-native");
-    const nativeTech=byId(root,"intake-split-tech-native");
+    const prefix=options.prefix||"intake-split";
+    const sourceLabel=options.sourceLabel||"Источник",techLabel=options.techLabel||"Tech Master";
+    const find=id=>byId(root,id.replace("intake-split",prefix));
+    const canvas=find("intake-split-canvas");
+    const viewport=find("intake-split-viewport");
+    const range=find("intake-split-range");
+    const handle=find("intake-split-handle");
+    const percent=find("intake-split-percent");
+    const notice=find("intake-split-notice");
+    const zoomLabel=find("intake-split-zoom-label");
+    const nativeSource=find("intake-split-source-native");
+    const nativeTech=find("intake-split-tech-native");
     const state={
       source:null,tech:null,mode:"split",position:.5,zoom:"fit",
       scale:1,panX:0,panY:0,drag:null,ready:false,aligned:false,
@@ -46,7 +49,7 @@
     function dimensionsText(){
       if(!state.ready)return "";
       const a=state.source,b=state.tech;
-      return "Источник "+a.naturalWidth+"×"+a.naturalHeight+" · Tech Master "+
+      return sourceLabel+" "+a.naturalWidth+"×"+a.naturalHeight+" · "+techLabel+" "+
         b.naturalWidth+"×"+b.naturalHeight;
     }
     function renderToolbar() {
@@ -67,7 +70,7 @@
         " · "+dimensionsText();
       notice.textContent=state.aligned?
         "Пиксельное совмещение без изменения геометрии. Перетащите разделитель; Shift+перетаскивание — панорама, Ctrl+колесо — масштаб.":
-        "Размеры исходника и Tech Master различаются. Точный сплит заблокирован; сравнивайте отдельно, не подтверждая совмещение.";
+        "Размеры изображений различаются. Точный сплит заблокирован; сравнивайте отдельно, не подтверждая совмещение.";
     }
     function drawImage(img,x,y,w,h){
       context.drawImage(img,x,y,w,h);
@@ -194,11 +197,11 @@
     else global.addEventListener("resize",onResize);
     buttons.forEach(b=>b.addEventListener("click",()=>setMode(b.dataset.intakeMode)));
     range.addEventListener("input",()=>setPosition(Number(range.value)/100));
-    byId(root,"intake-split-fit").addEventListener("click",()=>setZoom("fit"));
-    byId(root,"intake-split-native").addEventListener("click",()=>setZoom("native"));
-    byId(root,"intake-split-minus").addEventListener("click",()=>setZoom(.8));
-    byId(root,"intake-split-plus").addEventListener("click",()=>setZoom(1.25));
-    const full=byId(root,"intake-split-fullscreen");
+    find("intake-split-fit").addEventListener("click",()=>setZoom("fit"));
+    find("intake-split-native").addEventListener("click",()=>setZoom("native"));
+    find("intake-split-minus").addEventListener("click",()=>setZoom(.8));
+    find("intake-split-plus").addEventListener("click",()=>setZoom(1.25));
+    const full=find("intake-split-fullscreen");
     full.addEventListener("click",()=>{
       if(document.fullscreenElement===root)document.exitFullscreen?.();
       else root.requestFullscreen?.().catch(()=>{notice.textContent="Полный экран недоступен в этом браузере";});

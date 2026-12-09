@@ -4,7 +4,7 @@ import {readFileSync} from "node:fs";
 import {runInNewContext,Script} from "node:vm";
 const html=readFileSync("site/editorial-photo.html","utf8");
 const src=readFileSync("site/editorial-split.js","utf8");
-function getFixture(){
+function getFixture(prefix="intake-split"){
  const elements=new Map(),buttons=[];
  function element(id){
   if(elements.has(id))return elements.get(id);
@@ -20,14 +20,14 @@ function getFixture(){
   };
   elements.set(id,el);return el;
  }
- const root=element("intake-split-viewer");
+ const root=element(prefix+"-viewer");
  for(const mode of ["source","tech","split"]){
   const btn=element("mode-"+mode);btn.dataset.intakeMode=mode;buttons.push(btn);
  }
  root.querySelector=s=>element(s.slice(1));
  root.querySelectorAll=s=>s==="[data-intake-mode]"?buttons:[];
  root.requestFullscreen=async()=>{};
- const canvas=element("intake-split-canvas");
+ const canvas=element(prefix+"-canvas");
  const calls={drawImage:0,clip:0,moveTo:[],lineTo:[]};
  canvas.getContext=()=>({
   setTransform:()=>{},fillRect:()=>{},save:()=>{},restore:()=>{},
@@ -49,7 +49,7 @@ function getFixture(){
   }
  }
  runInNewContext(src,{window:win,Image:TestImage,document:doc,Error,Math,Number,String,Promise,Uint8Array});
- const viewer=win.MG4KEditorialSplit.create(root);
+ const viewer=win.MG4KEditorialSplit.create(root,prefix==="intake-split"?{}:{prefix,sourceLabel:"До заполнения",techLabel:"После заполнения"});
  return {viewer,win,root,canvas,buttons,calls,elements,element};
 }
 test("inline current-photo split uses one pixel coordinate space and three modes",async()=>{
@@ -119,4 +119,19 @@ test("current QA UI has split tabs, native fullscreen, honest preview and unchan
  assert.doesNotMatch(src,/OpenRouter|fetch\(|paid|post\(/i);
  const scripts=[...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].map(x=>x[1]);
  scripts.forEach(s=>new Script(s));
+});
+
+test("Canvas Fill uses independent aligned Split and gates approval on the decoded pair",async()=>{
+ const f=getFixture("intake-canvas-split");
+ assert.equal(await f.viewer.setImages({sourceUrl:"before",techUrl:"after"}),true);
+ assert.equal(f.viewer.getState().mode,"split");
+ f.viewer.setPosition(.65);assert.equal(f.element("intake-canvas-split-range").value,"65");
+ assert.match(f.element("intake-canvas-split-zoom-label").textContent,/До заполнения.*После заполнения/);
+ assert.equal(await f.viewer.setImages({sourceUrl:"before",techUrl:"odd-after"}),true);
+ assert.equal(f.viewer.getState().aligned,false);
+ assert.ok(html.includes('id="intake-canvas-split-viewer"'));
+ assert.ok(!html.includes('id="intake-canvas-compare"'));
+ assert.match(html,/canvasSplitReady\(\).*intake-canvas-seam/);
+ assert.match(html,/fetch\(base\+"\/job\/preview"\+query,opts\)/);
+ assert.match(html,/fetch\(base\+"\/job\/canvas-preview"\+query,opts\)/);
 });
