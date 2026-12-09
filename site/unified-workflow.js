@@ -25,14 +25,16 @@ const meter=document.createElement("progress");meter.id="studio-progress";meter.
 const percent=document.createElement("output");percent.id="studio-percent";percent.hidden=true;
 status.append(guide,tag,detail,meter,percent);
 const KEY="mg4k.unified.stage.v1";
-let importing=false,activeStage="tech",stage=0,scene=null,portrait=false;
+let importing=false,activeStage="tech",stage=0,scene=null,portrait=false,activeTechId="",sourceEpoch=0;
+const currentArtMatches=()=>!!activeTechId&&window.MG4KGetCurrentSource?.()===activeTechId;
+window.MG4KStudioSourceAllowed=id=>!!activeTechId&&id===activeTechId;
 function sceneLabel(type){const t=String(type||"").toLowerCase();return /portrait|портрет/.test(t)?"Портрет":/arch|interior|building/.test(t)?"Архитектура":/product|food|object/.test(t)?"Предметы":t?"Сцена":""}
 function updateStage(i,{message="",progress=null,indeterminate=false,guideText=null}={}){
  stage=i;
  nav.querySelectorAll(".workflow-step").forEach((el,j)=>{
   el.classList.toggle("ready",j<i);el.classList.toggle("active",j===i);
   if(j===i)el.setAttribute("aria-current","step");else el.removeAttribute("aria-current");
-  el.disabled=!(j<=1||(j===2&&!!window.MG4KGetCurrentSource?.()));
+  el.disabled=!(j<=1||(j===2&&currentArtMatches()));
  });
  guide.textContent=guideText||hints[i];tag.textContent=i>=2&&scene?(portrait?"Портрет · защита лица":sceneLabel(scene)):"";tag.hidden=!tag.textContent;
  detail.textContent=message;detail.hidden=!message;
@@ -63,9 +65,10 @@ function save(stage,id){try{sessionStorage.setItem(KEY,JSON.stringify({stage,id:
 function showTech(){
  activeStage="tech";shell.classList.add("unified-tech-active");section.hidden=false;
  if(!frame.getAttribute("src"))frame.src="/editorial-photo.html?embedded=1";
- updateStage(0);save("tech",window.MG4KGetCurrentSource?.());
+ updateStage(activeTechId?1:0);save("tech",activeTechId);
 }
 function showArt(){
+ if(!currentArtMatches())return;
  activeStage="art";shell.classList.remove("unified-tech-active");section.hidden=true;syncArt();
  save("art",window.MG4KGetCurrentSource?.());
 }
@@ -82,13 +85,16 @@ window.addEventListener("mg4k-studio-status",event=>{
 });
 nav.addEventListener("click",event=>{
  const button=event.target.closest("[data-step]");if(!button)return;
- if(Number(button.dataset.step)<=1)showTech();else if(Number(button.dataset.step)===2&&window.MG4KGetCurrentSource?.())showArt();
+ if(Number(button.dataset.step)<=1)showTech();else if(Number(button.dataset.step)===2&&currentArtMatches())showArt();
 });
 async function handoff(id){
- if(importing||!(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)))return;
+ if(importing||id!==activeTechId||!(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)))return;
+ const epoch=sourceEpoch;
+ const isCurrent=()=>epoch===sourceEpoch&&id===activeTechId;
  importing=true;updateStage(1,{message:"Передаю утверждённый мастер…"});
  try{
   await window.MG4KUiReady;
+  if(!isCurrent())return;
   const token=JSON.parse(localStorage.getItem("mg4k-editorial-job-access-v1")||"{}")[id]?.token||"";
   if(!/^[a-f0-9]{64}$/.test(token))throw Error("Нет доступа к TECH MASTER");
   const headers={"x-editorial-job-token":token},query="?job="+encodeURIComponent(id);
@@ -99,14 +105,23 @@ async function handoff(id){
   if(!response.ok||response.headers.get("x-editorial-master-sha256")!==data.master_sha256)throw Error("Утверждённое изображение недоступно");
   const blob=await response.blob();if(blob.type!=="image/jpeg")throw Error("Неверный формат изображения");
   const file=new File([blob],String(data.filename||"source").replace(/\.[^.]+$/,"")+"_TECH_APPROVED.jpg",{type:"image/jpeg"});
+  if(!isCurrent())return;
   window.MG4KImportEditorial(file,{jobId:id,token,masterSHA:data.master_sha256});showArt();
- }catch(error){if(activeStage!=="tech")showTech();updateStage(1,{message:"Передача остановлена: "+String(error?.message||error)});}
- finally{importing=false}
+ }catch(error){if(isCurrent()){if(activeStage!=="tech")showTech();updateStage(1,{message:"Передача остановлена: "+String(error?.message||error)});}}
+ finally{if(isCurrent())importing=false}
 }
 window.addEventListener("message",event=>{
  if(event.origin!==location.origin||event.source!==frame.contentWindow)return;
+ if(event.data?.type==="MG4K_TECH_NEW_SOURCE"){
+  sourceEpoch++;activeTechId="";importing=false;scene=null;portrait=false;previous=null;showTech();return;
+ }
  if(event.data?.type==="MG4K_TECH_APPROVED"){handoff(String(event.data.jobId||""));return;}
- if(event.data?.type==="MG4K_TECH_STATE"&&activeStage==="tech"&&!importing){const d=event.data;updateStage(d.jobId?1:0,{message:d.error||"",guideText:d.label||null,progress:typeof d.progress==="number"?d.progress:null,indeterminate:d.indeterminate===true});}
+ if(event.data?.type==="MG4K_TECH_STATE"){
+  const d=event.data,id=String(d.jobId||"");
+  if(id!==activeTechId){sourceEpoch++;activeTechId=id;importing=false;scene=null;portrait=false;showTech();}
+  if(activeStage==="tech"&&!importing)updateStage(id?1:0,{message:d.error||"",guideText:d.label||null,progress:typeof d.progress==="number"?d.progress:null,indeterminate:d.indeterminate===true});
+  if(previous?.stage==="art"&&previous.id===id&&d.status==="MG4K_MASTER_IMPORTED"){previous=null;handoff(id);}
+ }
 });
 document.addEventListener("click",event=>{
  const a=event.target.closest("a");if(!a)return;const url=new URL(a.href,location.href);
@@ -114,5 +129,5 @@ document.addEventListener("click",event=>{
 });
 let previous=null;try{previous=JSON.parse(sessionStorage.getItem(KEY)||"null");}catch{}
 showTech();
-if(previous?.stage==="art"&&previous.id)handoff(previous.id);
+// Resume art only after the iframe confirms the same active TECH job.
 })();
