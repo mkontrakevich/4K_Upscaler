@@ -51,6 +51,18 @@ async function owned(request,env,url,authorizeSession,id) {
 
 // Only a trusted technical processor with R2 write access can publish QA evidence.
 // Uploading a JPEG does not manufacture a 16-bit RAW-derived technical master.
+function fullExtentProof(p){
+ const c=p?.canvas_review;
+ return p?.canvas_policy_version===3&&p.crop_area_fraction===0&&
+   Number.isFinite(p.invalid_border_fraction)&&p.invalid_border_fraction>0&&p.invalid_border_fraction<=.45&&
+   c?.status==="BACKGROUND_FILLED"&&c.source_extent_preserved===true&&
+   c.source_crop_fraction===0&&c.blank_pixels_excluded_from_geometry_QA===true&&c.generative_fill===false&&
+   c.background_fraction===p.invalid_border_fraction&&JSON.stringify(c.background_rgb16)==="[32768,32768,32768]"&&
+   SHA.test(c.valid_mask_sha256||"")&&Array.isArray(p.homography)&&p.homography.length===3&&
+   p.homography.every(r=>Array.isArray(r)&&r.length===3&&r.every(Number.isFinite))&&
+   Array.isArray(c.projected_source_corners_norm)&&c.projected_source_corners_norm.length===4&&
+   c.projected_source_corners_norm.every(r=>Array.isArray(r)&&r.length===2&&r.every(x=>Number.isFinite(x)&&x>=0&&x<=1));
+}
 async function verifiedTech(env,job) {
   const proof=await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"technical/qa.json"));
   if(!proof)return null;
@@ -140,7 +152,7 @@ async function verifiedTech(env,job) {
        Math.abs(ag.vertical_residual_after_deg)>=Math.abs(ag.vertical_residual_before_deg)*.40||
        !Number.isFinite(ag?.crop_area_fraction)||ag.crop_area_fraction<0||ag.crop_area_fraction>.15||
        !Number.isFinite(ag?.lost_salient_edge_fraction)||ag.lost_salient_edge_fraction>.055||
-       ag?.invalid_border_fraction!==0||
+       (ag?.invalid_border_fraction!==0&&!fullExtentProof(ag))||
        !Number.isFinite(ag?.changed_mean_absolute_fraction)||
        ag.changed_mean_absolute_fraction<.003||
        !Array.isArray(ag?.operations)||ag.operations.length===0
@@ -222,7 +234,7 @@ async function verifiedTech(env,job) {
         (job.correction_plan.anchor_mode==="AUTO_FRONT"&&(q.correction?.anchor_mode!=="AUTO_FRONT"||q.correction?.correction_class!=="AUTO_INFERRED_PROJECTIVE"||!q.correction?.automatic_anchor_evidence?.residual_QA))||
        (geom&&(q.correction?.perspective_corrected!==true||
                q.correction?.off_plane_geometry_review_required!==true||
-               q.correction?.invalid_border_fraction>.001||
+               (q.correction?.invalid_border_fraction>.001&&!fullExtentProof(q.correction))||
                !Number.isFinite(q.correction?.max_normalized_displacement)||
                q.correction.max_normalized_displacement>.18))||
        q.correction?.generative_processing!==false
@@ -271,6 +283,7 @@ async function decision(env,id) {
 // The approved canvas result is a separate immutable output, never a rewrite of TECH.
 function finalMaster(job,q,canvas){
   if(!q)return null;
+  if(!canvas&&[q.correction,q.auto_vertical_perspective_correction,q.auto_geometry_correction].some(fullExtentProof))return null;
   if(!canvas)return {...q,output_kind:"TECH_MASTER",handoff_record:"handoff.json",preview_key:key(job.job_id,"technical/fullres-preview.jpg")};
   if(canvas.can_download!==true||canvas.decision!=="APPROVED"||canvas.master_sha256!==q.master_sha256||!canvas.proof)return null;
   const p=canvas.proof,folder="canvas-fill/"+canvas.run_id+"/";
@@ -446,8 +459,8 @@ function state(job,a) {
       perspective_residual_deg:a.q?.auto_vertical_perspective_correction?.vertical_residual_after_deg??null,
       perspective_status:a.q?.auto_vertical_perspective_correction?.status||"NOT_PERFORMED",
       perspective_reason:a.q?.auto_vertical_perspective_correction?.reason||null,
-      frontality_review:a.q?.auto_vertical_perspective_correction?.frontality_review||null,
-      canvas_review:a.q?.auto_vertical_perspective_correction?.canvas_review||null,
+      frontality_review:a.q?.correction?.perspective_corrected===true?{status:"APPLIED",intent:"FRONT_CANDIDATE",evidence:a.q.correction.automatic_anchor_evidence?.residual_QA||null}:a.q?.auto_vertical_perspective_correction?.frontality_review||null,
+      canvas_review:[a.q?.correction,a.q?.auto_vertical_perspective_correction,a.q?.auto_geometry_correction].find(x=>x?.canvas_review?.status==="BACKGROUND_FILLED")?.canvas_review||null,
       correction_applied:a.q?.auto_geometry_correction?.status==="APPLIED",
       correction_status:a.q?.auto_geometry_correction?.status||"NOT_PERFORMED",
       roll_correction_deg:a.q?.auto_geometry_correction?.camera_roll_correction_deg??null,
@@ -819,7 +832,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     if(a.revision)return json({error:"revision_already_created",job_id:a.revision.job_id},409);
     let input;try{input=await request.json()}catch{return json({error:"invalid_geometry_input"},400)}
     const automatic=input?.anchor_mode==="AUTO_FRONT";
-    if(automatic&&effectiveGeometryIntent(a.q)!=="FRONT_CANDIDATE")return json({error:"frontality_not_confirmed",message:"Фронтальная плоскость не подтверждена. Используйте повторную коррекцию с сохранением ракурса."},409);
+    if(automatic&&effectiveGeometryIntent(a.q)!=="FRONT_CANDIDATE"&&input.dominant_facade_confirmed!==true)return json({error:"frontality_not_confirmed",message:"Фронтальная плоскость не подтверждена. Используйте повторную коррекцию с сохранением ракурса."},409);
     if(automatic?input.frontality_requested!==true:input?.facade_assumption_confirmed!==true)
       return json({error:automatic?"explicit_frontality_request_required":"rectangular_planar_facade_confirmation_required"},422);
     if(firstGeometryReturn&&(
@@ -874,7 +887,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       categories:["geometry"],HDR_allowed:false,
       geometry_transform:"CONTROLLED_PROJECTIVE_WARP",
       allowed_algorithm:automatic?"AUTO_INFERRED_FACADE_HOMOGRAPHY":"HUMAN_ANCHORED_FACADE_HOMOGRAPHY",
-      ...(automatic?{anchor_mode:"AUTO_FRONT",frontality_requested:true}:{source_quad_norm:pts.map(p=>p.map(x=>Math.round(x*1e7)/1e7)),facade_assumption_confirmed:true}),
+      ...(automatic?{anchor_mode:"AUTO_FRONT",frontality_requested:true,dominant_facade_confirmed:input.dominant_facade_confirmed===true}:{source_quad_norm:pts.map(p=>p.map(x=>Math.round(x*1e7)/1e7)),facade_assumption_confirmed:true}),
       no_outpainting:true,human_approval_required:true,
       source_dimensions:[a.q.width,a.q.height]};
     const child=await createEditorialIntakeJob(env,{id:job.owner_session_id},{

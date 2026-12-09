@@ -233,11 +233,14 @@ def apply(rgb16, analysis):
         base["reason"] = "GEOMETRY_ANALYSIS_UNAVAILABLE"
         return rgb16, base
 
+    before = analysis.get("verticals") or {}
+    upright=(before.get("status")=="NO_CHANGE_NEEDED" and abs(before.get("median_tilt_deg") or 0)<=.45 and before.get("weighted_mad_deg",999)<=.65)
     vp, evidence = _vertical_vp(analysis)
     base["evidence"] = evidence
-    if vp is None:
+    if vp is None and not upright:
         base["reason"] = evidence.get("reason", "VERTICAL_VP_UNAVAILABLE")
         return rgb16, base
+    if vp is None:vp=(.5,20.)
 
     # A distant VP means weak convergence, NOT an upright camera. Use the
     # actual measured pixel-space tilt and spread before accepting identity.
@@ -249,9 +252,16 @@ def apply(rgb16, analysis):
     base["evidence"]["remote_vp"] = remote
     base["evidence"]["measured_tilt_deg"] = tilt
     base["evidence"]["measured_mad_deg"] = mad
-    if remote and before.get("status") == "NO_CHANGE_NEEDED" and isinstance(tilt,(int,float)) and isinstance(mad,(int,float)) and abs(tilt)<=0.45 and mad<=0.65:
-        base.update({"status": "NO_CHANGE_NEEDED", "reason": "VERTICALS_ALREADY_EFFECTIVELY_PARALLEL"})
-        return rgb16, base
+    horizontal_only=upright and remote
+    if horizontal_only:
+        _,front=_front_horizontal_model(analysis,w,h)
+        base["frontality_review"]=front
+        if front.get("status") in ("NOT_APPLICABLE","NO_CHANGE_NEEDED"):
+            base.update(status="NO_CHANGE_NEEDED",reason="VERTICALS_ALREADY_EFFECTIVELY_PARALLEL")
+            return rgb16,base
+        if front.get("status")=="HOLD":
+            base.update(reason="FRONT_HORIZONTAL_EVIDENCE_HOLD")
+            return rgb16,base
     # Raw tilt dispersion may itself be evidence of perspective, so an
     # independently supported VP can rescue a roll-only HOLD. Require
     # spatial support and stronger VP agreement rather than relaxing roll QA.
@@ -263,7 +273,7 @@ def apply(rgb16, analysis):
         base["reason"] = "REMOTE_VP_VERTICAL_MEASUREMENTS_UNCERTAIN"
         return rgb16, base
 
-    hbase, reason = _pixel_homography(w, h, vp)
+    hbase, reason = (np.eye(3),None) if horizontal_only else _pixel_homography(w, h, vp)
     if hbase is None:
         base["reason"] = reason
         return rgb16, base
@@ -271,45 +281,13 @@ def apply(rgb16, analysis):
     diag = math.hypot(w, h)
     corners = np.float32([[[0, 0]], [[w - 1, 0]], [[w - 1, h - 1]], [[0, h - 1]]])
 
-    def choose_candidate(base_h, prior_zoom=1.0):
-        # Coarse-to-fine validity keeps the full-resolution path deterministic
-        # while avoiding dozens of large temporary masks.
-        sw, sh = max(320, round(w * min(1.0, 900 / max(w, h)))), max(240, round(h * min(1.0, 900 / max(w, h))))
-        sx, sy = sw / w, sh / h
-        S = np.array([[sx, 0, 0], [0, sy, 0], [0, 0, 1]], dtype=np.float64)
-        Si = np.linalg.inv(S)
-        chosen_local = None
-        for zoom_local in np.linspace(1.0, MAX_ZOOM/prior_zoom, 41):
-            z = np.array([[zoom_local, 0, (1 - zoom_local) * (w - 1) * 0.5],
-                          [0, zoom_local, (1 - zoom_local) * (h - 1) * 0.5],
-                          [0, 0, 1]], dtype=np.float64)
-            H_local = z @ base_h
-            Hs = S @ H_local @ Si
-            mask_small = cv2.warpPerspective(np.ones((sh, sw), np.uint8), Hs, (sw, sh),
-                                             flags=cv2.INTER_NEAREST,
-                                             borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-            invalid_small = 1.0 - float(np.mean(mask_small))
-            if invalid_small > 0.0015:
-                continue
-            moved = cv2.perspectiveTransform(corners, H_local).reshape(-1, 2)
-            drift_local = float(np.max(np.linalg.norm(moved - corners.reshape(-1, 2), axis=1)) / diag)
-            total_zoom=float(zoom_local)*prior_zoom
-            crop_local = 1.0 - 1.0 / (total_zoom ** 2)
-            if drift_local > MAX_CORNER_DRIFT or crop_local > MAX_CROP_FRACTION:
-                continue
-            mask = cv2.warpPerspective(np.ones((h, w), np.uint8), H_local, (w, h),
-                                       flags=cv2.INTER_NEAREST,
-                                       borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-            invalid_local = 1.0 - float(np.mean(mask))
-            if invalid_local <= 0.00002:
-                chosen_local = (H_local, total_zoom, invalid_local, drift_local, crop_local)
-                break
-        return chosen_local
-
     def fit_canvas(base_h):
         # Preserve the entire transformed quadrilateral within the original
         # output dimensions. Uniform fit/translation never changes angles.
         # No content synthesis, reflection or artificial extension of edges.
+        flat=corners.reshape(-1,2).astype(np.float64)
+        den=flat@base_h[2,:2]+base_h[2,2]
+        if np.min(np.abs(den))<1e-6 or np.min(den)*np.max(den)<=0:return None
         moved=cv2.perspectiveTransform(corners,base_h).reshape(-1,2).astype(np.float64)
         if not np.all(np.isfinite(moved)):
             return None
@@ -336,7 +314,7 @@ def apply(rgb16, analysis):
         padded=blank>.00002
         # Explicit gray padding is not original scene content.
         image=cv2.warpPerspective(rgb16,matrix,(w,h),flags=cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_CONSTANT,borderValue=BACKGROUND_RGB16 if padded else (0,0,0))
+            borderMode=cv2.BORDER_REPLICATE)
         mask=None
         if padded:
             mask=cv2.warpPerspective(np.ones((h,w),np.uint8),matrix,(w,h),
@@ -344,13 +322,11 @@ def apply(rgb16, analysis):
             image[mask==0]=BACKGROUND_RGB16
         return image,mask
 
-    chosen = choose_candidate(hbase)
+    chosen=fit_canvas(hbase)
     if chosen is None:
-        chosen=fit_canvas(hbase)
-        if chosen is None:
-            base["reason"] = "VERTICAL_PERSPECTIVE_SAFE_CROP_AND_CANVAS_LIMIT"
-            base["canvas_review"]={"status":"HOLD","reason":"SAFE_CROP_AND_FULL_EXTENT_FIT_FAILED"}
-            return rgb16, base
+        base["reason"]="VERTICAL_PERSPECTIVE_FULL_EXTENT_CANVAS_LIMIT"
+        base["canvas_review"]={"status":"HOLD","reason":"FULL_EXTENT_FIT_FAILED"}
+        return rgb16,base
 
     H, zoom, invalid, drift, crop = chosen
     corrected,valid_mask=render(chosen)
@@ -376,7 +352,7 @@ def apply(rgb16, analysis):
         # preserving y and avoiding the extra crop of a second rotation.
         Sh = np.array([[1, -shear, 0], [0, 1, 0], [0, 0, 1]], dtype=np.float64)
         A = C2i @ Sh @ C2
-        refined = fit_canvas(A@hbase) if invalid>.00002 else (choose_candidate(A@hbase) or fit_canvas(A@hbase))
+        refined = fit_canvas(A@hbase)
         if refined is not None:
             H2, zoom2, invalid2, drift2, crop2 = refined
             corrected2,mask2=render(refined)
@@ -420,7 +396,7 @@ def apply(rgb16, analysis):
     front_review={**front_before,"before":front_before,"after":None}
     frontal_applied=False
     if front_matrix is not None:
-        chosen_front=fit_canvas(front_matrix@H) if invalid>.00002 else (choose_candidate(front_matrix@H,zoom) or fit_canvas(front_matrix@H))
+        chosen_front=fit_canvas(front_matrix@H)
         if chosen_front is None:
             front_review.update(status="HOLD",reason="FRONT_CROP_OR_DRIFT_LIMIT")
         else:
@@ -445,14 +421,18 @@ def apply(rgb16, analysis):
             else:
                 front_review.update(status="HOLD",reason="FRONT_RESIDUAL_QA_FAILED")
     base["frontality_review"]=front_review
+    if horizontal_only and not frontal_applied:
+        base["reason"]="FRONT_RESIDUAL_QA_FAILED"
+        return rgb16,base
     padded=invalid>.00002
     base["canvas_policy_version"]=CANVAS_POLICY_VERSION
     base["canvas_review"]={
         "status":"BACKGROUND_FILLED" if padded else "CROP_WITHIN_LIMIT",
-        "reason":"CROP_OR_DRIFT_LIMIT_REQUIRES_FULL_EXTENT_FIT" if padded else None,
+        "reason":"FULL_EXTENT_NO_CROP" if padded else None,
+        "source_crop_fraction":0.0,
         "background_fraction":round(invalid,8) if padded else 0.0,
         "background_rgb16":list(BACKGROUND_RGB16) if padded else None,
-        "source_extent_preserved":padded,
+        "source_extent_preserved":True,
         "blank_pixels_excluded_from_geometry_QA":padded,
         "generative_fill":False,
         "valid_mask_sha256":hashlib.sha256(valid_mask.tobytes()).hexdigest() if padded and valid_mask is not None else None,

@@ -133,7 +133,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         report("optics_correction", 35)
         try:
             from editorial_auto_optics import apply as auto_optics_apply
-            rgb16, auto_optics = auto_optics_apply(rgb16, source, source_kind, source_metadata)
+            rgb16, auto_optics = auto_optics_apply(rgb16, source, source_kind, source_metadata, preserve_extent=True)
         except Exception as error:
             auto_optics = {
                 "schema":1, "engine":"AUTO_PROFILED_OPTICS_V1", "status":"HOLD",
@@ -159,16 +159,19 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
     if correction_plan is None or automatic_front:
         report("geometry_correction", 55)
         from editorial_auto_roll_correction import apply as auto_roll
-        rgb16, auto_geometry = auto_roll(rgb16, scene_analysis)
-
-        # Re-measure after roll before solving vertical camera perspective.
-        try:
-            post_roll_analysis = analyze(rgb16)
-        except Exception:
-            post_roll_analysis = scene_analysis
+        from editorial_auto_roll_correction import _evidence as roll_evidence
+        auto_geometry=roll_evidence("HOLD","SINGLE_SPATIAL_WARP_POLICY",scene_analysis)
+        # Solve the projective transform first on the unpadded frame.
+        # Explicit facade correction below must not warp an already padded raster.
+        post_roll_analysis=scene_analysis
         try:
             from editorial_auto_vertical_perspective import apply as auto_vertical
-            rgb16, auto_perspective = auto_vertical(rgb16, post_roll_analysis)
+            if automatic_front:
+                auto_perspective={"status":"HOLD","reason":"EXPLICIT_FACADE_SINGLE_WARP"}
+            else:
+                rgb16, auto_perspective = auto_vertical(rgb16, post_roll_analysis)
+                if auto_perspective.get("status")!="APPLIED" and (auto_perspective.get("frontality_review") or {}).get("status")!="HOLD":
+                    rgb16,auto_geometry=auto_roll(rgb16,scene_analysis)
         except Exception as error:
             auto_perspective = {
                 "schema":1, "engine":"AUTO_VERTICAL_PERSPECTIVE_V1", "status":"HOLD",
@@ -202,8 +205,10 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
     try:
         from editorial_plumb_line_guard import review_image
         mask=None
-        if not correction and auto_perspective and (auto_perspective.get("canvas_review") or {}).get("status")=="BACKGROUND_FILLED":
-            mask=cv2.warpPerspective(np.ones((height,width),np.uint8),np.asarray(auto_perspective["homography"],float),(width,height),flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=0)
+        spatial=next((x for x in (correction,auto_perspective,auto_geometry) if x and (x.get("canvas_review") or {}).get("status")=="BACKGROUND_FILLED"),None)
+        if spatial:
+            mask=cv2.warpPerspective(np.ones((height,width),np.uint8),np.asarray(spatial["homography"],float),(width,height),flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=0)
+            rgb16[mask==0]=32768
         final_plumb=review_image(rgb16,mask)
     except Exception as error:
         final_plumb["reason"]="FINAL_PLUMB_LINE_ENGINE_FAILED_"+type(error).__name__
