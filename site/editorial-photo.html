@@ -991,7 +991,7 @@ function setIntake(data){
  e("intake-geometry-first").hidden=!data.can_auto_geometry_reprocess||data.frontal_rework_available===true;
  e("intake-geometry-start").disabled=intakeBusy||!data.can_auto_geometry_reprocess;
  e("intake-geometry-start").textContent="Повторить коррекцию с сохранением ракурса";
- e("intake-rework-action").hidden=data.can_geometry_rework!==true||(data.can_auto_geometry_reprocess===true&&!data.frontal_rework_available);
+ e("intake-rework-action").hidden=data.can_geometry_rework!==true;
  e("intake-geometry-panel").hidden=true; // legacy UI is inaccessible
  const autoButton=e("intake-auto-rework");
  autoButton.disabled=intakeBusy||!data.can_auto_rework;
