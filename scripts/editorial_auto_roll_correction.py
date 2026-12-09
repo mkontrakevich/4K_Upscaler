@@ -7,11 +7,12 @@ HOLD is better than trimming important architecture at the image boundaries.
 """
 from __future__ import annotations
 import math
+import hashlib
 import cv2
 import numpy as np
 
 ENGINE="AUTO_CAMERA_ROLL_SAFE_CROP_V1"
-MAX_PIXELS=16_000_000
+MAX_PIXELS=50_000_000
 MAX_ROLL_DEG=3.25
 MAX_CROP_FRACTION=.15
 MAX_LOST_EDGES=.055
@@ -73,10 +74,8 @@ def apply(rgb16, analysis):
     ratio=max(w/h,h/w)
     # Zoom-to-fill prevents invented black corners; output retains original
     # dimensions/aspect. This is geometric cropping, NOT semantic composition.
-    zoom=math.cos(rad)+ratio*abs(math.sin(rad))+.003
-    removed=1-1/(zoom*zoom)
-    if removed>MAX_CROP_FRACTION or zoom>1.085:
-        return rgb16,_evidence("HOLD","AUTO_CROP_TOO_LARGE_FOR_PROTECTED_SCENE",analysis)
+    zoom=min((w-5)/(abs(math.cos(rad))*(w-1)+abs(math.sin(rad))*(h-1)),(h-5)/(abs(math.cos(rad))*(h-1)+abs(math.sin(rad))*(w-1)),1.)
+    removed=0.0
     # Evidence from actual original pixels: reject if the rotation would remove
     # a substantial share of meaningful high-contrast edges at the boundaries.
     scale=min(1.,900/max(w,h))
@@ -100,12 +99,13 @@ def apply(rgb16, analysis):
     valid=cv2.warpAffine(np.ones((h,w),np.uint8),m,(w,h),
         flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=0)
     invalid=1-float(np.mean(valid))
-    if invalid>0:
-        return rgb16,_evidence("HOLD","ROTATION_WOULD_CREATE_EMPTY_BORDERS",analysis)
+    if invalid>.45:
+        return rgb16,_evidence("HOLD","FULL_EXTENT_CANVAS_LIMIT",analysis)
     corrected=cv2.warpAffine(rgb16,m,(w,h),flags=cv2.INTER_LINEAR,
-                            borderMode=cv2.BORDER_CONSTANT,borderValue=(0,0,0))
+                            borderMode=cv2.BORDER_REPLICATE)
+    corrected[valid==0]=32768
     from editorial_auto_perspective_analysis import analyze
-    after=analyze(corrected)
+    after=analyze(corrected,valid)
     vv=after.get("verticals") or {}
     residual=vv.get("median_tilt_deg")
     if (not isinstance(residual,(int,float)) or
@@ -128,16 +128,20 @@ def apply(rgb16, analysis):
         "geometry_transform":"AUTO_CAMERA_ROLL_CORRECTION",
         "vertical_residual_after_deg":round(float(residual),5),
         "camera_roll_correction_deg":round(float(angle),5),
-        "crop_zoom":round(float(zoom),6),
+        "crop_zoom":1.0,
+        "canvas_fit_scale":float(zoom),
         "crop_area_fraction":round(float(removed),7),
         "lost_salient_edge_fraction":round(float(lost_edges),7),
-        "invalid_border_fraction":round(float(invalid),7),
+        "invalid_border_fraction":round(float(invalid),8),
+        "canvas_policy_version":3,
+        "homography":np.vstack([m,[0.,0.,1.]]).tolist(),
+        "canvas_review":{"status":"BACKGROUND_FILLED","reason":"FULL_EXTENT_NO_CROP","source_crop_fraction":0.0,"source_extent_preserved":True,"blank_pixels_excluded_from_geometry_QA":True,"generative_fill":False,"background_fraction":round(float(invalid),8),"background_rgb16":[32768,32768,32768],"valid_mask_sha256":hashlib.sha256(valid.tobytes()).hexdigest(),"projected_source_corners_norm":(cv2.transform(np.float64([[[0,0]],[[w-1,0]],[[w-1,h-1]],[[0,h-1]]]),m).reshape(-1,2)/[w-1,h-1]).tolist()},
         "changed_mean_absolute_fraction":round(changed,7),
         "vertical_lines_after":after.get("vertical_inlier_count"),
         "horizontal_residual_before_deg":hb,"horizontal_residual_after_deg":ha,
         "affine_matrix":[[round(float(c),9) for c in row] for row in m],
         "operations":[{"op":"AUTOMATIC_CAMERA_ROLL_LEVEL","angle_deg":round(float(angle),5),
-                       "geometric_crop_zoom":round(float(zoom),6),
+                       "geometric_crop_zoom":1.0,"canvas_mode":"FULL_EXTENT_NEUTRAL_BACKGROUND",
                        "interpolation":"LINEAR"}]
     })
     return corrected,result
