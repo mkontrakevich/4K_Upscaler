@@ -1426,12 +1426,35 @@ if(document.documentElement.classList.contains("mg4k-embedded"))document.addEven
   event.preventDefault();window.parent.postMessage({type:"MG4K_TECH_APPROVED",jobId:intakeId},location.origin);
 });
 function say(s){e("report").textContent=typeof s==="string"?s:JSON.stringify(s,(key,value)=>/token|authorization|secret|api[_-]?key|password/i.test(key)?"[REDACTED]":value,2)}
+let sessionStarting=null;
+function sessionFresh(s){return !!(s?.id&&s?.token&&Number.isFinite(s.expiresAt)&&s.expiresAt>Date.now()+30000)}
 async function sessionStart(){
- if(session)return session;
- try{const cached=JSON.parse(sessionStorage.getItem(sessionStore)||"null");if(cached?.id&&cached?.token){session=cached;return session}}catch{}
- const r=await fetch("/api/session/start",{method:"POST"});
- if(!r.ok)throw Error("MG4K session error");
- session=await r.json();sessionStorage.setItem(sessionStore,JSON.stringify(session));return session
+ if(sessionFresh(session))return session;
+ if(sessionStarting)return sessionStarting;
+ sessionStarting=(async()=>{
+  try{const cached=JSON.parse(sessionStorage.getItem(sessionStore)||"null");if(sessionFresh(cached)){session=cached;return session}}catch{}
+  const r=await fetch("/api/session/start",{method:"POST",cache:"no-store"});
+  if(!r.ok)throw Error("Не удалось открыть сессию TECH MASTER");
+  const s=await r.json();
+  if(!s?.id||!s?.token||!Number.isFinite(s.ttl_seconds)||s.ttl_seconds<=0)throw Error("Сервер не подтвердил сессию TECH MASTER");
+  session={...s,expiresAt:Date.now()+s.ttl_seconds*1000};
+  try{sessionStorage.setItem(sessionStore,JSON.stringify(session))}catch{}
+  return session;
+ })();
+ try{return await sessionStarting}finally{sessionStarting=null}
+}
+async function withUploadSession(send){
+ let s=await sessionStart();
+ let response=await send(s);
+ // Only a definitive pre-upload authorization rejection is safe to retry.
+ if(response.status===403){
+  const error=await response.clone().json().catch(()=>null);
+  if(error?.error==="session_required"){
+   if(session?.id===s.id){session=null;try{sessionStorage.removeItem(sessionStore)}catch{}}
+   s=await sessionStart();response=await send(s);
+  }
+ }
+ return response;
 }
 async function health(){const r=await fetch(base+"/health");const h=await r.json();e("status").textContent=h.ok&&h.storage_isolated&&h.technical_workflow_configured?"Tech Master доступен":"Технический контур требует настройки";say(h)}
 function humanBytes(n){
@@ -1500,15 +1523,14 @@ async function openYandexFolder(path="",resetHistory=true){
  const value=e("yandex-url").value.trim();
  if(!/^https:\/\/(?:disk\.yandex\.(?:ru|com)|yadi\.sk)\/(?:d|i)\//i.test(value))
    throw Error("Вставьте публичную ссылку на открытую папку Яндекс Диска.");
- const s=await sessionStart();
  if(resetHistory)yandexHistory=[];
  yandexPublicUrl=value;
  e("yandex-open").disabled=true;e("yandex-status").textContent="Открываю папку…";
  try{
-   const r=await fetch(base+"/yandex/list",{
+   const r=await withUploadSession(s=>fetch(base+"/yandex/list",{
      method:"POST",headers:{"content-type":"application/json","x-session-id":s.id,"x-session-token":s.token},
      body:JSON.stringify({url:value,path:path||""})
-   });
+   }));
    const data=await r.json().catch(()=>({}));
    if(!r.ok)throw Error(data.reason||data.error||"Не удалось открыть папку");
    e("yandex-browser").hidden=false;renderYandexFolder(data);
@@ -1522,11 +1544,10 @@ async function importYandexSelection(){
  e("yandex-import").disabled=true;e("yandex-open").disabled=true;
  e("yandex-status").textContent="Сохраняю оригинал в TECH MASTER…";
  try{
-   const s=await sessionStart();
-   const r=await fetch(base+"/yandex/import",{
+   const r=await withUploadSession(s=>fetch(base+"/yandex/import",{
      method:"POST",headers:{"content-type":"application/json","x-session-id":s.id,"x-session-token":s.token},
      body:JSON.stringify({url,path:selection})
-   });
+   }));
    const data=await r.json().catch(()=>({}));
    if(!r.ok)throw Error(data.reason||data.error||"Не удалось получить оригинал");
    e("yandex-status").textContent="Оригинал сохранён. Следующий шаг — создать TECH MASTER.";
@@ -1552,14 +1573,13 @@ async function upload(){
    e("intake-source-stage").hidden=false;e("intake-source-caption").textContent="Локальное превью · загружается оригинал.";
  }
  try{
- const s=await sessionStart();
  let r;
  if(isRaw){
    e("upload-result").textContent="Проверяю SHA-256 RAW перед загрузкой…";
    const digest=await crypto.subtle.digest("SHA-256",await file.arrayBuffer());
    const sha=hexBytes(digest);
    e("upload-result").textContent="RAW проверен · загружаю в защищённый TECH-контур…";
-   r=await fetch(base+"/upload-raw",{
+   r=await withUploadSession(s=>fetch(base+"/upload-raw",{
      method:"POST",
      headers:{
        "x-session-id":s.id,"x-session-token":s.token,
@@ -1569,13 +1589,13 @@ async function upload(){
        "x-source-filename":encodeURIComponent(file.name)
      },
      body:file
-   });
+   }));
  }else{
    const form=new FormData();form.append("file",file);
-   r=await fetch(base+"/upload",{method:"POST",headers:{"x-session-id":s.id,"x-session-token":s.token},body:form});
+   r=await withUploadSession(s=>fetch(base+"/upload",{method:"POST",headers:{"x-session-id":s.id,"x-session-token":s.token},body:form}));
  }
  const data=await r.json().catch(()=>({error:"invalid_response"}));
- if(!r.ok)throw Error(data.error||JSON.stringify(data));
+ if(!r.ok)throw Error(data.error==="session_required"?"Сессия не подтверждена сервером. Нажмите «Загрузить файл» повторно.":data.error||JSON.stringify(data));
  e("upload-result").textContent=(isRaw?"RAW · ":"")+data.source_key+" · "+String(data.sha256||"").slice(0,16);
  say(data);
  if(!data.job_id)throw Error("Сервер не создал новое задание");
