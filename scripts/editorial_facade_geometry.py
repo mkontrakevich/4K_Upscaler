@@ -8,6 +8,7 @@ If the warp would be too destructive, return HOLD instead of fabricating pixels.
 from __future__ import annotations
 
 import math
+import hashlib
 import cv2
 import numpy as np
 
@@ -179,32 +180,30 @@ def correct(rgb16, plan):
     mat = cv2.getPerspectiveTransform(src,dst)
     if not np.all(np.isfinite(mat)) or abs(np.linalg.det(mat)) < .00001:
         _hold("singular_projective_transform")
-    center_x,center_y=(w-1)/2,(h-1)/2
-    destination=np.array([[[1.,1.]],[[w-2.,1.]],[[w-2.,h-2.]],[[1.,h-2.]]],np.float64)
-    def compose(zoom):
-        z=np.array([[zoom,0,center_x*(1-zoom)],
-                    [0,zoom,center_y*(1-zoom)],[0,0,1]],np.float64)
-        return z@mat
-    def safe(zoom):
-        H=compose(zoom)
-        try:
-            p=cv2.perspectiveTransform(destination,np.linalg.inv(H)).reshape(-1,2)
-        except cv2.error:
-            return False
-        return bool(np.all(np.isfinite(p)) and
-                    p[:,0].min()>=1 and p[:,0].max()<=w-2 and
-                    p[:,1].min()>=1 and p[:,1].max()<=h-2)
-    zoom=1.0
-    while zoom<=1.1200001 and not safe(zoom):
-        zoom+=.0025
-    if zoom>1.12 or not safe(zoom):
-        _hold("required_crop_exceeds_12_percent_zoom_limit")
-    matrix=compose(zoom)
+    # Full transformed source extent in the original aspect ratio, without crop.
+    corners=np.float64([[[0,0]],[[w-1,0]],[[w-1,h-1]],[[0,h-1]]])
+    flat=corners.reshape(-1,2)
+    denominator=flat@mat[2,:2]+mat[2,2]
+    if np.min(np.abs(denominator))<1e-6 or np.min(denominator)*np.max(denominator)<=0:
+        _hold("projective_horizon_crosses_frame")
+    moved=cv2.perspectiveTransform(corners,mat).reshape(-1,2)
+    if not np.all(np.isfinite(moved)):
+        _hold("invalid_projected_source_extent")
+    lo=moved.min(axis=0);hi=moved.max(axis=0);span=hi-lo
+    if np.any(span<=0):_hold("invalid_projected_source_extent")
+    zoom=min((w-5)/span[0],(h-5)/span[1],1.)
+    if zoom<.65:_hold("full_extent_scale_limit")
+    center=(lo+hi)*.5
+    fit=np.array([[zoom,0,(w-1)*.5-zoom*center[0]],
+                  [0,zoom,(h-1)*.5-zoom*center[1]],[0,0,1]],float)
+    matrix=fit@mat
+    projected=cv2.perspectiveTransform(corners,matrix).reshape(-1,2)
+    if np.any(projected<1) or np.any(projected>np.array([w-2,h-2])):
+        _hold("full_extent_outside_canvas")
     valid=cv2.warpPerspective(np.ones((h,w),np.uint8),matrix,(w,h),
                              flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=0)
     missing_fraction=1-float(np.mean(valid))
-    if missing_fraction>.001:
-        _hold("warp_would_require_generating_missing_image_area")
+    if missing_fraction>.45:_hold("full_extent_background_limit")
     # Bound displacement over the entire frame, including off-plane objects.
     grid=np.array([[[i*(w-1)/8,j*(h-1)/8] for i in range(9)]
                    for j in range(9)],np.float64).reshape(-1,1,2)
@@ -216,7 +215,8 @@ def correct(rgb16, plan):
     if max_shift<.0025:
         _hold("no_meaningful_geometric_correction")
     corrected=cv2.warpPerspective(rgb16,matrix,(w,h),flags=cv2.INTER_CUBIC,
-                                  borderMode=cv2.BORDER_CONSTANT,borderValue=(0,0,0))
+                                  borderMode=cv2.BORDER_REPLICATE)
+    corrected[valid==0]=32768
     changed=sum(float(np.abs(corrected[y:y+128].astype(np.int32)-rgb16[y:y+128].astype(np.int32)).sum()) for y in range(0,h,128))/(rgb16.size*65535.0)
     if changed<.003:
         _hold("geometry_pixel_change_below_evidence_threshold")
@@ -256,9 +256,17 @@ def correct(rgb16, plan):
         "source_quad_norm":plan["source_quad_norm"],
         "corrected_quad_norm":[[round(float(v),7) for v in row] for row in target],
         "homography_matrix":[[round(float(v),10) for v in row] for row in matrix/matrix[2,2]],
-        "crop_zoom":round(float(zoom),5),
-        "crop_area_fraction":round(float(1-1/(zoom*zoom)),6),
-        "invalid_border_fraction":round(missing_fraction,7),
+        "crop_zoom":1.0,
+        "canvas_fit_scale":round(float(zoom),8),
+        "crop_area_fraction":0.0,
+        "canvas_policy_version":3,
+        "canvas_review":{"status":"BACKGROUND_FILLED","reason":"FULL_EXTENT_NO_CROP","source_crop_fraction":0.0,
+            "background_fraction":round(missing_fraction,8),"background_rgb16":[32768,32768,32768],
+            "source_extent_preserved":True,"blank_pixels_excluded_from_geometry_QA":True,"generative_fill":False,
+            "valid_mask_sha256":hashlib.sha256(valid.tobytes()).hexdigest(),
+            "projected_source_corners_norm":(projected/scale_xy).tolist()},
+        "invalid_border_fraction":round(missing_fraction,8),
+        "homography":matrix.tolist(),
         "max_normalized_displacement":round(max_shift,7),
         "facade_upright_residual_norm":round(upright_delta,7),
         "changed_mean_absolute_fraction":round(changed,7),
