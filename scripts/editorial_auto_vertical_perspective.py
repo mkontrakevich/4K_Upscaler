@@ -233,11 +233,14 @@ def apply(rgb16, analysis):
         base["reason"] = "GEOMETRY_ANALYSIS_UNAVAILABLE"
         return rgb16, base
 
+    before = analysis.get("verticals") or {}
+    upright=(before.get("status")=="NO_CHANGE_NEEDED" and abs(before.get("median_tilt_deg") or 0)<=.45 and before.get("weighted_mad_deg",999)<=.65)
     vp, evidence = _vertical_vp(analysis)
     base["evidence"] = evidence
-    if vp is None:
+    if vp is None and not upright:
         base["reason"] = evidence.get("reason", "VERTICAL_VP_UNAVAILABLE")
         return rgb16, base
+    if vp is None:vp=(.5,20.)
 
     # A distant VP means weak convergence, NOT an upright camera. Use the
     # actual measured pixel-space tilt and spread before accepting identity.
@@ -249,9 +252,16 @@ def apply(rgb16, analysis):
     base["evidence"]["remote_vp"] = remote
     base["evidence"]["measured_tilt_deg"] = tilt
     base["evidence"]["measured_mad_deg"] = mad
-    if remote and before.get("status") == "NO_CHANGE_NEEDED" and isinstance(tilt,(int,float)) and isinstance(mad,(int,float)) and abs(tilt)<=0.45 and mad<=0.65:
-        base.update({"status": "NO_CHANGE_NEEDED", "reason": "VERTICALS_ALREADY_EFFECTIVELY_PARALLEL"})
-        return rgb16, base
+    horizontal_only=upright and remote
+    if horizontal_only:
+        _,front=_front_horizontal_model(analysis,w,h)
+        base["frontality_review"]=front
+        if front.get("status") in ("NOT_APPLICABLE","NO_CHANGE_NEEDED"):
+            base.update(status="NO_CHANGE_NEEDED",reason="VERTICALS_ALREADY_EFFECTIVELY_PARALLEL")
+            return rgb16,base
+        if front.get("status")=="HOLD":
+            base.update(reason="FRONT_HORIZONTAL_EVIDENCE_HOLD")
+            return rgb16,base
     # Raw tilt dispersion may itself be evidence of perspective, so an
     # independently supported VP can rescue a roll-only HOLD. Require
     # spatial support and stronger VP agreement rather than relaxing roll QA.
@@ -263,7 +273,7 @@ def apply(rgb16, analysis):
         base["reason"] = "REMOTE_VP_VERTICAL_MEASUREMENTS_UNCERTAIN"
         return rgb16, base
 
-    hbase, reason = _pixel_homography(w, h, vp)
+    hbase, reason = (np.eye(3),None) if horizontal_only else _pixel_homography(w, h, vp)
     if hbase is None:
         base["reason"] = reason
         return rgb16, base
@@ -344,13 +354,11 @@ def apply(rgb16, analysis):
             image[mask==0]=BACKGROUND_RGB16
         return image,mask
 
-    chosen = choose_candidate(hbase)
+    chosen=fit_canvas(hbase)
     if chosen is None:
-        chosen=fit_canvas(hbase)
-        if chosen is None:
-            base["reason"] = "VERTICAL_PERSPECTIVE_SAFE_CROP_AND_CANVAS_LIMIT"
-            base["canvas_review"]={"status":"HOLD","reason":"SAFE_CROP_AND_FULL_EXTENT_FIT_FAILED"}
-            return rgb16, base
+        base["reason"]="VERTICAL_PERSPECTIVE_FULL_EXTENT_CANVAS_LIMIT"
+        base["canvas_review"]={"status":"HOLD","reason":"FULL_EXTENT_FIT_FAILED"}
+        return rgb16,base
 
     H, zoom, invalid, drift, crop = chosen
     corrected,valid_mask=render(chosen)
@@ -376,7 +384,7 @@ def apply(rgb16, analysis):
         # preserving y and avoiding the extra crop of a second rotation.
         Sh = np.array([[1, -shear, 0], [0, 1, 0], [0, 0, 1]], dtype=np.float64)
         A = C2i @ Sh @ C2
-        refined = fit_canvas(A@hbase) if invalid>.00002 else (choose_candidate(A@hbase) or fit_canvas(A@hbase))
+        refined = fit_canvas(A@hbase)
         if refined is not None:
             H2, zoom2, invalid2, drift2, crop2 = refined
             corrected2,mask2=render(refined)
@@ -420,7 +428,7 @@ def apply(rgb16, analysis):
     front_review={**front_before,"before":front_before,"after":None}
     frontal_applied=False
     if front_matrix is not None:
-        chosen_front=fit_canvas(front_matrix@H) if invalid>.00002 else (choose_candidate(front_matrix@H,zoom) or fit_canvas(front_matrix@H))
+        chosen_front=fit_canvas(front_matrix@H)
         if chosen_front is None:
             front_review.update(status="HOLD",reason="FRONT_CROP_OR_DRIFT_LIMIT")
         else:
@@ -445,14 +453,18 @@ def apply(rgb16, analysis):
             else:
                 front_review.update(status="HOLD",reason="FRONT_RESIDUAL_QA_FAILED")
     base["frontality_review"]=front_review
+    if horizontal_only and not frontal_applied:
+        base["reason"]="FRONT_RESIDUAL_QA_FAILED"
+        return rgb16,base
     padded=invalid>.00002
     base["canvas_policy_version"]=CANVAS_POLICY_VERSION
     base["canvas_review"]={
         "status":"BACKGROUND_FILLED" if padded else "CROP_WITHIN_LIMIT",
-        "reason":"CROP_OR_DRIFT_LIMIT_REQUIRES_FULL_EXTENT_FIT" if padded else None,
+        "reason":"FULL_EXTENT_NO_CROP" if padded else None,
+        "source_crop_fraction":0.0,
         "background_fraction":round(invalid,8) if padded else 0.0,
         "background_rgb16":list(BACKGROUND_RGB16) if padded else None,
-        "source_extent_preserved":padded,
+        "source_extent_preserved":True,
         "blank_pixels_excluded_from_geometry_QA":padded,
         "generative_fill":False,
         "valid_mask_sha256":hashlib.sha256(valid_mask.tobytes()).hexdigest() if padded and valid_mask is not None else None,
