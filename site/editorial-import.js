@@ -57,16 +57,16 @@ async function load(){
     use.onclick=async()=>{
       use.disabled=true;
       try{
-        const r=await fetch("/api/editorial/job/preview?job="+encodeURIComponent(id),{
+        const r=await fetch("/api/editorial/job/import-preview?job="+encodeURIComponent(id),{
           cache:"no-store",headers:{"x-session-id":session?.id||"",
             "x-session-token":session?.token||"","x-editorial-job-token":bearer}
         });
-        if(!r.ok)throw Error("approved_preview_unavailable");
+        if(!r.ok||r.headers.get("x-editorial-master-sha256")!==body.master_sha256)throw Error("approved_preview_unavailable");
         const blob=await r.blob();if(blob.type!=="image/jpeg")throw Error("invalid_model_input_type");
         const name=String(body.filename||"editorial").replace(/\.[^.]+$/,"")+"_TECH_APPROVED.jpg";
         const file=new File([blob],name,{type:"image/jpeg"});
         if(typeof window.MG4KImportEditorial!=="function")throw Error("MG4K import adapter not loaded");
-        window.MG4KImportEditorial(file,{jobId:id,token:bearer});
+        window.MG4KImportEditorial(file,{jobId:id,token:bearer,masterSHA:body.master_sha256});
         description.textContent="Утверждённый снимок добавлен в очередь MG 4K. Выберите параметры и отдельно запустите художественную обработку.";
         use.textContent="Добавлено в MG 4K";
       }catch(error){
