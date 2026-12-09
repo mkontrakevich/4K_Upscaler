@@ -372,17 +372,6 @@
         <!-- Export/transfer is a separate fourth step AFTER human QA. -->
       </div>
 
-      <section class="raw-destination" id="intake-destination-panel" hidden aria-label="Шаг 4: сохранение и передача">
-        <h3>04 · Сохранение и передача</h3>
-        
-        <label for="intake-destination">Контур-получатель</label>
-        <select id="intake-destination"><option value="marins-mg4k">MG4K — улучшение</option></select>
-        <div class="flex">
-          <button class="btn mutebtn" id="intake-download" disabled type="button">Скачать TIFF</button>
-          <button class="btn" id="intake-handoff" disabled type="button">Сохранить и передать в выбранный контур</button>
-        </div>
-        <p id="intake-handoff-receipt" class="muted" role="status">Передача не выполнялась.</p>
-      </section>
       <section id="intake-canvas-fill" hidden style="margin:14px 0;padding:14px;border:1px solid #4d6070">
         <h3>Достроить окружение</h3>
         <p id="intake-canvas-notice" class="muted" role="status"></p>
@@ -393,8 +382,40 @@
           <button class="btn mutebtn" id="intake-canvas-download" type="button" disabled hidden>Скачать заполненный TIFF</button>
         </div>
         <div id="intake-canvas-review" hidden>
-          <div class="flex" style="margin:10px 0"><button class="btn mutebtn" id="intake-canvas-compare" type="button">До / после</button></div>
-          <img id="intake-canvas-image" alt="Результат заполнения пустых областей" style="width:100%;object-fit:contain;display:block">
+<section id="intake-canvas-split-viewer" class="qa-split-viewer" hidden aria-label="Сравнение до и после заполнения">
+        <div class="qa-split-toolbar">
+          <div class="qa-split-modes" role="group" aria-label="Режим просмотра">
+            <button type="button" data-intake-mode="source" aria-pressed="false">До</button>
+            <button type="button" data-intake-mode="tech" aria-pressed="false">После</button>
+            <button type="button" data-intake-mode="split" aria-pressed="true">Split</button>
+          </div>
+          <div class="qa-split-tools">
+            <button type="button" id="intake-canvas-split-fit">По размеру</button>
+            <button type="button" id="intake-canvas-split-native">100%</button>
+            <button type="button" id="intake-canvas-split-minus" aria-label="Уменьшить масштаб">−</button>
+            <button type="button" id="intake-canvas-split-plus" aria-label="Увеличить масштаб">+</button>
+            <button type="button" id="intake-canvas-split-fullscreen">Полный экран</button>
+          </div>
+        </div>
+        <div id="intake-canvas-split-viewport" class="qa-split-viewport">
+          <canvas id="intake-canvas-split-canvas" role="img" aria-label="Сплит до и после заполнения. Для управления границей используйте ползунок ниже." tabindex="0"></canvas>
+          <div id="intake-canvas-split-handle" class="qa-split-handle" aria-hidden="true" style="left:50%"></div>
+        </div>
+        <div class="qa-split-range">
+          <span>До</span>
+          <input type="range" id="intake-canvas-split-range" min="2" max="98" step="1" value="50" aria-label="Положение вертикальной границы сплита">
+          <span>После</span><output id="intake-canvas-split-percent" for="intake-canvas-split-range">50%</output>
+        </div>
+        <div class="qa-split-meta">
+          <p id="intake-canvas-split-zoom-label" aria-live="polite">Ожидание двух изображений</p>
+          <div class="flex">
+            <a id="intake-canvas-split-source-native" href="#" target="_blank" rel="noopener">До заполнения · превью</a>
+            <a id="intake-canvas-split-tech-native" href="#" target="_blank" rel="noopener">После заполнения · превью</a>
+          </div>
+        </div>
+        <p class="muted" id="intake-canvas-split-notice" role="status">Оба изображения должны иметь одинаковые пиксельные размеры для точного совмещения.</p>
+      </section>
+          <p id="intake-canvas-split-status" class="muted" role="status"></p>
           <p class="muted" id="intake-canvas-proof"></p>
           <label><input id="intake-canvas-seam" type="checkbox"> Проверены швы, продолжение архитектуры, освещение и окружение</label>
           <div class="flex">
@@ -402,6 +423,17 @@
             <button class="btn mutebtn" id="intake-canvas-reject" type="button">На доработку</button>
           </div>
         </div>
+      </section>
+      <section class="raw-destination" id="intake-destination-panel" hidden aria-label="Шаг 4: сохранение и передача">
+        <h3>04 · Сохранение и передача</h3>
+        
+        <label for="intake-destination">Контур-получатель</label>
+        <select id="intake-destination"><option value="marins-mg4k">MG4K — улучшение</option></select>
+        <div class="flex">
+          <button class="btn mutebtn" id="intake-download" disabled type="button">Скачать TIFF</button>
+          <button class="btn" id="intake-handoff" disabled type="button">Сохранить и передать в выбранный контур</button>
+        </div>
+        <p id="intake-handoff-receipt" class="muted" role="status">Передача не выполнялась.</p>
       </section>
       <div id="intake-rework-form" hidden style="margin:14px 0;padding:14px;border:1px solid #4d6070">
         <h3>Замечания к техническому мастеру</h3>
@@ -668,11 +700,16 @@ async function startTechnicalProcessing(){
  }catch(err){e("intake-message").textContent="HOLD: "+String(err.message||err)}
  finally{intakeBusy=false;updateIntakeActions()}
 }
-let canvasFillBusy=false,canvasFillPreviewURL=null,canvasFillPreviewFor="",canvasFillShowingBefore=false,canvasFillLoadSeq=0;
+let canvasFillBusy=false,canvasFillPreviewURL=null,canvasFillBeforeURL=null,canvasFillPreviewFor="",canvasFillLoadSeq=0,canvasSplitViewer=null;
+function canvasSplitReady(){const s=canvasSplitViewer?.getState();return !!(s?.ready&&s.aligned&&canvasFillPreviewFor===intakeId+":"+intakeState?.canvas_fill?.run_id+":"+intakeState?.canvas_fill?.proof?.output_sha256)}
 function resetCanvasFill(){
- canvasFillLoadSeq++;canvasFillPreviewFor="";canvasFillShowingBefore=false;
+ canvasFillLoadSeq++;canvasFillPreviewFor="";
+ canvasSplitViewer?.reset();
  if(canvasFillPreviewURL)URL.revokeObjectURL(canvasFillPreviewURL);
- canvasFillPreviewURL=null;e("intake-canvas-image").removeAttribute("src");e("intake-canvas-seam").checked=false;
+ if(canvasFillBeforeURL)URL.revokeObjectURL(canvasFillBeforeURL);
+ canvasFillPreviewURL=null;canvasFillBeforeURL=null;
+ e("intake-canvas-seam").checked=false;e("intake-canvas-seam").disabled=true;
+ e("intake-canvas-approve").disabled=true;e("intake-canvas-split-status").textContent="";
 }
 async function renderCanvasFill(data){
  const c=data.canvas_fill,available=data.canvas_fill_available===true;
@@ -696,22 +733,35 @@ async function renderCanvasFill(data){
  e("intake-canvas-review").hidden=!ready;
  e("intake-canvas-download").hidden=c?.can_download!==true;
  e("intake-canvas-download").disabled=canvasFillBusy||c?.can_download!==true;
- e("intake-canvas-seam").disabled=!review;
+ e("intake-canvas-seam").disabled=!review||!canvasSplitReady();
  e("intake-canvas-approve").hidden=!review;e("intake-canvas-reject").hidden=!review;
- e("intake-canvas-approve").disabled=canvasFillBusy||!review||!e("intake-canvas-seam").checked;
+ e("intake-canvas-approve").disabled=canvasFillBusy||!review||!canvasSplitReady()||!e("intake-canvas-seam").checked;
  e("intake-canvas-reject").disabled=canvasFillBusy||!review;
  if(!ready){if(canvasFillPreviewFor)resetCanvasFill();return}
- const identity=data.job_id+":"+c.run_id;
+ const identity=data.job_id+":"+c.run_id+":"+c.proof.output_sha256;
  e("intake-canvas-proof").textContent="Исходные пиксели TIFF не изменены. Генеративно заполнено "+(c.proof.generated_fraction*100).toFixed(1)+"% кадра. Размер: "+c.proof.width+" × "+c.proof.height+"; сгенерированный сигнал "+c.proof.generated_signal_native_dimensions.join(" × ")+".";
  if(canvasFillPreviewFor===identity)return;
  resetCanvasFill();canvasFillPreviewFor=identity;
  const seq=canvasFillLoadSeq;
  try{
-  const r=await fetch(base+"/job/canvas-preview?job="+encodeURIComponent(data.job_id),{headers:sessionHeaders(),cache:"no-store"});
-  if(!r.ok)throw Error("preview_http_"+r.status);
-  const blob=await r.blob();if(seq!==canvasFillLoadSeq||intakeId!==data.job_id)return;
-  canvasFillPreviewURL=URL.createObjectURL(blob);e("intake-canvas-image").src=canvasFillPreviewURL;
- }catch(error){if(seq===canvasFillLoadSeq){canvasFillPreviewFor="";e("intake-canvas-notice").textContent+=" · "+String(error.message||error)}}
+  e("intake-canvas-split-status").textContent="Загрузка пары для сравнения…";
+  const query="?job="+encodeURIComponent(data.job_id),opts={headers:sessionHeaders(),cache:"no-store"};
+  const responses=await Promise.all([fetch(base+"/job/preview"+query,opts),fetch(base+"/job/canvas-preview"+query,opts)]);
+  if(responses.some(r=>!r.ok))throw Error("Не удалось загрузить пару для сравнения");
+  const blobs=await Promise.all(responses.map(r=>r.blob()));
+  if(blobs.some(b=>b.type!=="image/jpeg"))throw Error("Некорректный формат превью");
+  const hashes=await Promise.all(blobs.map(async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await b.arrayBuffer())),v=>v.toString(16).padStart(2,"0")).join("")));
+  if(hashes[0]!==data.technical_qa?.preview_sha256&&data.technical_qa?.preview_sha256)throw Error("Исходное превью изменилось");
+  if(hashes[1]!==c.proof.preview_sha256)throw Error("Результат изменился");
+  if(seq!==canvasFillLoadSeq||intakeId!==data.job_id)return;
+  canvasFillBeforeURL=URL.createObjectURL(blobs[0]);canvasFillPreviewURL=URL.createObjectURL(blobs[1]);
+  if(!canvasSplitViewer)canvasSplitViewer=window.MG4KEditorialSplit.create(e("intake-canvas-split-viewer"),{prefix:"intake-canvas-split",sourceLabel:"До заполнения",techLabel:"После заполнения"});
+  const ok=await canvasSplitViewer.setImages({sourceUrl:canvasFillBeforeURL,techUrl:canvasFillPreviewURL});
+  if(seq!==canvasFillLoadSeq||intakeId!==data.job_id)return;
+  if(!ok||!canvasSplitViewer.getState().aligned)throw Error("Точное совмещение недоступно: размеры различаются или кадр не декодирован");
+  e("intake-canvas-split-status").textContent="";
+  updateIntakeActions();
+ }catch(error){if(seq===canvasFillLoadSeq){resetCanvasFill();e("intake-canvas-split-status").textContent=String(error.message||error);}}
 }
 async function launchCanvasFill(forcePaid=false){
  if(canvasFillBusy||!intakeId||!intakeState?.can_canvas_fill)return;
@@ -727,7 +777,7 @@ async function launchCanvasFill(forcePaid=false){
 }
 async function decideCanvasFill(decision){
  const c=intakeState?.canvas_fill;if(canvasFillBusy||!c?.can_review)return;
- if(decision==="APPROVED"&&!e("intake-canvas-seam").checked)return;
+ if(decision==="APPROVED"&&(!canvasSplitReady()||!e("intake-canvas-seam").checked))return;
  canvasFillBusy=true;updateIntakeActions();
  try{
   const r=await fetch(base+"/job/canvas-decision?job="+encodeURIComponent(intakeId),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify({run_id:c.run_id,decision,output_sha256:c.proof.output_sha256,seam_reviewed:e("intake-canvas-seam").checked})});
@@ -767,6 +817,9 @@ function updateIntakeActions(){
    if([...receiver.options].some(x=>x.value===selected&&!x.disabled))receiver.value=selected;
  }
  e("intake-destination-panel").hidden=data.can_download!==true;
+ e("intake-download").textContent=data.canvas_fill?.can_download?"Скачать исходный TIFF":"Скачать TIFF";
+ e("intake-handoff").textContent=data.canvas_fill?.can_download?"Передать заполненный TIFF в MG4K":"Сохранить и передать в выбранный контур";
+ if(data.canvas_fill&&!data.canvas_fill.can_download&&!data.mg4k_imported)e("intake-handoff-receipt").textContent="Передача заполненного TIFF доступна после визуальной приёмки.";
  if(data.mg4k_imported)e("intake-handoff-receipt").textContent=
    "MG4K подтвердил получение утверждённого TIFF. Генерация не запускалась.";
  e("intake-handoff").disabled=e("intake-handoff").disabled||
@@ -1063,6 +1116,7 @@ function activateIntake(id,revision=null){
  e("intake-rework-action").hidden=true;
  e("intake-rework-progress").hidden=true;
  e("intake-geometry-facade-check").checked=false;
+ resetCanvasFill();
  intakeSplitFor="";intakeSplitRequest="";
  if(intakeSplitViewer)intakeSplitViewer.reset();
  e("intake-split-viewer").hidden=true;
@@ -1635,16 +1689,6 @@ e("intake-canvas-approve").addEventListener("click",()=>decideCanvasFill("APPROV
 e("intake-canvas-reject").addEventListener("click",()=>decideCanvasFill("REJECTED"));
 e("intake-canvas-download").addEventListener("click",downloadCanvasFill);
 e("intake-canvas-seam").addEventListener("change",updateIntakeActions);
-e("intake-canvas-compare").addEventListener("click",async()=>{
- if(!canvasFillPreviewURL)return;
- if(canvasFillShowingBefore){e("intake-canvas-image").src=canvasFillPreviewURL;canvasFillShowingBefore=false;return}
- const id=intakeId;
- const r=await fetch(base+"/job/preview?job="+encodeURIComponent(id),{headers:sessionHeaders(),cache:"no-store"});
- if(!r.ok||id!==intakeId)return;
- const url=URL.createObjectURL(await r.blob());
- const img=e("intake-canvas-image");img.addEventListener("load",()=>URL.revokeObjectURL(url),{once:true});
- img.src=url;canvasFillShowingBefore=true;
-});
 const hash=new URLSearchParams(location.hash.slice(1));
 if(hash.get("intake")){
  const importedId=hash.get("intake"),capability=hash.get("token");
