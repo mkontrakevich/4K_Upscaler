@@ -133,7 +133,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         report("optics_correction", 35)
         try:
             from editorial_auto_optics import apply as auto_optics_apply
-            rgb16, auto_optics = auto_optics_apply(rgb16, source, source_kind, source_metadata)
+            rgb16, auto_optics = auto_optics_apply(rgb16, source, source_kind, source_metadata, preserve_extent=True)
         except Exception as error:
             auto_optics = {
                 "schema":1, "engine":"AUTO_PROFILED_OPTICS_V1", "status":"HOLD",
