@@ -96,12 +96,13 @@ def apply(rgb16, analysis):
     if lost_edges>MAX_LOST_EDGES:
         return rgb16,_evidence("HOLD","CROP_WOULD_CUT_SALIENT_IMAGE_EDGES",analysis)
     m=cv2.getRotationMatrix2D(((w-1)/2,(h-1)/2),angle,zoom)
-    valid=cv2.warpAffine(np.ones((h,w),np.uint8),m,(w,h),
+    matrix=np.vstack([m,[0.,0.,1.]])
+    valid=cv2.warpPerspective(np.ones((h,w),np.uint8),matrix,(w,h),
         flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=0)
     invalid=1-float(np.mean(valid))
     if invalid>.45:
         return rgb16,_evidence("HOLD","FULL_EXTENT_CANVAS_LIMIT",analysis)
-    corrected=cv2.warpAffine(rgb16,m,(w,h),flags=cv2.INTER_LINEAR,
+    corrected=cv2.warpPerspective(rgb16,matrix,(w,h),flags=cv2.INTER_LINEAR,
                             borderMode=cv2.BORDER_REPLICATE)
     corrected[valid==0]=32768
     from editorial_auto_perspective_analysis import analyze
@@ -134,7 +135,7 @@ def apply(rgb16, analysis):
         "lost_salient_edge_fraction":round(float(lost_edges),7),
         "invalid_border_fraction":round(float(invalid),8),
         "canvas_policy_version":3,
-        "homography":np.vstack([m,[0.,0.,1.]]).tolist(),
+        "homography":matrix.tolist(),
         "canvas_review":{"status":"BACKGROUND_FILLED","reason":"FULL_EXTENT_NO_CROP","source_crop_fraction":0.0,"source_extent_preserved":True,"blank_pixels_excluded_from_geometry_QA":True,"generative_fill":False,"background_fraction":round(float(invalid),8),"background_rgb16":[32768,32768,32768],"valid_mask_sha256":hashlib.sha256(valid.tobytes()).hexdigest(),"projected_source_corners_norm":(cv2.transform(np.float64([[[0,0]],[[w-1,0]],[[w-1,h-1]],[[0,h-1]]]),m).reshape(-1,2)/[w-1,h-1]).tolist()},
         "changed_mean_absolute_fraction":round(changed,7),
         "vertical_lines_after":after.get("vertical_inlier_count"),
