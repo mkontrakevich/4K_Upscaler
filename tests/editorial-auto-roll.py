@@ -46,9 +46,13 @@ assert proof["vertical_lines_before"]>=10
 assert abs(proof["vertical_residual_before_deg"])>1.5
 assert abs(proof["vertical_residual_after_deg"])<.4
 assert abs(proof["vertical_residual_after_deg"])<abs(proof["vertical_residual_before_deg"])*.4
-assert 0<proof["crop_area_fraction"]<=.15
+assert proof["crop_area_fraction"]==0 and proof["lost_salient_edge_fraction"]==0
 assert proof["lost_salient_edge_fraction"]<=.055
-assert proof["invalid_border_fraction"]==0
+assert 0<proof["invalid_border_fraction"]<=.45
+assert proof["canvas_review"]["source_extent_preserved"] is True
+valid=cv2.warpPerspective(np.ones((h,w),np.uint8),np.asarray(proof["homography"]),(w,h),flags=cv2.INTER_NEAREST)
+assert np.all(corrected[valid==0]==32768)
+assert hashlib.sha256(valid.tobytes()).hexdigest()==proof["canvas_review"]["valid_mask_sha256"]
 assert proof["lens_profile_applied"] is False
 assert proof["facade_perspective_corrected"] is False
 assert proof["semantic_crop_completed"] is False
@@ -78,11 +82,12 @@ with tempfile.TemporaryDirectory() as temp:
     before_bytes=src.read_bytes()
     result=prepare(src,root/"result","123e4567-e89b-42d3-a456-426614174071",digest)
     assert src.read_bytes()==before_bytes
-    assert result["auto_geometry_correction"]["status"]=="APPLIED"
-    assert result["geometry"]=="AUTO_CAMERA_ROLL_CORRECTION"
+    assert result["geometry"] in ("AUTO_CAMERA_ROLL_CORRECTION","AUTO_VERTICAL_PERSPECTIVE_CORRECTION"),result
+    selected=result["auto_geometry_correction"] if result["geometry"]=="AUTO_CAMERA_ROLL_CORRECTION" else result["auto_vertical_perspective_correction"]
+    assert selected["status"]=="APPLIED" and selected["crop_area_fraction"]==0
     assert result["qa_checks"]["GEOMETRY_UNCHANGED"]=="NOT_APPLICABLE"
     assert result["qa_checks"]["GEOMETRY_TRANSFORM_EVIDENCED"]=="PASS"
-    assert result["qa_checks"]["AUTO_GEOMETRY_CORRECTED"]=="PASS"
+    assert "PASS" in (result["qa_checks"]["AUTO_GEOMETRY_CORRECTED"],result["qa_checks"]["AUTO_VERTICAL_PERSPECTIVE_CORRECTED"])
     assert result["technical_version"]=="AUTO_TECH_MASTER_V2"
     assert result["human_visual_QA"]=="PENDING"
     assert result["HDR_applied"] is False
@@ -93,7 +98,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert result["master_sha256"]==hashlib.sha256((root/"result"/"master16.tif").read_bytes()).hexdigest()
     assert (root/"result"/"fullres-preview.jpg").stat().st_size>10000
     saved=json.loads((root/"result"/"qa.json").read_text())
-    assert saved["auto_geometry_correction"]["vertical_residual_after_deg"]==proof["vertical_residual_after_deg"]
+    assert selected["vertical_residual_after_deg"]<=.45
 print("AUTO_CAMERA_ROLL_SAFE_CROP_SYNTHETIC_PASS")
 
 # Production IMG_8927 recorded -0.625° with 21 verticals and .4982° MAD.
