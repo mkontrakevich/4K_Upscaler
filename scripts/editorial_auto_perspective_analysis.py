@@ -151,6 +151,26 @@ def analyze(rgb16, valid_mask=None):
             yy=np.clip(np.rint((y+t*(v-y))*gray.shape[0]).astype(int),0,gray.shape[0]-1)
             return bool(np.all(mask[yy,xx]))
         detected=[item for item in detected if original_line(item)]
+        # LSD can fragment long facade courses at window/column intersections
+        # after a full-extent down-fit. Recover independently measured long
+        # near-horizontal edges from the valid image interior, never padding.
+        usable=[v for v in detected if min(v["angle_deg"],180-v["angle_deg"])<=3.0 and abs(v["p"][2]-v["p"][0])>=.075]
+        if len(usable)<8:
+            edges=cv2.Canny(gray,50,130)
+            edges[mask==0]=0
+            raw=cv2.HoughLinesP(edges,1,np.pi/1800,threshold=55,
+                minLineLength=max(40,int(gray.shape[1]*.09)),maxLineGap=max(8,int(gray.shape[1]*.018)))
+            if raw is not None:
+                hh,ww=gray.shape
+                for x,y,u,v in raw.reshape(-1,4):
+                    if v<y:x,y,u,v=u,v,x,y
+                    dx,dy=float(u-x),float(v-y)
+                    angle=math.degrees(math.atan2(dy,dx))%180
+                    if min(angle,180-angle)>3.:continue
+                    item={"p":[float(x/ww),float(y/hh),float(u/ww),float(v/hh)],
+                          "angle_deg":angle,"vertical_tilt_deg":math.degrees(math.atan2(dx,dy)),
+                          "length":math.hypot(dx,dy),"mid_x":float((x+u)/(2*ww)),"mid_y":float((y+v)/(2*hh))}
+                    if original_line(item):detected.append(item)
     # Spatially distributed verticals, never a single facade/window edge.
     verts = [v for v in detected if abs(v["vertical_tilt_deg"]) <= 12 and
              abs(v["p"][3]-v["p"][1]) >= .045]
