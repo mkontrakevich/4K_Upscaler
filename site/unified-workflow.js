@@ -89,18 +89,17 @@ async function handoff(id){
  importing=true;updateStage(1,{message:"Передаю утверждённый мастер…"});
  try{
   await window.MG4KUiReady;
-  if(window.MG4KGetCurrentSource?.()===id){showArt();return;}
   const token=JSON.parse(localStorage.getItem("mg4k-editorial-job-access-v1")||"{}")[id]?.token||"";
   if(!/^[a-f0-9]{64}$/.test(token))throw Error("Нет доступа к TECH MASTER");
   const headers={"x-editorial-job-token":token},query="?job="+encodeURIComponent(id);
   const r=await fetch("/api/editorial/job/import-status"+query,{headers,cache:"no-store"});
   const data=await r.json().catch(()=>({}));
   if(!r.ok||data.stage!=="MG4K_MASTER_IMPORTED"||data.generation_started!==false||data.master_bit_depth!==16||data.locked!==true)throw Error(data.error||"Мастер не утверждён");
-  const response=await fetch("/api/editorial/job/preview"+query,{headers,cache:"no-store"});
-  if(!response.ok)throw Error("Утверждённое изображение недоступно");
+  const response=await fetch("/api/editorial/job/import-preview"+query,{headers,cache:"no-store"});
+  if(!response.ok||response.headers.get("x-editorial-master-sha256")!==data.master_sha256)throw Error("Утверждённое изображение недоступно");
   const blob=await response.blob();if(blob.type!=="image/jpeg")throw Error("Неверный формат изображения");
   const file=new File([blob],String(data.filename||"source").replace(/\.[^.]+$/,"")+"_TECH_APPROVED.jpg",{type:"image/jpeg"});
-  window.MG4KImportEditorial(file,{jobId:id,token});showArt();
+  window.MG4KImportEditorial(file,{jobId:id,token,masterSHA:data.master_sha256});showArt();
  }catch(error){if(activeStage!=="tech")showTech();updateStage(1,{message:"Передача остановлена: "+String(error?.message||error)});}
  finally{importing=false}
 }
