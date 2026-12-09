@@ -548,7 +548,7 @@ def _manual_distortion(rgb16, profile):
     )
 
 
-def apply(rgb16, source_path: Path, source_kind: str, source_metadata=None):
+def apply(rgb16, source_path: Path, source_kind: str, source_metadata=None, preserve_extent=False):
     if not isinstance(rgb16, np.ndarray) or rgb16.dtype != np.uint16 or rgb16.ndim != 3 or rgb16.shape[2] != 3:
         raise ValueError("invalid_source_uint16_rgb")
 
@@ -592,7 +592,12 @@ def apply(rgb16, source_path: Path, source_kind: str, source_metadata=None):
                 reason="NONLINEAR_RENDERED_SOURCE_UNSAFE_FOR_PROFILE_TCA",
                 profile_verified=True,
             )
+        before_distortion=current
         current, evidence["distortion"] = _apply_distortion_lensfun(current, cam, lens, source_metadata)
+        if preserve_extent and evidence["distortion"].get("crop_area_fraction",0)>0:
+            current=before_distortion
+            evidence["distortion"]=_stage(reason="FULL_EXTENT_POLICY_OPTICAL_CROP_BLOCKED",profile_verified=True)
+        del before_distortion
     else:
         evidence["profile_backend"] = "MANUAL_FALLBACK"
         manual = _profile_for(source_metadata)
@@ -608,7 +613,12 @@ def apply(rgb16, source_path: Path, source_kind: str, source_metadata=None):
                 # validation. Do not apply a second calibration blindly.
                 evidence["distortion"]=_stage(reason="MANUAL_PROFILE_RENDERED_CORRECTION_UNVERIFIED",profile_verified=True)
             else:
+                before_distortion=current
                 current, evidence["distortion"] = _manual_distortion(current, manual)
+                if preserve_extent and evidence["distortion"].get("crop_area_fraction",0)>0:
+                    current=before_distortion
+                    evidence["distortion"]=_stage(reason="FULL_EXTENT_POLICY_OPTICAL_CROP_BLOCKED",profile_verified=True)
+                del before_distortion
             evidence["chromatic_aberration"] = _stage(reason="MANUAL_FALLBACK_HAS_NO_TCA_CALIBRATION")
             evidence["vignetting"] = _stage(reason="MANUAL_FALLBACK_HAS_NO_VIGNETTING_CALIBRATION")
         else:
@@ -622,7 +632,12 @@ def apply(rgb16, source_path: Path, source_kind: str, source_metadata=None):
     from editorial_plumb_line_guard import correct_residual,review_image
     previous=float(evidence["distortion"].get("crop_area_fraction") or 0.)
     try:
+        before_residual=current
         current, residual=correct_residual(current,previous)
+        if preserve_extent and residual.get("crop_area_fraction",0)>0:
+            current=before_residual
+            residual={**residual,"status":"HOLD","reason":"FULL_EXTENT_POLICY_RADIAL_CROP_BLOCKED","crop_area_fraction":0.0}
+        del before_residual
         evidence["residual_radial_correction"]=residual
         if residual["status"]=="APPLIED":
             d=evidence["distortion"]
