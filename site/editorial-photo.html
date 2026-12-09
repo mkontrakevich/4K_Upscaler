@@ -173,10 +173,12 @@
 .source-state[data-phase="error"] strong{color:#ffd2c6}
 .source-state progress{width:100%;height:8px;accent-color:#58b7d9}
 .source-state button{justify-self:start}
-#source-upload-state [hidden],#intake-process[hidden],#upload[hidden],#intake-empty{display:none!important}
+#source-upload-state[hidden],#source-upload-state [hidden],#intake-process[hidden],#upload[hidden],#intake-empty{display:none!important}
 #intake-source-caption{display:block!important}
 #intake-source-stage figcaption{font-size:12px}
-#upload-result{display:none!important}
+#upload-result{font-size:11px;overflow-wrap:anywhere}
+#upload-result:empty{display:none}
+#source-upload-state[data-phase="error"]{border-left-color:#e18b76}
 #intake-process{font-size:15px;min-height:44px}
 @media(max-width:600px){.source-state button,#intake-process{width:100%}}
 </style><link rel="stylesheet" href="/editorial-compare.css"></head><body>
@@ -570,6 +572,7 @@ function sourcePresentation(phase,error=""){
  ready:["Фото загружено. Можно начинать","Нажмите «Создать TECH MASTER»."],
  starting:["Запускаем обработку","Дождитесь подтверждения запуска."],
  preview_error:["Фото сохранено, но превью недоступно","Повторите получение превью. Загружать оригинал ещё раз не нужно."],
+ confirmation_error:["Не удалось проверить сохранение","Повторите проверку. Не загружайте фото заново, пока проверка не завершена."],
  error:["Фото не загружено",error||"Повторите загрузку или выберите другой файл."],
  later:["Фото загружено","Продолжайте текущую обработку."]
  };
@@ -581,9 +584,9 @@ function renderSourceUI(){
  e("source-state-title").textContent=title;e("source-state-detail").textContent=detail;
  e("source-state-file").textContent=filename;e("source-state-file").hidden=!filename;
  e("source-state-progress").hidden=!["uploading","checking","stored","starting"].includes(phase);
- const retry=e("source-state-retry");retry.hidden=!(phase==="preview_error"||(phase==="error"&&kind&& !sourceUploadBusy));
+ const retry=e("source-state-retry");retry.hidden=!(["preview_error","confirmation_error"].includes(phase)||(phase==="error"&&kind&& !sourceUploadBusy));
  retry.disabled=sourceUploadBusy;
- retry.textContent=phase==="preview_error"?"Повторить проверку":"Повторить загрузку";
+ retry.textContent=["preview_error","confirmation_error"].includes(phase)?"Повторить проверку":"Повторить загрузку";
  e("upload").hidden=true;
  if(studioEmbedded&&phase!=="later")window.parent.postMessage({type:"MG4K_SOURCE_STATE",jobId:intakeId,phase,label:title,detail,indeterminate:!e("source-state-progress").hidden},location.origin);
 }
@@ -871,7 +874,7 @@ function updateIntakeActions(){
  e("intake-reject").textContent=data.can_retry_rework?"Повторить доработку":"На доработку";
  e("intake-process").disabled=intakeBusy||data.can_start_processing!==true||
    intakeStagePreviewFor!==data.job_id;
- e("intake-process").hidden=e("intake-process").disabled&&!intakeBusy;
+ e("intake-process").hidden=data.can_start_processing!==true||intakeStagePreviewFor!==data.job_id;
  if(data.job_id)syncSourceUI(data);
  const receiver=e("intake-destination"),selected=receiver.value;
  if(Array.isArray(data.destination_choices)){
@@ -1131,7 +1134,7 @@ async function intakeStatus(){
  const r=await fetch(base+"/job/status?job="+encodeURIComponent(requestedId),{headers:sessionHeaders(),cache:"no-store"});
  const d=await r.json().catch(()=>({error:"invalid_response"}));
  if(intakeId!==requestedId)return;
- if(!r.ok){e("intake-status").textContent="Ошибка "+r.status;e("intake-message").textContent=d.error||"Нет доступа к заданию";if(["checking","stored","ready"].includes(sourceUI.phase))setSourceUI("preview_error");return}
+ if(!r.ok){e("intake-status").textContent="Ошибка "+r.status;e("intake-message").textContent=d.error||"Нет доступа к заданию";if(["checking","stored","ready"].includes(sourceUI.phase))setSourceUI("confirmation_error");return}
  setIntake(d);
  if(d.source_preview_ready&&intakeStagePreviewFor!==intakeId)
   loadSourceStagePreview(intakeId).catch(err=>{if(intakeId===requestedId){e("intake-message").textContent="Превью: "+String(err.message||err);if(!d.technical_master_ready)setSourceUI("preview_error");}});
@@ -1628,7 +1631,7 @@ async function importYandexSelection(){
    const data=await r.json().catch(()=>({}));
    if(!r.ok)throw Error(sourceUploadError(data,"Не удалось получить оригинал"));
    e("yandex-status").textContent="Оригинал сохранён. Следующий шаг — создать TECH MASTER.";
-   e("upload-result").textContent=data.filename+" · "+String(data.sha256||"").slice(0,12)+"…";
+   e("upload-result").textContent="";
    if(!data.job_id)throw Error("Сервер не создал новое задание");
    if(!/^[a-f0-9-]{36}$/i.test(data.job_id)||!/^[a-f0-9]{64}$/.test(data.job_token||""))throw Error("Сервер не подтвердил сохранение оригинала");
    persistJobToken(data.job_id,data.job_token);activateIntake(data.job_id);setSourceUI("stored",{filename});e("file").value="";
@@ -1674,7 +1677,7 @@ async function upload(){
  }
  const data=await r.json().catch(()=>({error:"invalid_response"}));
  if(!r.ok)throw Error(sourceUploadError(data,"Не удалось загрузить исходник"));
- e("upload-result").textContent=(isRaw?"RAW · ":"")+data.source_key+" · "+String(data.sha256||"").slice(0,16);
+ e("upload-result").textContent="";
  say(data);
  if(!data.job_id)throw Error("Сервер не создал новое задание");
  if(!/^[a-f0-9-]{36}$/i.test(data.job_id)||!/^[a-f0-9]{64}$/.test(data.job_token||""))throw Error("Сервер не подтвердил сохранение оригинала");
@@ -1726,10 +1729,10 @@ e("file").addEventListener("change",()=>{
  const file=e("file").files[0];
  if(!file)return;
  if(sourceUploadBusy||intakeBusy||canvasFillBusy){e("file").value="";e("upload-result").textContent="Завершите текущий запрос, затем выберите новый файл.";return;}
- upload().catch(err=>{e("upload-result").textContent=String(err.message||err);if(!intakeId)setSourceUI("error",{filename:file.name,kind:"local",error:String(err.message||err)});else e("intake-message").textContent=String(err.message||err);say(String(err));});
+ upload().catch(err=>{e("upload-result").textContent="";if(!intakeId)setSourceUI("error",{filename:file.name,kind:"local",error:String(err.message||err)});else e("intake-message").textContent=String(err.message||err);say(String(err));});
 });
 e("source-state-retry").addEventListener("click",()=>{
- if(sourceUI.phase==="preview_error"){setSourceUI("checking");intakeStatus().catch(err=>setSourceUI("preview_error",{error:String(err.message||err)}));return;}
+ if(["preview_error","confirmation_error"].includes(sourceUI.phase)){setSourceUI("checking");intakeStatus().catch(err=>setSourceUI("confirmation_error",{error:String(err.message||err)}));return;}
  if(sourceUI.kind==="yandex")importYandexSelection().catch(err=>say(String(err)));
  else if(sourceUI.kind==="local")upload().catch(err=>say(String(err)));
 });
