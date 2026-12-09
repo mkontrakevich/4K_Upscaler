@@ -1443,6 +1443,12 @@ async function sessionStart(){
  })();
  try{return await sessionStarting}finally{sessionStarting=null}
 }
+function sourceUploadError(data,fallback){
+ if(data?.error==="upload_session_limit")return "Достигнут лимит загрузок текущей сессии ("+(data.limit||5)+"). Предыдущие задания сохранены. Выберите ранее загруженное задание или повторите загрузку после окончания ограничения.";
+ if(data?.error==="editorial_upload_hourly_limit")return "Достигнут часовой лимит загрузок. Повторите после окончания текущего часа. История сохранена.";
+ if(data?.error==="session_required")return "Сессия не подтверждена сервером. Нажмите «Загрузить файл» повторно.";
+ return data?.reason||data?.message||data?.error||fallback;
+}
 async function withUploadSession(send){
  let s=await sessionStart();
  let response=await send(s);
@@ -1549,7 +1555,7 @@ async function importYandexSelection(){
      body:JSON.stringify({url,path:selection})
    }));
    const data=await r.json().catch(()=>({}));
-   if(!r.ok)throw Error(data.reason||data.error||"Не удалось получить оригинал");
+   if(!r.ok)throw Error(sourceUploadError(data,"Не удалось получить оригинал"));
    e("yandex-status").textContent="Оригинал сохранён. Следующий шаг — создать TECH MASTER.";
    e("upload-result").textContent=data.filename+" · "+String(data.sha256||"").slice(0,12)+"…";
    if(!data.job_id)throw Error("Сервер не создал новое задание");
@@ -1595,7 +1601,7 @@ async function upload(){
    r=await withUploadSession(s=>fetch(base+"/upload",{method:"POST",headers:{"x-session-id":s.id,"x-session-token":s.token},body:form}));
  }
  const data=await r.json().catch(()=>({error:"invalid_response"}));
- if(!r.ok)throw Error(data.error==="session_required"?"Сессия не подтверждена сервером. Нажмите «Загрузить файл» повторно.":data.error||JSON.stringify(data));
+ if(!r.ok)throw Error(sourceUploadError(data,"Не удалось загрузить исходник"));
  e("upload-result").textContent=(isRaw?"RAW · ":"")+data.source_key+" · "+String(data.sha256||"").slice(0,16);
  say(data);
  if(!data.job_id)throw Error("Сервер не создал новое задание");
