@@ -6,6 +6,9 @@ const PROJECT="tropicana-park", FRAME="DSC09818";
 const ROOT=PROJECT+"/"+FRAME+"/";
 const MAX_SOURCE=8*1024*1024;
 const MAX_RAW_SOURCE=90*1024*1024;
+// Match the existing per-IP hourly raster/RAW budget instead of blocking after two uploads.
+const MAX_UPLOADS_PER_SESSION=5;
+const uploadSessionLimit=()=>j({error:"upload_session_limit",limit:MAX_UPLOADS_PER_SESSION,message:"Достигнут лимит загрузок текущей сессии. Ранее загруженные задания сохранены."},429);
 const RAW_EXTENSIONS=new Set(["arw","dng","nef","nrw","cr2","cr3","raf","orf","rw2","pef","srw","3fr","iiq","x3f"]);
 const RASTER_EXTENSIONS=new Set(["jpg","jpeg","png","webp"]);
 const SUPPORTED_SOURCE_EXTENSIONS=new Set([...RAW_EXTENSIONS,...RASTER_EXTENSIONS]);
@@ -260,7 +263,7 @@ export async function editorialApi(request,env,url,authorizeSession){
 
   const limitKey="editorial:upload:"+session.id;
   const usage=Number(await env.SESSION_STATE_R7.get(limitKey)||0);
-  if(usage>=2)return j({error:"upload_session_limit"},429);
+  if(usage>=MAX_UPLOADS_PER_SESSION)return uploadSessionLimit();
 
   let resource;
   try{resource=await yandexPublicResource(publicLink,requestedPath)}
@@ -363,7 +366,7 @@ export async function editorialApi(request,env,url,authorizeSession){
 
   const limitKey="editorial:upload:"+session.id;
   const usage=Number(await env.SESSION_STATE_R7.get(limitKey)||0);
-  if(usage>=2)return j({error:"upload_session_limit"},429);
+  if(usage>=MAX_UPLOADS_PER_SESSION)return uploadSessionLimit();
   const ip=String(request.headers.get("CF-Connecting-IP")||"unknown");
   const hour=new Date().toISOString().slice(0,13);
   const hashedIp=(await sha256(new TextEncoder().encode(ip))).slice(0,20);
@@ -430,7 +433,7 @@ export async function editorialApi(request,env,url,authorizeSession){
   if(!env.TROPICANA_EDITORIAL_R2)return j({error:"r2_missing"},503);
   const limitKey="editorial:upload:"+session.id;
   const usage=Number(await env.SESSION_STATE_R7.get(limitKey)||0);
-  if(usage>=2)return j({error:"upload_session_limit"},429);
+  if(usage>=MAX_UPLOADS_PER_SESSION)return uploadSessionLimit();
   const ip=String(request.headers.get("CF-Connecting-IP")||"unknown");
   const hour=new Date().toISOString().slice(0,13);
   const hashedIp=(await sha256(new TextEncoder().encode(ip))).slice(0,20);
