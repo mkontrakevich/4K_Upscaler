@@ -11,7 +11,7 @@ shell.querySelector(".brand-copy span").hidden=true;
 shell.querySelector(".studio-tab")?.setAttribute("aria-current","page");
 const tabs=shell.querySelector(".top-actions"),old=document.createElement("a");
 old.href="/";old.className="studio-tab";old.textContent="4K Upscaler";tabs.prepend(old);
-const labels=["SOURCE","TECH","AI LOCK","MG4K","REVIEW","FINAL"];
+const labels=["ИСХОДНИК","КОРРЕКЦИЯ","ЗАЩИТА","MG4K","ПРОВЕРКА","ГОТОВО"];
 const hints=["Загрузите оригинальную фотографию.","Проверьте технический мастер и утвердите его.","Проверьте локеры и запустите обработку.","Дождитесь окончания обработки.","Сравните изображение и утвердите результат.","Скачайте готовую фотографию."];
 nav.replaceChildren(...labels.map((label,i)=>{
  const el=document.createElement("button");el.type="button";el.className="workflow-step";el.dataset.step=String(i);
@@ -114,6 +114,12 @@ window.addEventListener("message",event=>{
  if(event.origin!==location.origin||event.source!==frame.contentWindow)return;
  if(event.data?.type==="MG4K_TECH_NEW_SOURCE"){
   sourceEpoch++;activeTechId="";importing=false;scene=null;portrait=false;previous=null;showTech();return;
+ }
+ if(event.data?.type==="MG4K_SOURCE_STATE"){
+  const d=event.data,id=String(d.jobId||"");
+  if(activeStage!=="tech"||id!==activeTechId)return;
+  updateStage(d.phase==="starting"?1:0,{guideText:d.label,message:d.detail||"",indeterminate:d.indeterminate===true});
+  return;
  }
  if(event.data?.type==="MG4K_TECH_APPROVED"){handoff(String(event.data.jobId||""));return;}
  if(event.data?.type==="MG4K_TECH_STATE"){

@@ -234,7 +234,7 @@ test("portrait lock routes complete source to non-generative processor and requi
  assert.ok(tech.includes('href="/studio"'));
  assert.ok(main.includes('mg4k.studio.history.v1'));
  assert.ok(tech.includes('mg4k-studio-editorial-last-job-v1'));
- assert.ok(ui.includes('["SOURCE","TECH","AI LOCK","MG4K","REVIEW","FINAL"]'));
+ assert.ok(ui.includes('["ИСХОДНИК","КОРРЕКЦИЯ","ЗАЩИТА","MG4K","ПРОВЕРКА","ГОТОВО"]'));
  assert.ok(ui.includes('MG4K_TECH_STATE'));
  assert.ok(ui.includes('mg4k-studio-job'));
  assert.ok(ui.includes('collapse(shell.querySelector(".log-panel"),"Журнал обработки")'));
@@ -504,3 +504,5 @@ test("new SOURCE upload resets active buffer and gates old artistic handoffs",()
  assert.match(ui,/if\(!isCurrent\(\)\)return;\s*window\.MG4KImportEditorial/);
  assert.match(main,/MG4KStudioSourceAllowed\?\.\(currentSourceItem\(\)\?\.editorialImport\?\.jobId\)/);
 });
+
+test("Studio mirrors source state only for the active job",()=>{const ui=readFileSync("site/unified-workflow.js","utf8");assert.match(ui,/MG4K_SOURCE_STATE/);assert.match(ui,/id!==activeTechId\)return/);assert.match(ui,/indeterminate:d.indeterminate===true/);});
