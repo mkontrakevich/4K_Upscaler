@@ -93,6 +93,7 @@ async function proof(env,id,job){
   const r=await c.fetch(new Request(endpoint(id,"qa")));
   if(!r.ok)throw Error("technical_QA_missing_"+r.status);
   const qa=await r.json();
+  if(job.scene_intelligence&&(qa.auto_geometry_analysis?.semantic_input_sha256!==job.source_sha256||qa.auto_geometry_analysis?.semantic_policy!=="GEOMETRY_INTELLIGENCE_V2"))throw Error("EDITORIAL_SEMANTIC_PROCESSOR_LINEAGE_HOLD");
   const geometryPlan=job.correction_plan?.type==="GEOMETRY_FACADE_QUAD_V1";
   const parentPhoto=job.correction_plan?.photometric_policy==="EXPLICIT_PARENT_MASTER_V2";
   const parentSpatial=parentPhoto&&job.correction_plan.parent_context?.geometry!=="IDENTITY_NO_CORRECTION";
