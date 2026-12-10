@@ -514,7 +514,8 @@ test("Studio and TECH open a fresh source, never silently restore the last task"
  assert.doesNotMatch(tech,/location\.hash="intake="/);
  assert.match(startup,/activateIntake\(importedId\)/);
  assert.match(startup,/history\.replaceState\(null,"",location\.pathname\+location\.search\);\s*activateIntake/);
- assert.match(startup,/localStorage\.removeItem\(lastJobStore\)/);
+ assert.match(startup,/e\("source-restore-previous"\)\.hidden=!findPreviousAuthorizedJob\(\)/);
+ assert.doesNotMatch(startup,/activateIntake\(findPreviousAuthorizedJob\(\)\)/);
  assert.match(startup,/clearIntakeBuffer\(\);renderSourceUI\(\)/);
  assert.doesNotMatch(startup,/removeItem\(jobAccessStore\)/);
  assert.doesNotMatch(ui,/previous\?\.stage|sessionStorage\.getItem\(KEY\)/);
