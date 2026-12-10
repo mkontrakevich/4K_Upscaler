@@ -49,7 +49,7 @@ jobs:
                   # Wait for the actual deployed HTML with the new single-state controls.
                   for attempt in range(24):
                       page.goto(root+"/editorial-photo.html?acceptance="+str(attempt),wait_until="domcontentloaded",timeout=30000)
-                      if page.locator("#intake-qa-actions").count() and page.locator("#source-state-title").count() and page.evaluate("typeof recentAuthorizedJob === 'undefined'"):break
+                      if page.locator("#intake-qa-actions").count() and page.locator("#source-state-title").count() and page.locator("#source-restore-previous").count():break
                       time.sleep(10)
                   else: raise AssertionError("latest UI not deployed or inaccessible")
                   expect(page.locator("#source-state-title")).to_have_text("Выберите фотографию")
@@ -118,6 +118,10 @@ jobs:
                   expect(embedded.locator("#source-state-title")).to_have_text("Выберите фотографию",timeout=30000)
                   expect(embedded.locator("#intake-source-stage")).to_be_hidden()
                   record("studio_starts_empty")
+                  expect(embedded.locator("#source-restore-previous")).to_be_visible()
+                  embedded.locator("#source-restore-previous").click()
+                  expect(embedded.locator("#intake-id")).to_contain_text(job,timeout=30000)
+                  record("restore_previous_task_only_on_command")
               except Exception:
                   page.screenshot(path=str(out/"failure.png"),full_page=True)
                   report["page_errors"]=errors
