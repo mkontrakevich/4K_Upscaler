@@ -347,6 +347,14 @@ function measuredGeometryHold(q){
   return Number.isFinite(v.median_tilt_deg)&&Math.abs(v.median_tilt_deg)>.55&&
     q.auto_geometry_correction?.status!=="APPLIED"&&q.auto_vertical_perspective_correction?.status!=="APPLIED";
 }
+function geometryHoldReason(q){
+  if(!measuredGeometryHold(q))return null;
+  if(q.final_plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED"||q.auto_optics_correction?.plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED")return "RESIDUAL_CURVATURE";
+  const vp=q.auto_vertical_perspective_correction;
+  if(vp?.frontality_review?.intent==="FRONT_CANDIDATE"&&vp.frontality_review.status==="HOLD")return "FRONTAL_AXES_UNCONFIRMED";
+  if(vp?.status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(vp.reason||""))return "FULL_EXTENT_LIMIT";
+  return "VERTICALS_UNCONFIRMED";
+}
 // The pre-roll scene label is not authoritative after projective correction.
 function effectiveGeometryIntent(q){
   const before=q?.auto_geometry_analysis?.scene?.intent||"UNKNOWN";
@@ -366,6 +374,7 @@ function canGeometryRetry(job,a){
   if(vp?.frontality_review?.status==="HOLD"||vp?.status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(vp.reason||""))return true;
   if(a.d?.decision==="REWORK_REQUESTED"&&effectiveGeometryIntent(a.q)!=="FRONT_CANDIDATE")return true;
   if(effectiveGeometryIntent(a.q)==="ANGLE"&&a.q.auto_geometry_analysis)return true;
+  if(measuredGeometryHold(a.q))return true;
   if(a.q.auto_geometry_correction?.policy_version===2)return false;
   return measuredGeometryHold(a.q)||(!a.d&&!a.q.auto_geometry_correction&&(job.revision_num||1)===1)||
     (a.q.auto_geometry_analysis?.scene?.intent==="ANGLE");
@@ -518,6 +527,7 @@ function state(job,a) {
     can_retry_rework:!!a.q&&!a.revision&&a.d?.decision==="REWORK_REQUESTED"&&(job.revision_num||1)<12,
     can_upload_revision:(a.d?.decision==="REWORK_REQUESTED"||a.autoHold)&&!a.revision,
     geometry_hold:measuredGeometryHold(a.q),
+    geometry_hold_reason:geometryHoldReason(a.q),
     frontal_rework_available:effectiveGeometryIntent(a.q)==="FRONT_CANDIDATE"&&!a.revision&&!a.approved&&(job.revision_num||1)<12&&(!a.d||(a.d.decision==="REWORK_REQUESTED"&&a.d.categories?.length===1&&a.d.categories[0]==="geometry")),
     can_auto_geometry_reprocess:canGeometryRetry(job,a),
     can_geometry_rework:!!a.q&&!a.revision&&(

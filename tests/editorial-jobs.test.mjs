@@ -789,6 +789,7 @@ test("measured angled geometry HOLD cannot be approved and can be reprocessed fr
  await h.r2.put(key,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});
  const status=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
  assert.equal(status.geometry_hold,true);
+ assert.equal(status.geometry_hold_reason,"VERTICALS_UNCONFIRMED");
  assert.equal(status.source_verification.geometry_preservation,"GEOMETRY_HOLD");
  assert.equal(status.can_approve,false);
  assert.equal(status.can_auto_geometry_reprocess,true);
@@ -908,6 +909,7 @@ test("post-pitch frontal HOLD cannot be presented as complete geometry or approv
  assert.equal(st.geometry_hold,true);
  assert.equal(st.can_approve,false);
  assert.equal(st.can_auto_geometry_reprocess,true);
+ assert.equal(st.geometry_hold_reason,"FRONTAL_AXES_UNCONFIRMED");
  assert.equal(st.automatic_geometry_analysis.frontality_review.status,"HOLD");
  assert.equal((await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS})).status,409);
 });
@@ -941,6 +943,7 @@ test("crop-blocked high-confidence geometry reports HOLD and can retry from orig
  assert.equal(st.geometry_hold,true);
  assert.equal(st.can_approve,false);
  assert.equal(st.can_auto_geometry_reprocess,true);
+ assert.equal(st.geometry_hold_reason,"FULL_EXTENT_LIMIT");
  assert.equal(st.automatic_geometry_analysis.perspective_reason,"VERTICAL_PERSPECTIVE_SAFE_CROP_OR_DRIFT_LIMIT");
 });
 
@@ -1092,6 +1095,7 @@ test("residual radial curvature detected after projective correction blocks tech
  const st=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
  assert.equal(st.geometry_hold,true);
  assert.equal(st.can_approve,false);
+ assert.equal(st.geometry_hold_reason,"RESIDUAL_CURVATURE");
  assert.equal(st.source_verification.plumb_line_review.status,"RESIDUAL_CURVATURE_DETECTED");
  const res=await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS});
  assert.equal(res.status,409);

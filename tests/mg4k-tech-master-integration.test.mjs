@@ -33,7 +33,7 @@ test("TECH MASTER remains a non-generative QA-gated stage",()=>{
     'id="intake-check-materials"',
     "intakeHandoff",
   ]) assert.ok(tech.includes(token),token);
-  assert.match(tech,/<button[^>]*id="intake-approve"[^>]*disabled[^>]*>Утвердить<\/button>/);
+  assert.match(tech,/<button[^>]*id="intake-approve"[^>]*disabled[^>]*>Утвердить геометрию<\/button>/);
   assert.ok(tech.includes('if(decision==="APPROVED"&&!reviewChecksPass())'));
   assert.ok(tech.includes("Утверждённый TIFF сохранён и принят выбранным контуром. Генерация не запускалась."));
 });

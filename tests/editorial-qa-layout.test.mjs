@@ -169,3 +169,20 @@ test("source screen hides future QA and does not race concurrent preview request
  assert.match(html,/AWAITING_TECH_PROCESSING:"Исходник сохранён"/);
  assert.match(html,/intakeState=null;updateIntakeActions\(\);setSourceUI\("confirmation_error"\)/);
 });
+
+test("geometry HOLD explains blocked approval and provides an eligible next action",()=>{
+ const code=between("function geometryHoldPresentation(data){","function updateIntakeActions(){");
+ const nodes=new Map();const e=id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,checked:true,disabled:false});return nodes.get(id)};
+ const api=new Script(code+";({geometryHoldPresentation,renderGeometryHold})").runInNewContext({e,intakeBusy:false});
+ api.renderGeometryHold({geometry_hold:true,geometry_hold_reason:"FRONTAL_AXES_UNCONFIRMED",can_geometry_rework:true,frontal_rework_available:true});
+ assert.equal(e("intake-geometry-hold").hidden,false);
+ assert.match(e("intake-geometry-hold-reason").textContent,/главной плоскости/);
+ assert.equal(e("intake-hold-retry").hidden,false);assert.equal(e("intake-hold-retry").disabled,false);
+ assert.equal(e("intake-check-geometry").checked,false);assert.equal(e("intake-check-geometry").disabled,true);
+ api.renderGeometryHold({geometry_hold:true,can_geometry_rework:true,can_auto_geometry_reprocess:true});
+ assert.equal(e("intake-hold-front").hidden,false);
+ api.renderGeometryHold({geometry_hold:true});assert.equal(e("intake-hold-unavailable").hidden,false);
+ api.renderGeometryHold({geometry_hold:false,can_approve:true});assert.equal(e("intake-geometry-hold").hidden,true);assert.equal(e("intake-check-geometry").disabled,false);
+ assert.match(html,/id="intake-approve" disabled type="button">Утвердить геометрию/);
+ assert.match(html,/e\("intake-canvas-start"\).hidden=!c&&data.geometry_hold===true/);
+});

@@ -173,7 +173,7 @@
 .source-state[data-phase="error"] strong{color:#ffd2c6}
 .source-state progress{width:100%;height:8px;accent-color:#58b7d9}
 .source-state button{justify-self:start}
-#intake-status-row[hidden],#intake-qa-actions[hidden],#source-upload-state[hidden],#source-upload-state [hidden],#intake-process[hidden],#upload[hidden],#intake-empty{display:none!important}
+#intake-geometry-hold[hidden],#intake-geometry-hold [hidden],#intake-status-row[hidden],#intake-qa-actions[hidden],#source-upload-state[hidden],#source-upload-state [hidden],#intake-process[hidden],#upload[hidden],#intake-empty{display:none!important}
 #intake-source-caption{display:block!important}
 #intake-source-stage figcaption{font-size:12px}
 #upload-result{font-size:11px;overflow-wrap:anywhere}
@@ -384,13 +384,21 @@
         
       </figure>
       </div>
+      <section id="intake-geometry-hold" class="source-state" data-phase="error" hidden role="status">
+        <strong>Геометрия требует исправления</strong>
+        <p id="intake-geometry-hold-reason"></p>
+        <p>Заполнение окружения доступно только после исправления и утверждения геометрии.</p>
+        <button class="btn primary-action" id="intake-hold-retry" type="button" hidden>Исправить геометрию</button>
+        <button class="btn mutebtn" id="intake-hold-front" type="button" hidden>Фасад должен быть фронтальным</button>
+        <p id="intake-hold-unavailable" hidden>Автоматическая доработка этой версии недоступна. Начните новое задание с оригинальной фотографии.</p>
+      </section>
       <div id="intake-visual-checks" class="qa-checklist" hidden>
         <label><input type="checkbox" id="intake-check-preview"> Изображение рассмотрено в полном разрешении</label>
         <label><input type="checkbox" id="intake-check-geometry"> <span id="intake-geometry-check-label">Геометрия, перспектива и архитектура соответствуют исходнику</span></label>
         <label><input type="checkbox" id="intake-check-materials"> Материалы, свет и идентичность объектов сохранены; HDR отсутствует</label>
       </div>
       <div class="flex qa-actions" id="intake-qa-actions" hidden>
-        <button class="btn" id="intake-approve" disabled type="button">Утвердить</button>
+        <button class="btn" id="intake-approve" disabled type="button">Утвердить геометрию</button>
         <button class="btn mutebtn" id="intake-reject" disabled type="button">Доработать</button>
         <!-- Export/transfer is a separate fourth step AFTER human QA. -->
       </div>
@@ -794,6 +802,7 @@ async function renderCanvasFill(data){
  const fraction=data.automatic_geometry_analysis?.canvas_review?.background_fraction;
  const active=c?.active===true;
  e("intake-canvas-start").disabled=canvasFillBusy||data.can_canvas_fill!==true;
+ e("intake-canvas-start").hidden=!c&&data.geometry_hold===true;
  e("intake-canvas-start").textContent=c?.can_reuse_donor?"Пересобрать швы без оплаты":c?.can_retry?"Повторить заполнение":"Заполнить пустые области";
  e("intake-canvas-regenerate").hidden=!(c?.can_reuse_donor&&c?.can_retry);
  e("intake-canvas-regenerate").disabled=canvasFillBusy||!(c?.can_reuse_donor&&c?.can_retry);
@@ -804,7 +813,7 @@ async function renderCanvasFill(data){
    c?.decision==="REJECTED"?"Заполнение отклонено. Повторный запуск требует нового подтверждения расходов.":
    c?.status==="HOLD"||c?.status==="FAILED"?"Заполнение остановлено: "+(c.error||"не пройдена проверка")+". Исходный TIFF сохранён.":
    c?((stages[c.stage]||c.status)+(typeof c.progress==="number"?" · "+c.progress+"%":"")):
-   (Number.isFinite(fraction)?"Пустая область: "+(fraction*100).toFixed(1)+"%. ":"")+"После утверждения геометрии заполните только недостающие области. Один платный запрос к Nano Banana Pro.";
+   (Number.isFinite(fraction)?"Пустая область: "+(fraction*100).toFixed(1)+"%. ":"")+(data.geometry_hold?"Сначала исправьте геометрию — действие находится выше.":"После утверждения геометрии заполните только недостающие области. Один платный запрос к Nano Banana Pro.");
  const ready=c?.can_preview===true,review=c?.can_review===true;
  e("intake-canvas-review").hidden=!ready;
  e("intake-canvas-download").hidden=c?.can_download!==true;
@@ -872,6 +881,27 @@ async function downloadCanvasFill(){
  }catch(error){e("intake-canvas-notice").textContent="Ошибка скачивания: "+String(error.message||error)}
  finally{canvasFillBusy=false;updateIntakeActions()}
 }
+function geometryHoldPresentation(data){
+ const messages={RESIDUAL_CURVATURE:"Обнаружена остаточная кривизна линий. Оптическая коррекция не подтверждена.",
+ FRONTAL_AXES_UNCONFIRMED:"Не подтверждены вертикали или горизонтали главной плоскости фасада.",
+ FULL_EXTENT_LIMIT:"Не удалось безопасно исправить перспективу с сохранением всего кадра.",
+ VERTICALS_UNCONFIRMED:"Обнаруженное отклонение вертикалей не устранено."};
+ return {blocked:data.geometry_hold===true,reason:messages[data.geometry_hold_reason]||"Автоматическая проверка геометрии не пройдена.",
+ retry:data.can_auto_geometry_reprocess===true||data.can_geometry_rework===true&&data.frontal_rework_available===true,
+ front:data.can_geometry_rework===true&&data.frontal_rework_available!==true};
+}
+function renderGeometryHold(data){
+ const h=geometryHoldPresentation(data);
+ e("intake-geometry-hold").hidden=!h.blocked;
+ e("intake-geometry-hold-reason").textContent=h.reason;
+ e("intake-hold-retry").hidden=!h.retry;e("intake-hold-retry").disabled=intakeBusy||!h.retry;
+ e("intake-hold-front").hidden=!h.front;e("intake-hold-front").disabled=intakeBusy||!h.front;
+ e("intake-hold-unavailable").hidden=h.retry||h.front;
+ for(const id of ["intake-check-preview","intake-check-geometry","intake-check-materials"]){
+   e(id).disabled=h.blocked;
+   if(h.blocked)e(id).checked=false;
+ }
+}
 function updateIntakeActions(){
  const data=intakeState||{};
  renderCanvasFill(data).catch(()=>{});
@@ -881,6 +911,7 @@ function updateIntakeActions(){
  e("intake-approve").hidden=data.can_approve!==true;
  e("intake-reject").hidden=data.can_rework!==true;
  e("intake-reject").textContent=data.can_retry_rework?"Повторить доработку":"На доработку";
+ renderGeometryHold(data);
  e("intake-process").disabled=intakeBusy||data.can_start_processing!==true||
    intakeStagePreviewFor!==data.job_id;
  e("intake-process").hidden=data.can_start_processing!==true||intakeStagePreviewFor!==data.job_id;
@@ -1762,6 +1793,8 @@ e("intake-rework-cancel").addEventListener("click",()=>e("intake-rework-form").h
 e("intake-revision-submit").addEventListener("click",uploadRevision);
  e("intake-revision-file").addEventListener("change",updateIntakeActions);
  e("intake-front-auto").addEventListener("click",automaticFrontRework);
+ e("intake-hold-front").addEventListener("click",automaticFrontRework);
+ e("intake-hold-retry").addEventListener("click",()=>intakeState?.frontal_rework_available?automaticFrontRework():startAutoGeometryVersion());
 
 e("intake-auto-rework").addEventListener("click",automaticRework);
 e("intake-rework-categories").addEventListener("change",updatePhotoParameters);
