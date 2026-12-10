@@ -468,6 +468,29 @@ def apply(rgb16, analysis):
             else:
                 front_review.update(status="HOLD",reason="FRONT_RESIDUAL_QA_FAILED")
     base["frontality_review"]=front_review
+    if evidence.get("method")=="DISTRIBUTED_TRACK_CONSENSUS_V1":
+        # Verify the same physical lines used for the camera model, not just
+        # a different set of lines detected after warping.
+        source_scale=np.array([w,h],float)
+        same_before=[];same_after=[]
+        for item in analysis.get("vertical_candidate_lines",[]):
+            p=np.asarray(item["xyxy_norm"],float).reshape(2,2)
+            line=(p[1]-p[0])*source_scale
+            ray=(np.array(vp)-p.mean(axis=0))*source_scale
+            deviation=math.degrees(math.asin(min(1.,abs(line[0]*ray[1]-line[1]*ray[0])/max(1e-9,np.linalg.norm(line)*np.linalg.norm(ray)))))
+            if deviation>.85:continue
+            pp=cv2.perspectiveTransform((p*source_scale).reshape(-1,1,2),H).reshape(2,2)
+            dx,dy=pp[1]-pp[0]
+            same_before.append(abs(math.degrees(math.atan2(line[0],line[1]))))
+            same_after.append(abs(math.degrees(math.atan2(dx,dy))))
+        if len(same_after)<8:
+            base["reason"]="ROBUST_TRACK_QA_INSUFFICIENT"
+            return rgb16,base
+        p90_before=float(np.percentile(same_before,90));p90_after=float(np.percentile(same_after,90))
+        base["matched_track_qa"]={"count":len(same_after),"p90_before_deg":p90_before,"p90_after_deg":p90_after}
+        if p90_after>1.0 or p90_after>=p90_before*.70:
+            base["reason"]="ROBUST_TRACK_QA_RESIDUAL_HOLD"
+            return rgb16,base
     if horizontal_only and not frontal_applied:
         base["reason"]="FRONT_RESIDUAL_QA_FAILED"
         return rgb16,base
