@@ -1,0 +1,117 @@
+name: Live browser acceptance — TECH MASTER
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/editorial-browser-acceptance.yml']
+permissions:
+  contents: read
+concurrency:
+  group: editorial-browser-acceptance
+  cancel-in-progress: false
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Chromium and TIFF inspection
+        run: |
+          python -m pip install playwright pillow tifffile numpy
+          python -m playwright install --with-deps chromium
+      - name: Exercise one synthetic fixture in the actual production UI
+        shell: bash
+        run: |
+          mkdir -p browser-evidence
+          python - <<'PY'
+          import sys, time, json, hashlib
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright, expect
+          import tifffile
+          sys.path.insert(0,"scripts")
+          from editorial_cloud_smoke import make_png
+          out=Path("browser-evidence")
+          image=make_png()
+          (out/"synthetic-fixture.png").write_bytes(image)
+          root="https://4k-upscaler.kontrakevich.workers.dev"
+          report={"fixture":"deterministic synthetic PNG; not a real photograph","paid_generation":False,"checks":[]}
+          def record(name,**kw):
+              report["checks"].append({"name":name,**kw})
+              (out/"report.json").write_text(json.dumps(report,indent=2,ensure_ascii=False))
+              print("BROWSER_PASS",name,kw,flush=True)
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              context=browser.new_context(viewport={"width":1440,"height":1000},accept_downloads=True)
+              page=context.new_page()
+              errors=[]
+              page.on("pageerror",lambda e: errors.append(str(e)))
+              try:
+                  # Wait for the actual deployed HTML with the new single-state controls.
+                  for attempt in range(24):
+                      page.goto(root+"/editorial-photo.html?acceptance="+str(attempt),wait_until="domcontentloaded",timeout=30000)
+                      if page.locator("#intake-qa-actions").count() and page.locator("#source-state-title").count():break
+                      time.sleep(10)
+                  else: raise AssertionError("latest UI not deployed or inaccessible")
+                  expect(page.locator("#source-state-title")).to_have_text("Выберите фотографию")
+                  expect(page.locator("#intake-process")).to_be_hidden()
+                  expect(page.locator("#intake-qa-actions")).to_be_hidden()
+                  record("empty_state")
+                  page.locator("#file").set_input_files(str(out/"synthetic-fixture.png"))
+                  expect(page.locator("#source-state-title")).to_have_text("Фото загружено. Можно начинать",timeout=90000)
+                  expect(page.locator("#intake-source-image")).to_be_visible()
+                  assert page.locator("#intake-source-image").evaluate("i=>i.complete&&i.naturalWidth===500&&i.naturalHeight===500")
+                  expect(page.locator("#intake-process")).to_be_enabled()
+                  expect(page.locator("#intake-qa-actions")).to_be_hidden()
+                  page.screenshot(path=str(out/"01-source-ready.png"),full_page=True)
+                  record("server_preview_decoded_and_start_enabled")
+                  job=page.evaluate("location.hash.split('intake=')[1]")
+                  assert job and len(job)==36
+                  report["job_id"]=job
+                  page.locator("#intake-process").click()
+                  expect(page.locator("#intake-visual-checks")).to_be_visible(timeout=270000)
+                  expect(page.locator("#intake-split-viewer")).to_be_visible(timeout=30000)
+                  expect(page.locator("#intake-approve")).to_be_disabled()
+                  token=page.evaluate("(id)=>JSON.parse(localStorage.getItem('mg4k-editorial-job-access-v1'))[id].token",job)
+                  headers={"x-editorial-job-token":token}
+                  status=context.request.get(root+"/api/editorial/job/status?job="+job,headers=headers)
+                  assert status.ok
+                  state=status.json()
+                  assert state["technical_master_ready"] and state["can_approve"] and not state["can_download"],state.get("status")
+                  original=context.request.get(root+"/api/editorial/job/source?job="+job,headers=headers)
+                  assert original.ok and original.body()==image
+                  preview=context.request.get(root+"/api/editorial/job/preview?job="+job,headers=headers)
+                  assert preview.ok
+                  (out/"technical-preview.jpg").write_bytes(preview.body())
+                  page.screenshot(path=str(out/"02-review.png"),full_page=True)
+                  record("tech_preview_and_split_original_exact",status=state["status"])
+                  # Simulated acceptance for THIS synthetic fixture only; no real user photo is approved.
+                  for id in ["intake-check-preview","intake-check-geometry","intake-check-materials"]:
+                      page.locator("#"+id).check()
+                  expect(page.locator("#intake-approve")).to_be_enabled()
+                  page.locator("#intake-approve").click()
+                  expect(page.locator("#intake-download")).to_be_enabled(timeout=60000)
+                  with page.expect_download(timeout=60000) as downloaded:
+                      page.locator("#intake-download").click()
+                  target=out/"synthetic-tech-master.tif"
+                  downloaded.value.save_as(str(target))
+                  raster=tifffile.imread(target)
+                  assert raster.shape[:2]==(500,500) and str(raster.dtype)=="uint16", (raster.shape,str(raster.dtype))
+                  assert not errors,errors[:5]
+                  record("synthetic_fixture_approval_and_download",dimensions=list(raster.shape),dtype=str(raster.dtype),sha256=hashlib.sha256(target.read_bytes()).hexdigest())
+                  page.screenshot(path=str(out/"03-export.png"),full_page=True)
+              except Exception:
+                  page.screenshot(path=str(out/"failure.png"),full_page=True)
+                  report["page_errors"]=errors
+                  report["visible_text"]=page.locator("body").inner_text()[:2500]
+                  (out/"report.json").write_text(json.dumps(report,indent=2,ensure_ascii=False))
+                  raise
+              finally:
+                  browser.close()
+          PY
+      - name: Save browser evidence and test TIFF
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: editorial-browser-evidence
+          path: browser-evidence/
+          retention-days: 30
