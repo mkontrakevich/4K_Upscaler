@@ -49,7 +49,7 @@ jobs:
                   # Wait for the actual deployed HTML with the new single-state controls.
                   for attempt in range(24):
                       page.goto(root+"/editorial-photo.html?acceptance="+str(attempt),wait_until="domcontentloaded",timeout=30000)
-                      if page.locator("#intake-qa-actions").count() and page.locator("#source-state-title").count():break
+                      if page.locator("#intake-qa-actions").count() and page.locator("#source-state-title").count() and page.locator("#source-restore-previous").count():break
                       time.sleep(10)
                   else: raise AssertionError("latest UI not deployed or inaccessible")
                   expect(page.locator("#source-state-title")).to_have_text("Выберите фотографию")
@@ -64,7 +64,7 @@ jobs:
                   expect(page.locator("#intake-qa-actions")).to_be_hidden()
                   page.screenshot(path=str(out/"01-source-ready.png"),full_page=True)
                   record("server_preview_decoded_and_start_enabled")
-                  job=page.evaluate("location.hash.split('intake=')[1]")
+                  job=page.locator("#intake-id").inner_text().split(" · ")[0]
                   assert job and len(job)==36
                   report["job_id"]=job
                   page.locator("#intake-process").click()
@@ -99,6 +99,29 @@ jobs:
                   assert not errors,errors[:5]
                   record("synthetic_fixture_approval_and_download",dimensions=list(raster.shape),dtype=str(raster.dtype),sha256=hashlib.sha256(target.read_bytes()).hexdigest())
                   page.screenshot(path=str(out/"03-export.png"),full_page=True)
+                  page.reload(wait_until="domcontentloaded")
+                  expect(page.locator("#source-state-title")).to_have_text("Выберите фотографию")
+                  expect(page.locator("#intake-source-stage")).to_be_hidden()
+                  expect(page.locator("#intake-process")).to_be_hidden()
+                  assert page.evaluate("(id)=>!!JSON.parse(localStorage.getItem('mg4k-editorial-job-access-v1'))[id]",job)
+                  page.locator("#file").set_input_files(str(out/"synthetic-fixture.png"))
+                  expect(page.locator("#source-state-title")).to_have_text("Фото загружено. Можно начинать",timeout=90000)
+                  new_job=page.locator("#intake-id").inner_text().split(" · ")[0]
+                  assert new_job!=job and len(new_job)==36
+                  record("reload_clean_and_same_file_new_job",new_job_id=new_job)
+                  page.goto(root+"/editorial-photo.html#intake="+job,wait_until="domcontentloaded")
+                  expect(page.locator("#intake-id")).to_contain_text(job,timeout=30000)
+                  assert not page.evaluate("location.hash")
+                  record("explicit_previous_job_access_preserved")
+                  page.goto(root+"/studio",wait_until="domcontentloaded")
+                  embedded=page.frame_locator("#unified-tech-frame")
+                  expect(embedded.locator("#source-state-title")).to_have_text("Выберите фотографию",timeout=30000)
+                  expect(embedded.locator("#intake-source-stage")).to_be_hidden()
+                  record("studio_starts_empty")
+                  expect(embedded.locator("#source-restore-previous")).to_be_visible()
+                  embedded.locator("#source-restore-previous").click()
+                  expect(embedded.locator("#intake-id")).to_contain_text(new_job,timeout=30000)
+                  record("restore_previous_task_only_on_command")
               except Exception:
                   page.screenshot(path=str(out/"failure.png"),full_page=True)
                   report["page_errors"]=errors

@@ -3134,7 +3134,7 @@ document.addEventListener("keydown",event=>{
 async function initCloudUi(){
   loadPromptPresets();renderSceneAnalysis();renderLocks();renderPromptPresets();renderCustomLocks();$("additions-editor").value=additionsText;resetResult();syncPromptFromLocks(true);
   await initBillingUi();
-  const restored=await restoreSessionHistory();
+  const restored=!STUDIO_PATH&&await restoreSessionHistory();
   if(restored)return;
   try{
     await startCloudSession();
@@ -3147,7 +3147,7 @@ window.MG4KUiReady=initCloudUi();
 window.MG4KGetCurrentSource=()=>currentSourceItem()?.editorialImport?.jobId||null;
 window.MG4KGetStudioState=()=>({busy:sceneAnalysisBusy,ready:!!sceneAnalysis,scene:sceneAnalysis?.scene_type||null,portrait:portraitLockActive(),job:currentJob?latestJobState:null});
 window.addEventListener("pagehide",()=>persistSessionHistory());
-window.addEventListener("pageshow",e=>{if(e.persisted)restoreSessionHistory()});
+window.addEventListener("pageshow",e=>{if(e.persisted){if(STUDIO_PATH)location.reload();else restoreSessionHistory()}});
 </script>
 <script src="/editorial-import.js" defer></script>
 <script src="/unified-workflow.js" defer></script>

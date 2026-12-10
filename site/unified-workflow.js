@@ -113,7 +113,7 @@ async function handoff(id){
 window.addEventListener("message",event=>{
  if(event.origin!==location.origin||event.source!==frame.contentWindow)return;
  if(event.data?.type==="MG4K_TECH_NEW_SOURCE"){
-  sourceEpoch++;activeTechId="";importing=false;scene=null;portrait=false;previous=null;showTech();return;
+  sourceEpoch++;activeTechId="";importing=false;scene=null;portrait=false;showTech();return;
  }
  if(event.data?.type==="MG4K_SOURCE_STATE"){
   const d=event.data,id=String(d.jobId||"");
@@ -126,14 +126,13 @@ window.addEventListener("message",event=>{
   const d=event.data,id=String(d.jobId||"");
   if(id!==activeTechId){sourceEpoch++;activeTechId=id;importing=false;scene=null;portrait=false;showTech();}
   if(activeStage==="tech"&&!importing)updateStage(id?1:0,{message:d.error||"",guideText:d.label||null,progress:typeof d.progress==="number"?d.progress:null,indeterminate:d.indeterminate===true});
-  if(previous?.stage==="art"&&previous.id===id&&d.status==="MG4K_MASTER_IMPORTED"){previous=null;handoff(id);}
  }
 });
 document.addEventListener("click",event=>{
  const a=event.target.closest("a");if(!a)return;const url=new URL(a.href,location.href);
  if(url.origin===location.origin&&url.pathname==="/editorial-photo.html"&&!a.closest(".top-actions")){event.preventDefault();showTech();}
 });
-let previous=null;try{previous=JSON.parse(sessionStorage.getItem(KEY)||"null");}catch{}
+// Never resume a previous stage on page entry.
+try{sessionStorage.removeItem(KEY)}catch{}
 showTech();
-// Resume art only after the iframe confirms the same active TECH job.
 })();
