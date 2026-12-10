@@ -160,7 +160,12 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
     if scene_intelligence is not None and correction_plan is None:
         from editorial_scene_intelligence import scene_advice
         semantic_advice=scene_advice(json.loads(scene_intelligence.read_text(encoding="utf-8")),expected_sha.lower())
-        if semantic_advice and semantic_advice.get("mode")=="MAIN_PLANE" and (auto_optics or {}).get("distortion",{}).get("status")=="APPLIED":
+        orientation=1
+        try:
+            from PIL import Image
+            with Image.open(source) as im:orientation=int(im.getexif().get(274,1))
+        except Exception:orientation=0
+        if semantic_advice and semantic_advice.get("mode")=="MAIN_PLANE" and (orientation!=1 or (auto_optics or {}).get("distortion",{}).get("status")=="APPLIED"):
             # The source ROI is no longer an exact coordinate system after lens remap.
             # Do not silently use the wrong plane.
             semantic_advice={**semantic_advice,"roi_unmapped":True}
