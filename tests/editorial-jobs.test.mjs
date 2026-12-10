@@ -1109,3 +1109,46 @@ test("canvas donor MIME sniffing accepts actual PNG JPEG WebP signatures only",(
  assert.equal(canvasDonorMime(Uint8Array.from([137,80,78,71])),null);
  assert.equal(canvasDonorMime(new TextEncoder().encode("{invalid payload}")),null);
 });
+
+
+test("scene intelligence is source bound, cached, strictly validated and never a warp authority",async()=>{
+ const {analyzeScene,validateScene,scenePending,sceneForStatus}=await import("../src/editorial_scene_intelligence.js");
+ const bucket=mockR2(),bytes=new Uint8Array(22000);bytes.set([255,216,255]);
+ const sha=[...new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))].map(x=>x.toString(16).padStart(2,"0")).join("");
+ const job={job_id:"11111111-1111-4111-8111-111111111111",source_key:"source",source_bytes:bytes.length,source_sha256:sha,mime:"image/jpeg"};
+ await bucket.put("source",bytes);
+ const env={TROPICANA_EDITORIAL_R2:bucket,OPENROUTER_API_KEY:"mock-only"};
+ let requests=0;
+ const model={type:"PSEUDO_FRONTAL",confidence:.92,intent:"RECTIFY_MAIN_PLANE",roi:[.1,.2,.9,.8],subject:"Фасад",reason:"Главная плоскость",homography:[1,2,3]};
+ const mock=async(url,options)=>{
+  requests++;
+  assert.equal(url,"https://openrouter.ai/api/v1/chat/completions");
+  const body=JSON.parse(options.body);assert.ok(body.messages[0].content[1].image_url.url.startsWith("data:image/jpeg;base64,"));
+  return Response.json({choices:[{message:{content:JSON.stringify(model)}}],usage:{cost:.002}});
+ };
+ const r=await analyzeScene(env,job,mock);assert.equal(r.status,"READY");assert.equal(r.scene.intent,"RECTIFY_MAIN_PLANE");assert.equal(r.scene.homography,undefined);
+ assert.equal(r.source_sha256,sha);assert.equal(r.usage.cost_usd,.002);
+ assert.equal((await analyzeScene(env,job,mock)).status,"READY");assert.equal(requests,1);
+ assert.equal((await analyzeScene(env,{...job,source_sha256:"b".repeat(64)},mock)).status,"HOLD");assert.equal(requests,1);
+ assert.equal(validateScene({...model,confidence:.6}).intent,"UNCERTAIN");
+ assert.equal(validateScene({...model,type:"PORTRAIT"}).intent,"UNCERTAIN");
+ assert.equal(validateScene({...model,roi:[.8,.1,.2,.9]}).roi,null);
+ assert.throws(()=>validateScene({...model,type:"WRONG"}),/invalid_schema/);
+ assert.equal(scenePending({status:"PENDING",started_at:Date.now()}),true);
+ assert.equal(sceneForStatus({status:"PENDING",started_at:0}).status,"HOLD");
+ const h=harness(),j=await intake(h),url="/api/editorial/job/scene-analysis?job="+j.job_id;
+ assert.equal((await h.call(url,"POST",{},true)).status,422);
+ assert.equal((await h.call(url,"POST",{paid_confirmed:true},false)).status,404);
+});
+
+test("semantic main-plane hypothesis cannot be approved without measured frontal QA",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ const k="tropicana-park/editorial-jobs/"+job.job_id+"/technical/qa.json",q=await (await h.r2.get(k)).json();
+ q.auto_geometry_analysis={scene:{intent:"UNKNOWN"},semantic_advice:{mode:"MAIN_PLANE",type:"PSEUDO_FRONTAL",roi:[.1,.1,.9,.9]}};
+ await h.r2.put(k,JSON.stringify(q));
+ const st=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(st.geometry_hold,true);
+ assert.equal(st.can_approve,false);
+ assert.equal(st.geometry_hold_reason,"FRONTAL_AXES_UNCONFIRMED");
+ assert.equal((await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS})).status,409);
+});
