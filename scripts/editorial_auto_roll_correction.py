@@ -61,7 +61,8 @@ def apply(rgb16, analysis):
     n=analysis.get("vertical_inlier_count") or 0
     if not all(isinstance(x,(int,float)) and math.isfinite(x) for x in (tilt,mad,conf)):
         return rgb16,_evidence("HOLD","UNRELIABLE_VERTICAL_MEASUREMENTS",analysis)
-    if (v.get("status")!="CANDIDATE_FOR_VALIDATION" or n<10 or mad>.65 or
+    minimum=6 if (analysis.get("evidence_ensemble") or {}).get("used") else 10
+    if (v.get("status")!="CANDIDATE_FOR_VALIDATION" or n<minimum or mad>.65 or
         float(conf)<.90 or v.get("spatial_x_span",0)<.30 or
         v.get("spatial_y_span",0)<.25):
         return rgb16,_evidence("HOLD","INDEPENDENT_VERTICAL_SUPPORT_INSUFFICIENT",analysis)
