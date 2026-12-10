@@ -32,7 +32,7 @@ def sha(path: Path) -> str:
     return h.hexdigest()
 
 
-def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_plan: Path | None = None, progress_path: Path | None = None) -> dict:
+def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_plan: Path | None = None, progress_path: Path | None = None, scene_intelligence: Path | None = None) -> dict:
     def report(stage, percent):
         if progress_path is not None:
             tmp = progress_path.with_suffix(".tmp")
@@ -156,6 +156,15 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
             "next_stage":"MANUAL_DIAGNOSTIC_ONLY"
         }
 
+    semantic_advice=None
+    if scene_intelligence is not None and correction_plan is None:
+        from editorial_scene_intelligence import scene_advice
+        semantic_advice=scene_advice(json.loads(scene_intelligence.read_text(encoding="utf-8")),expected_sha.lower())
+        if semantic_advice and semantic_advice.get("mode")=="MAIN_PLANE" and (auto_optics or {}).get("distortion",{}).get("status")=="APPLIED":
+            # The source ROI is no longer an exact coordinate system after lens remap.
+            # Do not silently use the wrong plane.
+            semantic_advice={**semantic_advice,"roi_unmapped":True}
+        scene_analysis["semantic_advice"]=semantic_advice
     if correction_plan is None or automatic_front:
         report("geometry_correction", 55)
         from editorial_auto_roll_correction import apply as auto_roll
@@ -169,7 +178,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
             if automatic_front:
                 auto_perspective={"status":"HOLD","reason":"EXPLICIT_FACADE_SINGLE_WARP"}
             else:
-                rgb16, auto_perspective = auto_vertical(rgb16, post_roll_analysis)
+                rgb16, auto_perspective = auto_vertical(rgb16, post_roll_analysis, semantic_advice=semantic_advice)
                 if auto_perspective.get("status")!="APPLIED" and (auto_perspective.get("frontality_review") or {}).get("status")!="HOLD":
                     rgb16,auto_geometry=auto_roll(rgb16,scene_analysis)
         except Exception as error:
@@ -462,8 +471,9 @@ def main() -> None:
     p.add_argument("--source-sha256", required=True)
     p.add_argument("--correction-plan", type=Path, default=None)
     p.add_argument("--progress-path", type=Path, default=None)
+    p.add_argument("--scene-intelligence", type=Path, default=None)
     args = p.parse_args()
-    print(json.dumps(prepare(args.input, args.out, args.job_id, args.source_sha256, args.correction_plan, args.progress_path),
+    print(json.dumps(prepare(args.input, args.out, args.job_id, args.source_sha256, args.correction_plan, args.progress_path, args.scene_intelligence),
                      ensure_ascii=False, indent=2))
 
 
