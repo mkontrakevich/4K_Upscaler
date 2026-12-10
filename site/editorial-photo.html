@@ -173,7 +173,7 @@
 .source-state[data-phase="error"] strong{color:#ffd2c6}
 .source-state progress{width:100%;height:8px;accent-color:#58b7d9}
 .source-state button{justify-self:start}
-#source-upload-state[hidden],#source-upload-state [hidden],#intake-process[hidden],#upload[hidden],#intake-empty{display:none!important}
+#intake-status-row[hidden],#intake-qa-actions[hidden],#source-upload-state[hidden],#source-upload-state [hidden],#intake-process[hidden],#upload[hidden],#intake-empty{display:none!important}
 #intake-source-caption{display:block!important}
 #intake-source-stage figcaption{font-size:12px}
 #upload-result{font-size:11px;overflow-wrap:anywhere}
@@ -216,7 +216,7 @@
       </div>
       <p id="yandex-status" class="muted" role="status"></p>
 
-      <details class="computer-upload">
+      <details class="computer-upload" open>
         <summary>Или выбрать файл на компьютере</summary>
         <div class="fields" style="margin-top:12px">
           <input id="file" type="file" accept="image/jpeg,image/png,image/webp,.arw,.dng,.nef,.nrw,.cr2,.cr3,.raf,.orf,.rw2,.pef,.srw,.3fr,.iiq,.x3f">
@@ -248,7 +248,7 @@
         <span class="muted">Исходник не изменяется</span>
       </div>
       <div class="metric intake-technical-id"><span class="muted">Задание</span><strong id="intake-id" class="key">Не создано</strong></div>
-      <div class="metric"><span class="muted">Состояние</span><strong id="intake-status" class="status" aria-live="polite">Ожидание загрузки</strong></div>
+      <div class="metric" id="intake-status-row" hidden><span class="muted">Состояние</span><strong id="intake-status" class="status" aria-live="polite">Ожидание загрузки</strong></div>
       <div class="metric intake-technical-stage"><span class="muted">Этап</span><strong id="intake-stage">—</strong></div>
       <div id="intake-live-stage" hidden><span id="intake-live-action"></span><output id="intake-live-percent"></output></div>
       <progress id="intake-progress" max="100" value="0" hidden class="qa-progress" style="width:100%;height:12px"></progress>
@@ -389,7 +389,7 @@
         <label><input type="checkbox" id="intake-check-geometry"> <span id="intake-geometry-check-label">Геометрия, перспектива и архитектура соответствуют исходнику</span></label>
         <label><input type="checkbox" id="intake-check-materials"> Материалы, свет и идентичность объектов сохранены; HDR отсутствует</label>
       </div>
-      <div class="flex qa-actions">
+      <div class="flex qa-actions" id="intake-qa-actions" hidden>
         <button class="btn" id="intake-approve" disabled type="button">Утвердить</button>
         <button class="btn mutebtn" id="intake-reject" disabled type="button">Доработать</button>
         <!-- Export/transfer is a separate fourth step AFTER human QA. -->
@@ -581,6 +581,7 @@ function sourcePresentation(phase,error=""){
 function renderSourceUI(){
  const {phase,filename,error,kind}=sourceUI,[title,detail]=sourcePresentation(phase,error);
  const panel=e("source-upload-state");panel.dataset.phase=phase;panel.hidden=phase==="later";
+ e("intake-status-row").hidden=phase!=="later";
  e("source-state-title").textContent=title;e("source-state-detail").textContent=detail;
  e("source-state-file").textContent=filename;e("source-state-file").hidden=!filename;
  e("source-state-progress").hidden=!["uploading","checking","stored","starting"].includes(phase);
@@ -610,7 +611,7 @@ let yandexPublicUrl="",yandexCurrentPath="",yandexSelected=null,yandexHistory=[]
 
 let intakePreviewURL=null,intakePreviewFor="",intakePreviewReady=false;
 let intakeSourceURL=null,intakeSourceFor="";
-let intakeStagePreviewFor="",localSourceStageURL=null;
+let intakeStagePreviewFor="",localSourceStageURL=null,sourcePreviewRequest=null;
 let intakeSplitViewer=null,intakeSplitFor="",intakeSplitRequest="";
 function getIntakeSplitViewer(){
  if(!intakeSplitViewer){
@@ -646,7 +647,7 @@ function persistJobToken(id,token){
  for(const [k,v] of Object.entries(current)){if(!v||now-Number(v.at||0)>30*24*3600*1000)delete current[k]}
  current[id]={token,at:now};localStorage.setItem(jobAccessStore,JSON.stringify(current));
 }
-const readableStatus={GEOMETRY_HOLD:"Геометрия требует коррекции",AWAITING_TECH_PROCESSING:"Исходник готов · можно создавать TECH MASTER",QA_INTEGRITY_HOLD:"Нужно повторить проверку результата",HOLD:"Коррекция остановлена безопасно",QUEUED:"TECH MASTER в очереди",PROCESSING:"Создаётся TECH MASTER",TECHNICAL_QA_PENDING:"Проверяю TECH MASTER",AWAITING_HUMAN_QA:"TECH MASTER готов · сравните с исходником",TECH_MASTER_APPROVED:"TECH MASTER утверждён",MG4K_MASTER_IMPORTED:"Передано в MG4K",FAILED:"Обработка не завершена",REWORK_REQUESTED:"Нужна доработка",REVISION_CREATED:"Исправленная версия создана",REJECTED:"Результат отклонён"};
+const readableStatus={GEOMETRY_HOLD:"Геометрия требует коррекции",AWAITING_TECH_PROCESSING:"Исходник сохранён",QA_INTEGRITY_HOLD:"Нужно повторить проверку результата",HOLD:"Коррекция остановлена безопасно",QUEUED:"TECH MASTER в очереди",PROCESSING:"Создаётся TECH MASTER",TECHNICAL_QA_PENDING:"Проверяю TECH MASTER",AWAITING_HUMAN_QA:"TECH MASTER готов · сравните с исходником",TECH_MASTER_APPROVED:"TECH MASTER утверждён",MG4K_MASTER_IMPORTED:"Передано в MG4K",FAILED:"Обработка не завершена",REWORK_REQUESTED:"Нужна доработка",REVISION_CREATED:"Исправленная версия создана",REJECTED:"Результат отклонён"};
 function sessionHeaders(extra={}){return {...extra,"x-session-id":session?.id||"","x-session-token":session?.token||"","x-editorial-job-token":jobToken(intakeId)}}
 function reviewChecksPass(){
  return intakePreviewReady&&["intake-check-preview","intake-check-geometry","intake-check-materials"].every(id=>e(id).checked);
@@ -745,6 +746,9 @@ function updateRawStages(data){
 }
 async function loadSourceStagePreview(id){
  if(intakeStagePreviewFor===id)return;
+ if(sourcePreviewRequest?.id===id)return sourcePreviewRequest.promise;
+ const request={id,promise:null};sourcePreviewRequest=request;
+ request.promise=(async()=>{
  const url=await ensureIntakeSource(id);
  if(intakeId!==id||!url)return;
  const image=e("intake-source-image");image.src=url;
@@ -754,6 +758,8 @@ async function loadSourceStagePreview(id){
  e("intake-source-caption").textContent="Превью камеры или исходного изображения · не технический мастер. Оригинал хранится отдельно и не изменяется.";
  intakeStagePreviewFor=id;
  updateIntakeActions();
+ })();
+ try{return await request.promise}catch(err){if(intakeId===id){if(intakeSourceURL)URL.revokeObjectURL(intakeSourceURL);intakeSourceURL=null;intakeSourceFor="";e("intake-source-image").removeAttribute("src");e("intake-source-stage").hidden=true;}throw err}finally{if(sourcePreviewRequest===request)sourcePreviewRequest=null;}
 }
 async function startTechnicalProcessing(){
  if(!intakeId||intakeBusy||intakeStagePreviewFor!==intakeId||!intakeState?.can_start_processing)return;
@@ -871,6 +877,9 @@ function updateIntakeActions(){
  renderCanvasFill(data).catch(()=>{});
  for(const [id,flag] of [["intake-approve","can_approve"],["intake-reject","can_rework"],["intake-download","can_download"],["intake-handoff","can_handoff"]])
    e(id).disabled=intakeBusy||data[flag]!==true||(id==="intake-approve"&&!reviewChecksPass());
+ e("intake-qa-actions").hidden=!(data.can_approve||data.can_rework);
+ e("intake-approve").hidden=data.can_approve!==true;
+ e("intake-reject").hidden=data.can_rework!==true;
  e("intake-reject").textContent=data.can_retry_rework?"Повторить доработку":"На доработку";
  e("intake-process").disabled=intakeBusy||data.can_start_processing!==true||
    intakeStagePreviewFor!==data.job_id;
@@ -1134,9 +1143,9 @@ async function intakeStatus(){
  const r=await fetch(base+"/job/status?job="+encodeURIComponent(requestedId),{headers:sessionHeaders(),cache:"no-store"});
  const d=await r.json().catch(()=>({error:"invalid_response"}));
  if(intakeId!==requestedId)return;
- if(!r.ok){e("intake-status").textContent="Ошибка "+r.status;e("intake-message").textContent=d.error||"Нет доступа к заданию";if(["checking","stored","ready"].includes(sourceUI.phase))setSourceUI("confirmation_error");return}
+ if(!r.ok){if(["checking","stored","ready","preview_error"].includes(sourceUI.phase)){intakeState=null;updateIntakeActions();setSourceUI("confirmation_error");}e("intake-status").textContent="Ошибка "+r.status;e("intake-message").textContent=d.error||"Нет доступа к заданию";if(["checking","stored","ready"].includes(sourceUI.phase))setSourceUI("confirmation_error");return}
  setIntake(d);
- if(d.source_preview_ready&&intakeStagePreviewFor!==intakeId)
+ if(d.source_preview_ready&&intakeStagePreviewFor!==intakeId&&!sourcePreviewRequest)
   loadSourceStagePreview(intakeId).catch(err=>{if(intakeId===requestedId){e("intake-message").textContent="Превью: "+String(err.message||err);if(!d.technical_master_ready)setSourceUI("preview_error");}});
  if(d.technical_master_ready&&d.technical_qa?.master_sha256)
   loadIntakePreview(intakeId,d.technical_qa.master_sha256).catch(err=>{
@@ -1180,7 +1189,7 @@ function clearIntakeBuffer(){
  e("intake-rework-categories").querySelectorAll("input").forEach(x=>x.checked=false);
  e("intake-rework-hint").textContent="Выберите геометрию отдельно либо свет и цвет.";
  updateIntakeActions();
- intakeStagePreviewFor="";
+ intakeStagePreviewFor="";sourcePreviewRequest=null;
  if(localSourceStageURL){URL.revokeObjectURL(localSourceStageURL);localSourceStageURL=null}
  e("intake-source-stage").hidden=true;
  e("intake-source-image").removeAttribute("src");
