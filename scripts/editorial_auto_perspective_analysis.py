@@ -29,14 +29,14 @@ def _span(points):
     return float(max(points) - min(points))
 
 
-def _line_features(gray):
+def _line_features(gray, minimum_fraction=.035):
     h, w = gray.shape
     lsd = cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD)
     raw = lsd.detect(gray)[0]
     if raw is None:
         return []
     found = []
-    min_length = max(30.0, math.hypot(w, h) * .035)
+    min_length = max(30.0, math.hypot(w, h) * minimum_fraction)
     for x1, y1, x2, y2 in raw.reshape(-1, 4):
         dx, dy = float(x2-x1), float(y2-y1)
         length = math.hypot(dx, dy)
@@ -106,6 +106,69 @@ def _vanishing_direction(lines):
             "support": support, "support_ratio": round(float(ratio), 4)}
 
 
+def _vertical_tracks(items):
+    # Consolidate repeated detections of the same physical edge across
+    # exposure/scale/detector passes. Never count duplicates as new evidence.
+    chosen=[]
+    for item in sorted(items,key=lambda v:v["length"],reverse=True):
+        x,y,u,v=item["p"]
+        if abs(item["vertical_tilt_deg"])>18 or v-y<.10:continue
+        slope=(u-x)/(v-y)
+        center=x+slope*(.5-y)
+        if any(abs(center-a)<.012 and abs(slope-b)<.025 for a,b,_ in chosen):continue
+        chosen.append((center,slope,item))
+    return [v for _,_,v in chosen]
+
+def _rescue_verticals(rgb8,gray,initial,valid=None):
+    h,w=gray.shape
+    gray0=cv2.cvtColor(rgb8,cv2.COLOR_RGB2GRAY)
+    # Exposure variations exist only in the analysis proxy. They help in
+    # theatres, high contrast interiors, night streets and low-key scenes.
+    dark=cv2.LUT(gray0,np.uint8(np.rint(255*(np.arange(256)/255.)**.48)))
+    bright=cv2.LUT(gray0,np.uint8(np.rint(255*(np.arange(256)/255.)**1.65)))
+    proxies=[gray,cv2.createCLAHE(clipLimit=3.,tileGridSize=(12,12)).apply(dark),bright]
+    pool=list(initial)
+    counts=[]
+    for proxy in proxies:
+        features=_line_features(proxy,.025)
+        edges=cv2.Canny(proxy,35,100)
+        if valid is not None:edges[valid==0]=0
+        raw=cv2.HoughLinesP(edges,1,np.pi/1800,threshold=55,
+            minLineLength=max(40,int(h*.12)),maxLineGap=max(6,int(h*.025)))
+        if raw is not None:
+            for x,y,u,v in raw.reshape(-1,4):
+                if v<y:x,y,u,v=u,v,x,y
+                dx,dy=float(u-x),float(v-y)
+                if dy<h*.1:continue
+                angle=math.degrees(math.atan2(dy,dx))%180
+                if abs(angle-90)>18:continue
+                features.append({"p":[float(x/w),float(y/h),float(u/w),float(v/h)],
+                    "angle_deg":angle,"vertical_tilt_deg":math.degrees(math.atan2(dx,dy)),
+                    "length":math.hypot(dx,dy),"mid_x":float((x+u)/(2*w)),"mid_y":float((y+v)/(2*h))})
+        counts.append(len(features))
+        pool.extend(features)
+    if valid is not None:
+        def inside(item):
+            x,y,u,v=item["p"];t=np.linspace(0,1,33)
+            xx=np.clip(np.rint((x+t*(u-x))*w).astype(int),0,w-1)
+            yy=np.clip(np.rint((y+t*(v-y))*h).astype(int),0,h-1)
+            return bool(np.all(valid[yy,xx]))
+        pool=[item for item in pool if inside(item)]
+    tracks=_vertical_tracks(pool)
+    # Measure only distinct long tracks; require broad spatial agreement.
+    if not tracks:return [],{"passes":3,"pass_line_counts":counts,"distinct_tracks":0,"accepted":False}
+    weights=[min(v["length"],h*.7) for v in tracks]
+    tilt=_weighted_median([v["vertical_tilt_deg"] for v in tracks],weights)
+    agree=[v for v in tracks if abs(v["vertical_tilt_deg"]-tilt)<=1.1]
+    span=_span([v["mid_x"] for v in agree])
+    coverage=_span([y for v in agree for y in (v["p"][1],v["p"][3])])
+    bins=len({min(4,int(v["mid_x"]*5)) for v in agree})
+    support=len(agree)/len(tracks)
+    accepted=len(agree)>=6 and span>=.30 and coverage>=.40 and bins>=3 and support>=.75
+    return (agree if accepted else tracks),{"passes":3,"pass_line_counts":counts,
+        "distinct_tracks":len(tracks),"consensus_tracks":len(agree),"consensus_ratio":round(support,4),
+        "spatial_bins":bins,"candidate_tilt_deg":round(tilt,4),"accepted":bool(accepted)}
+
 def analyze(rgb16, valid_mask=None):
     if not isinstance(rgb16, np.ndarray) or rgb16.ndim != 3 or rgb16.shape[2] != 3:
         raise ValueError("invalid_geometry_analysis_rgb")
@@ -138,6 +201,7 @@ def analyze(rgb16, valid_mask=None):
     # Contrast normalization is analysis-only and keeps geometric positions fixed.
     gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8)).apply(gray)
     detected = _line_features(gray)
+    mask=None
     if valid_mask is not None:
         if valid_mask.shape!=(h,w):
             raise ValueError("geometry_valid_mask_size_mismatch")
@@ -177,6 +241,24 @@ def analyze(rgb16, valid_mask=None):
     horizontal = [v for v in detected if
                   min(abs(v["angle_deg"]), abs(180-v["angle_deg"])) <= 38 and
                   abs(v["p"][2]-v["p"][0]) >= .035]
+    primary_tracks=_vertical_tracks(verts)
+    primary_weights=[v["length"] for v in verts]
+    primary_tilt=_weighted_median([v["vertical_tilt_deg"] for v in verts],primary_weights) if verts else None
+    primary_mad=_weighted_median([abs(v["vertical_tilt_deg"]-primary_tilt) for v in verts],primary_weights) if verts else None
+    primary_span=_span([v["mid_x"] for v in verts])
+    primary_yspan=_span([y for v in verts for y in (v["p"][1],v["p"][3])])
+    primary_reliable=len(verts)>=6 and primary_mad is not None and primary_mad<=1.1 and primary_span>=.22 and primary_yspan>=.13
+    ensemble={"policy":"MULTI_EXPOSURE_DISTINCT_TRACKS_V1","primary_tracks":len(primary_tracks),
+        "used":False,"accepted":False,"passes":0}
+    rescue=[]
+    # Preserve the established detector on well-supported architectural grids.
+    # Otherwise collect extra evidence, without assuming the scene is a facade.
+    if len(primary_tracks)<6 or primary_span<.30 or primary_mad is None or primary_mad>1.1:
+        rescue,extra=_rescue_verticals(rgb8,gray,detected,mask)
+        ensemble.update(extra)
+        if extra.get("accepted") and not primary_reliable:
+            verts=rescue
+            ensemble["used"]=True
     vertical_len = [v["length"] for v in verts]
     tilt = _weighted_median([v["vertical_tilt_deg"] for v in verts], vertical_len) if verts else None
     mad = _weighted_median([abs(v["vertical_tilt_deg"]-tilt) for v in verts], vertical_len) if verts else None
@@ -209,12 +291,17 @@ def analyze(rgb16, valid_mask=None):
         intent = "UNKNOWN"
         intent_reason = "insufficient_multiplane_evidence"
 
+    if ensemble['used']:
+        intent='UNKNOWN'
+        intent_reason='vertical_consensus_only_preserve_depth'
     confidence = 0.
     if verts:
         density = min(1., len(verts)/12)
         spread = min(1., xspan/.4)*min(1., yspan/.22)
         coherence = max(0., 1-min(1., (mad or 0)/2.))
         confidence = float(round(.40*density+.30*spread+.30*coherence, 4))
+    if ensemble['used'] and reliable:
+        confidence=max(confidence,.90)
     if not reliable:
         confidence = min(confidence, .69)
 
@@ -257,6 +344,10 @@ def analyze(rgb16, valid_mask=None):
         "white_linear_value": round(proxy_white, 7) if proxy_white is not None else None,
         "gamma": round(1.0/2.2, 7) if rgb16.dtype == np.uint16 else None,
       },
+      "evidence_ensemble":ensemble,
+      "vertical_track_count":len(_vertical_tracks(verts)),
+      "vertical_p90_abs_deg":round(float(np.percentile([abs(v["vertical_tilt_deg"]) for v in verts],90)),4) if verts else None,
+      "vertical_candidate_lines":diagnostic(_vertical_tracks(verts+rescue)),
       "detected_line_count": len(detected),
       "vertical_inlier_count": len(verts),
       "horizontal_line_count": len(horizontal),

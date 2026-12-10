@@ -99,6 +99,47 @@ def _vertical_vp(analysis):
     return (vx, vy), evidence
 
 
+def _robust_vertical_vp(analysis):
+    raw=analysis.get("vertical_candidate_lines") or []
+    w,h=analysis.get("analysis_dimensions") or (1,1)
+    tracks=[]
+    for item in raw[:60]:
+        p=np.asarray(item["xyxy_norm"],float)
+        x,y,u,v=p
+        if v-y<.10:continue
+        slope=(u-x)/(v-y);center=x+slope*(.5-y)
+        if any(abs(center-a)<.012 and abs(slope-b)<.025 for a,b,*_ in tracks):continue
+        tracks.append((center,slope,p,_line_coeff(p)))
+    if len(tracks)<8:return None,{"reason":"ROBUST_VP_INSUFFICIENT_TRACKS"}
+    points=[]
+    for i,(_,_,p,a) in enumerate(tracks):
+        for _,_,q,b in tracks[i+1:]:
+            if abs((p[0]+p[2]-q[0]-q[2])*.5)<.10:continue
+            candidate=_intersection(a,b)
+            if candidate is not None and 1.1<abs(candidate[1]-.5)<=9 and abs(candidate[0]-.5)<=.28:
+                points.append(candidate)
+    if not points:return None,{"reason":"ROBUST_VP_NO_SAFE_CANDIDATE"}
+    p=np.asarray([t[2] for t in tracks]);mid=(p[:,:2]+p[:,2:])*.5
+    scale=np.array([w,h]);direction=(p[:,2:]-p[:,:2])*scale
+    norm=np.linalg.norm(direction,axis=1)
+    best=None
+    for candidate in points:
+        ray=(candidate-mid)*scale
+        residual=np.degrees(np.arcsin(np.clip(np.abs(direction[:,0]*ray[:,1]-direction[:,1]*ray[:,0])/
+            np.maximum(norm*np.linalg.norm(ray,axis=1),1e-9),0,1)))
+        keep=residual<=.85
+        n=int(keep.sum())
+        if n<8 or n/len(tracks)<.75:continue
+        mx=mid[keep,0]
+        if np.ptp(mx)<.35 or len(set(np.minimum(4,(mx*5).astype(int))))<3:continue
+        score=(n,-float(np.median(residual[keep])))
+        if best is None or score>best[0]:best=(score,candidate,keep,residual)
+    if best is None:return None,{"reason":"ROBUST_VP_NO_DISTRIBUTED_CONSENSUS"}
+    _,candidate,keep,errors=best
+    return tuple(map(float,candidate)),{"method":"DISTRIBUTED_TRACK_CONSENSUS_V1","line_count":len(tracks),
+        "angular_support_ratio":float(np.mean(keep)),"median_angular_error_deg":float(np.median(errors)),
+        "vanishing_point_norm":list(map(float,candidate))}
+
 def _pixel_homography(w, h, vp):
     # Work in centered pixel coordinates so x/y share physical pixel units.
     # Projective P sends the measured vertical VP to infinity. R then rotates
@@ -236,6 +277,10 @@ def apply(rgb16, analysis):
     before = analysis.get("verticals") or {}
     upright=(before.get("status")=="NO_CHANGE_NEEDED" and abs(before.get("median_tilt_deg") or 0)<=.45 and before.get("weighted_mad_deg",999)<=.65)
     vp, evidence = _vertical_vp(analysis)
+    if vp is None and not upright:
+        alternative,robust=_robust_vertical_vp(analysis)
+        if alternative is not None:vp,evidence=alternative,robust
+        else:evidence={**evidence,"robust_fallback":robust}
     base["evidence"] = evidence
     if vp is None and not upright:
         base["reason"] = evidence.get("reason", "VERTICAL_VP_UNAVAILABLE")
@@ -393,6 +438,8 @@ def apply(rgb16, analysis):
     # FRONT_CANDIDATE once converging columns are upright. Compose the extra
     # transform back to source pixels, never resample the existing candidate.
     front_matrix,front_before=_front_horizontal_model(after,w,h)
+    if (analysis.get('evidence_ensemble') or {}).get('used') or evidence.get('method')=='DISTRIBUTED_TRACK_CONSENSUS_V1':
+        front_matrix=None;front_before={'status':'NOT_APPLICABLE','intent':'UNKNOWN','reason':'VERTICAL_ONLY_PRESERVE_DEPTH'}
     front_review={**front_before,"before":front_before,"after":None}
     frontal_applied=False
     if front_matrix is not None:
@@ -421,6 +468,29 @@ def apply(rgb16, analysis):
             else:
                 front_review.update(status="HOLD",reason="FRONT_RESIDUAL_QA_FAILED")
     base["frontality_review"]=front_review
+    if evidence.get("method")=="DISTRIBUTED_TRACK_CONSENSUS_V1":
+        # Verify the same physical lines used for the camera model, not just
+        # a different set of lines detected after warping.
+        source_scale=np.array([w,h],float)
+        same_before=[];same_after=[]
+        for item in analysis.get("vertical_candidate_lines",[]):
+            p=np.asarray(item["xyxy_norm"],float).reshape(2,2)
+            line=(p[1]-p[0])*source_scale
+            ray=(np.array(vp)-p.mean(axis=0))*source_scale
+            deviation=math.degrees(math.asin(min(1.,abs(line[0]*ray[1]-line[1]*ray[0])/max(1e-9,np.linalg.norm(line)*np.linalg.norm(ray)))))
+            if deviation>.85:continue
+            pp=cv2.perspectiveTransform((p*source_scale).reshape(-1,1,2),H).reshape(2,2)
+            dx,dy=pp[1]-pp[0]
+            same_before.append(abs(math.degrees(math.atan2(line[0],line[1]))))
+            same_after.append(abs(math.degrees(math.atan2(dx,dy))))
+        if len(same_after)<8:
+            base["reason"]="ROBUST_TRACK_QA_INSUFFICIENT"
+            return rgb16,base
+        p90_before=float(np.percentile(same_before,90));p90_after=float(np.percentile(same_after,90))
+        base["matched_track_qa"]={"count":len(same_after),"p90_before_deg":p90_before,"p90_after_deg":p90_after}
+        if p90_after>1.0 or p90_after>=p90_before*.70:
+            base["reason"]="ROBUST_TRACK_QA_RESIDUAL_HOLD"
+            return rgb16,base
     if horizontal_only and not frontal_applied:
         base["reason"]="FRONT_RESIDUAL_QA_FAILED"
         return rgb16,base

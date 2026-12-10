@@ -85,3 +85,43 @@ with tempfile.TemporaryDirectory() as directory:
     assert parsed["auto_geometry_analysis"]==qa["auto_geometry_analysis"]
 
 print("AUTO_SCENE_GEOMETRY_OBSERVATION_SYNTHETIC_PASS")
+
+
+# Diverse deterministic scenes: a dark stage-like interior, sparse structural
+# edges, non-architectural/no reliable line content, and mixed directions.
+from editorial_auto_perspective_analysis import _vertical_tracks,_rescue_verticals
+from editorial_auto_vertical_perspective import _robust_vertical_vp
+dark=np.full((720,1024,3),9,np.uint8)
+for x in (100,245,390,535,680,850,940):
+    cv2.line(dark,(x,100),(x+18,650),(37,37,37),3,cv2.LINE_AA)
+cv2.rectangle(dark,(460,470),(600,610),(245,245,245),-1)
+original=dark.copy()
+obs=analyze(dark)
+assert np.array_equal(dark,original)
+assert obs["evidence_ensemble"]["policy"]=="MULTI_EXPOSURE_DISTINCT_TRACKS_V1"
+assert obs["vertical_track_count"]>=6,obs["evidence_ensemble"]
+assert abs(obs["verticals"]["median_tilt_deg"]-1.875)<.7,obs["verticals"]
+# Repeated exposure passes on one edge must not become distributed evidence.
+edge={"p":[.3,.1,.32,.9],"vertical_tilt_deg":1.4,"angle_deg":88.6,"length":600,"mid_x":.31,"mid_y":.5}
+assert len(_vertical_tracks([edge.copy() for _ in range(30)]))==1
+for image in (blank,np.full((720,1024,3),12,np.uint8)):
+    no=analyze(image)
+    assert no["verticals"]["status"]=="HOLD"
+    assert no["evidence_ensemble"]["accepted"] is False
+    assert no["vertical_track_count"]==0
+
+# A converging camera family with unrelated tilted lines. The robust solver
+# must select distributed consensus, not an arbitrary median intersection.
+vp=(.5,-3.)
+tracks=[]
+for x in np.linspace(.08,.92,12):
+    xx=lambda y: vp[0]+(x-vp[0])*(y-vp[1])/(.94-vp[1])
+    tracks.append({"xyxy_norm":[float(xx(.08)),.08,float(x),.94],"orientation_deg":90.})
+tracks.extend([{"xyxy_norm":[.15,.12,.17,.81],"orientation_deg":89.},
+               {"xyxy_norm":[.8,.14,.76,.9],"orientation_deg":92.}])
+v,e=_robust_vertical_vp({"vertical_candidate_lines":tracks,"analysis_dimensions":[1024,720]})
+assert v is not None and np.linalg.norm(np.asarray(v)-vp)<.06,(v,e)
+assert e["angular_support_ratio"]>=.75
+v,e=_robust_vertical_vp({"vertical_candidate_lines":[tracks[0]]*20,"analysis_dimensions":[1024,720]})
+assert v is None
+print("DIVERSE_SCENE_TRACK_CONSENSUS_PASS")
