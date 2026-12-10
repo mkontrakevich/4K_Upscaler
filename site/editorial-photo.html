@@ -173,7 +173,8 @@
 .source-state[data-phase="error"] strong{color:#ffd2c6}
 .source-state progress{width:100%;height:8px;accent-color:#58b7d9}
 .source-state button{justify-self:start}
-#intake-scene-intelligence[hidden],#intake-scene-intelligence [hidden],#intake-geometry-hold[hidden],#intake-geometry-hold [hidden],#intake-status-row[hidden],#intake-qa-actions[hidden],#source-upload-state[hidden],#source-upload-state [hidden],#intake-process[hidden],#upload[hidden],#intake-empty{display:none!important}
+#intake-scene-intelligence[hidden],#intake-scene-intelligence [hidden],#intake-geometry-hold[hidden],#intake-geometry-hold [hidden],#intake-status-row[hidden],#intake-qa-actions[hidden],#source-upload-state:not([data-phase="idle"]) #source-restore-previous{display:none!important}
+#source-upload-state[hidden],#source-upload-state [hidden],#intake-process[hidden],#upload[hidden],#intake-empty{display:none!important}
 #intake-source-caption{display:block!important}
 #intake-source-stage figcaption{font-size:12px}
 #upload-result{font-size:11px;overflow-wrap:anywhere}
@@ -259,6 +260,7 @@
         <p id="source-state-detail">С компьютера или из папки Яндекс Диска. Загрузка начнётся автоматически после выбора файла на компьютере.</p>
         <progress id="source-state-progress" aria-label="Загрузка оригинала" hidden></progress>
         <button id="source-state-retry" class="btn" type="button" hidden>Повторить загрузку</button>
+        <button id="source-restore-previous" class="btn mutebtn" type="button" hidden>Восстановить предыдущую задачу</button>
       </section>
       <p id="intake-message" class="muted" role="status"></p>
       <div id="intake-recheck-panel" class="note" hidden>
@@ -643,6 +645,22 @@ const jobAccessStore="mg4k-editorial-job-access-v1";
 const lastJobStore=studioEmbedded?"mg4k-studio-editorial-last-job-v1":"mg4k-editorial-last-job-v1";
 function jobToken(id){
  try{return JSON.parse(localStorage.getItem(jobAccessStore)||"{}")[id]?.token||""}catch{return ""}
+}
+function findPreviousAuthorizedJob(){
+ try{
+  const catalog=JSON.parse(localStorage.getItem(jobAccessStore)||"{}");
+  const valid=Object.entries(catalog).filter(([id,x])=>/^[0-9a-f-]{36}$/i.test(id)&&/^[a-f0-9]{64}$/.test(x?.token||"")&&Date.now()-Number(x.at||0)<=30*24*3600*1000);
+  const last=localStorage.getItem(lastJobStore);
+  if(valid.some(([id])=>id===last))return last;
+  valid.sort((a,b)=>Number(b[1].at)-Number(a[1].at));
+  return valid[0]?.[0]||"";
+ }catch{return ""}
+}
+function restorePreviousTask(){
+ if(intakeId||sourceUploadBusy||intakeBusy||sourceUI.phase!=="idle")return;
+ const id=findPreviousAuthorizedJob();
+ if(!id){e("source-restore-previous").hidden=true;return}
+ activateIntake(id);
 }
 function persistJobToken(id,token){
  if(!/^[a-f0-9-]{36}$/i.test(id)||!/^[a-f0-9]{64}$/.test(token))return;
@@ -1291,6 +1309,7 @@ function activateIntake(id,revision=null){
  if(!/^[0-9a-f-]{36}$/i.test(id))return;
  clearIntakeBuffer();
  intakeId=id;
+ if(jobToken(id))try{localStorage.setItem(lastJobStore,id)}catch{}
 
  renderTechnicalProgress({job_id:id,revision_num:revision||1,status:revision?"QUEUED":"SOURCE_RECEIVED",stage:revision?"revision_queued":"source_stored",progress:revision?0:null});
  e("intake-empty").hidden=true;
@@ -1900,6 +1919,7 @@ e("intake-canvas-approve").addEventListener("click",()=>decideCanvasFill("APPROV
 e("intake-canvas-reject").addEventListener("click",()=>decideCanvasFill("REJECTED"));
 e("intake-canvas-download").addEventListener("click",downloadCanvasFill);
 e("intake-canvas-seam").addEventListener("change",updateIntakeActions);
+e("source-restore-previous").addEventListener("click",restorePreviousTask);
 const hash=new URLSearchParams(location.hash.slice(1));
 if(hash.get("intake")){
  const importedId=hash.get("intake"),capability=hash.get("token");
@@ -1918,9 +1938,9 @@ if(hash.get("intake")){
 else if(hash.get("job")){
  e("job").value=hash.get("job");history.replaceState(null,"",location.pathname+location.search);load().catch(err=>say(String(err)))
 }else{
- // A normal entry starts empty. Authorized history stays intact.
- try{localStorage.removeItem(lastJobStore)}catch{}
+ // A normal entry starts empty. The history bookmark is read only on demand.
  clearIntakeBuffer();renderSourceUI();
+ e("source-restore-previous").hidden=!findPreviousAuthorizedJob();
  health().catch(err=>say(String(err)));
 }
 window.addEventListener("pageshow",event=>{if(event.persisted&&!studioEmbedded)location.reload()});
