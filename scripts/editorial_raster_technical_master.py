@@ -170,6 +170,8 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
             # Do not silently use the wrong plane.
             semantic_advice={**semantic_advice,"roi_unmapped":True}
         scene_analysis["semantic_advice"]=semantic_advice
+        scene_analysis["semantic_input_sha256"]=expected_sha.lower()
+        scene_analysis["semantic_policy"]="GEOMETRY_INTELLIGENCE_V2"
     if correction_plan is None or automatic_front:
         report("geometry_correction", 55)
         from editorial_auto_roll_correction import apply as auto_roll
