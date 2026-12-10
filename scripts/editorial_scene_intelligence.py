@@ -13,7 +13,7 @@ def scene_advice(record, source_sha):
     s=record.get("scene")
     if not isinstance(s,dict):return None
     conf=s.get("confidence")
-    if not isinstance(conf,(int,float)) or not math.isfinite(conf) or not .8<=conf<=1:return None
+    if not isinstance(conf,(int,float)) or not math.isfinite(conf) or not .8<=conf<=1:return {"mode":"PRESERVE_DEPTH","type":"UNKNOWN","reason":"SEMANTIC_UNCERTAIN"}
     typ=s.get("type");intent=s.get("intent")
     if typ in ("FRONTAL","PSEUDO_FRONTAL") and intent=="RECTIFY_MAIN_PLANE":
         roi=s.get("roi")
@@ -23,7 +23,7 @@ def scene_advice(record, source_sha):
         return {"mode":"MAIN_PLANE","type":typ,"roi":roi}
     if intent=="PRESERVE_DEPTH" and typ in ("ANGLE","AXIAL_INTERIOR","PERSPECTIVE_INTERIOR","STAGE","PANORAMA","PORTRAIT","REPORTAGE","LANDSCAPE"):
         return {"mode":"PRESERVE_DEPTH","type":typ}
-    return None
+    return {"mode":"PRESERVE_DEPTH","type":"UNKNOWN","reason":"SEMANTIC_UNCERTAIN"}
 
 def constrain_front_evidence(analysis, advice, width, height, matrix=None):
     if not advice:return analysis
