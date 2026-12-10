@@ -190,7 +190,7 @@ def _front_horizontal_model(analysis, w, h):
         vertical.get("weighted_mad_deg",999)>.65):
         ev.update(status="HOLD",reason="VERTICAL_GEOMETRY_NOT_CONFIRMED")
         return None, ev
-    rows=[]
+    rows=[];row_lines=[]
     for item in (analysis.get("frontal_horizontal_lines") or (analysis.get("axis_diagnostic_lines") or {}).get("horizontal",[])):
         p=item.get("xyxy_norm")
         if not isinstance(p,list) or len(p)!=4 or not all(isinstance(z,(int,float)) and math.isfinite(z) and 0<=z<=1 for z in p):
@@ -204,6 +204,7 @@ def _front_horizontal_model(analysis, w, h):
             continue
         offset=(y+v)/2-.5-slope*((x+u)/2-.5)
         rows.append((offset,slope,min(abs(u-x),.25),min(x,u),max(x,u)))
+        row_lines.append(p)
     if len(rows)<8:
         ev.update(status="HOLD",reason="HORIZONTAL_SUPPORT_INSUFFICIENT",line_count=len(rows))
         return None,ev
@@ -253,6 +254,7 @@ def _front_horizontal_model(analysis, w, h):
     N=np.array([[1/(w-1),0,-.5],[0,1/(h-1),-.5],[0,0,1]],float)
     M=np.linalg.inv(N)@np.array([[1,0,0],[-a,1,0],[g,0,1]],float)@N
     ev.update(status="CANDIDATE",reason=None)
+    ev["_fit_lines"]=[p for p,keep in zip(row_lines,mask) if keep]
     return M,ev
 
 
@@ -284,6 +286,7 @@ def apply(rgb16, analysis, semantic_advice=None):
         mat,ev=_front_horizontal_model(scoped,w,h)
         if semantic_advice and semantic_advice.get("mode")=="MAIN_PLANE":
             ev["semantic_plane_evidence"]=scoped.get("semantic_plane_evidence")
+        else:ev.pop("_fit_lines",None)
         return mat,ev
     if semantic_advice and semantic_advice.get("mode")=="PRESERVE_DEPTH" and semantic_advice.get("type") in ("PORTRAIT","REPORTAGE","PANORAMA"):
         base["reason"]="SEMANTIC_PROTECT_COMPOSITION"
@@ -315,6 +318,7 @@ def apply(rgb16, analysis, semantic_advice=None):
     horizontal_only=upright and remote
     if horizontal_only:
         _,front=front_model(analysis)
+        front.pop("_fit_lines",None)
         base["frontality_review"]=front
         if front.get("status") in ("NOT_APPLICABLE","NO_CHANGE_NEEDED"):
             base.update(status="NO_CHANGE_NEEDED",reason="VERTICALS_ALREADY_EFFECTIVELY_PARALLEL")
@@ -459,6 +463,7 @@ def apply(rgb16, analysis, semantic_advice=None):
             front_before={**front_before,"status":"HOLD","intent":"FRONT_CANDIDATE","reason":"FRONT_REQUIRES_INDEPENDENT_PRIMARY_VERTICAL_EVIDENCE"}
         else:
             front_before={'status':'NOT_APPLICABLE','intent':'UNKNOWN','reason':'VERTICAL_ONLY_PRESERVE_DEPTH'}
+    fit_lines=front_before.pop("_fit_lines",[])
     front_review={**front_before,"before":front_before,"after":None}
     frontal_applied=False
     if front_matrix is not None:
@@ -470,9 +475,24 @@ def apply(rgb16, analysis, semantic_advice=None):
             trial,trial_mask=render(chosen_front)
             trial_analysis=analyze(trial,trial_mask)
             _,post=front_model(trial_analysis,Hf)
+            post.pop("_fit_lines",None)
+            matched_ok=True
+            if semantic_advice and semantic_advice.get("mode")=="MAIN_PLANE":
+                old_angles=[];new_angles=[]
+                relative=Hf@np.linalg.inv(H)
+                for p in fit_lines:
+                    p=np.asarray(p,float).reshape(2,2)*[w,h]
+                    projected=cv2.perspectiveTransform(p.reshape(-1,1,2),relative).reshape(2,2)
+                    dx,dy=p[1]-p[0];u,v=projected[1]-projected[0]
+                    old_angles.append(abs(math.degrees(math.atan2(dy,abs(dx)))))
+                    new_angles.append(abs(math.degrees(math.atan2(v,abs(u)))))
+                p90b=float(np.percentile(old_angles,90)) if old_angles else None
+                p90a=float(np.percentile(new_angles,90)) if new_angles else None
+                matched_ok=len(old_angles)>=8 and p90a is not None and p90a<=.38 and p90a<p90b*.75
+                front_review["matched_plane_line_qa"]={"count":len(old_angles),"p90_before_deg":p90b,"p90_after_deg":p90a,"passed":bool(matched_ok)}
             vr=(trial_analysis.get("verticals") or {}).get("median_tilt_deg")
             front_review["after"]=post
-            if (post.get("status")=="NO_CHANGE_NEEDED" and isinstance(vr,(int,float))
+            if (matched_ok and post.get("status")=="NO_CHANGE_NEEDED" and isinstance(vr,(int,float))
                 and abs(vr)<=.45 and post["p90_deg"]<front_before["p90_deg"]*.75):
                 H,zoom,invalid,drift,crop=Hf,zf,ivf,df,cf
                 corrected,after,residual=trial,trial_analysis,vr
