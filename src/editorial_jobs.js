@@ -337,6 +337,12 @@ function measuredGeometryHold(q){
   if(frontal?.intent==="FRONT_CANDIDATE"&&frontal.status==="HOLD")return true;
   const a=q.auto_geometry_analysis,v=a?.verticals;
   const intent=a?.scene?.intent;
+  // Strong distributed evidence of residual tilt must not be hidden by UNKNOWN scene classification.
+  const uncorrected=q.auto_geometry_correction?.status!=="APPLIED"&&vp?.status!=="APPLIED";
+  if(uncorrected&&a?.evidence_ensemble&&
+      (a.vertical_track_count||0)>=6&&v?.spatial_x_span>=.30&&v?.spatial_y_span>=.25&&
+      ((v?.status==="CANDIDATE_FOR_VALIDATION"&&Math.abs(v.median_tilt_deg)>=.55)||
+       (vp?.evidence?.method==="DISTRIBUTED_TRACK_CONSENSUS_V1"&&a.vertical_p90_abs_deg>=1.5)))return true;
   if(!["ANGLE","FRONT_CANDIDATE"].includes(intent)||v?.status!=="CANDIDATE_FOR_VALIDATION")return false;
   return Number.isFinite(v.median_tilt_deg)&&Math.abs(v.median_tilt_deg)>.55&&
     q.auto_geometry_correction?.status!=="APPLIED"&&q.auto_vertical_perspective_correction?.status!=="APPLIED";
@@ -453,6 +459,8 @@ function state(job,a) {
       initial_intent:a.q.auto_geometry_analysis.scene?.intent||"UNKNOWN",
       confidence:a.q.auto_geometry_analysis.scene?.confidence??null,
       vertical_lines:a.q.auto_geometry_analysis.vertical_inlier_count||0,
+      vertical_tracks:a.q.auto_geometry_analysis.vertical_track_count??null,
+      evidence_ensemble:a.q.auto_geometry_analysis.evidence_ensemble||null,
       vertical_tilt_deg:a.q.auto_geometry_analysis.verticals?.median_tilt_deg??null,
       tilt_status:a.q.auto_geometry_analysis.verticals?.status||"HOLD",
       perspective_applied:a.q?.auto_vertical_perspective_correction?.status==="APPLIED",
