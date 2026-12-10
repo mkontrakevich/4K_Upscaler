@@ -120,7 +120,7 @@ jobs:
                   record("studio_starts_empty")
                   expect(embedded.locator("#source-restore-previous")).to_be_visible()
                   embedded.locator("#source-restore-previous").click()
-                  expect(embedded.locator("#intake-id")).to_contain_text(job,timeout=30000)
+                  expect(embedded.locator("#intake-id")).to_contain_text(new_job,timeout=30000)
                   record("restore_previous_task_only_on_command")
               except Exception:
                   page.screenshot(path=str(out/"failure.png"),full_page=True)
