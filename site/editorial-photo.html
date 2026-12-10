@@ -644,18 +644,6 @@ const lastJobStore=studioEmbedded?"mg4k-studio-editorial-last-job-v1":"mg4k-edit
 function jobToken(id){
  try{return JSON.parse(localStorage.getItem(jobAccessStore)||"{}")[id]?.token||""}catch{return ""}
 }
-function recentAuthorizedJob(){
- try{
-  const last=localStorage.getItem(lastJobStore);
-  if(last&&/^[0-9a-f-]{36}$/i.test(last)&&jobToken(last))return last;
-  if(studioEmbedded)return "";
-  const entries=JSON.parse(localStorage.getItem(jobAccessStore)||"{}");
-  const candidates=Object.entries(entries).filter(([id,x])=>
-    /^[0-9a-f-]{36}$/i.test(id)&&/^[a-f0-9]{64}$/.test(x?.token||""));
-  candidates.sort((a,b)=>Number(b[1]?.at||0)-Number(a[1]?.at||0));
-  return candidates[0]?.[0]||"";
- }catch{return ""}
-}
 function persistJobToken(id,token){
  if(!/^[a-f0-9-]{36}$/i.test(id)||!/^[a-f0-9]{64}$/.test(token))return;
  let current={};try{current=JSON.parse(localStorage.getItem(jobAccessStore)||"{}")}catch{}
@@ -1302,8 +1290,8 @@ function beginNewSource(){
 function activateIntake(id,revision=null){
  if(!/^[0-9a-f-]{36}$/i.test(id))return;
  clearIntakeBuffer();
- intakeId=id;location.hash="intake="+encodeURIComponent(id);
- if(jobToken(id))try{localStorage.setItem(lastJobStore,id)}catch{}
+ intakeId=id;
+
  renderTechnicalProgress({job_id:id,revision_num:revision||1,status:revision?"QUEUED":"SOURCE_RECEIVED",stage:revision?"revision_queued":"source_stored",progress:revision?0:null});
  e("intake-empty").hidden=true;
  setSourceUI("checking");
@@ -1922,16 +1910,18 @@ if(hash.get("intake")){
    // A URL fragment never reaches the server. Consume the capability once and
    // immediately remove it from browser history/address bar.
    hash.delete("token");
-   history.replaceState(null,"",location.pathname+location.search+"#"+hash.toString());
  }
+ history.replaceState(null,"",location.pathname+location.search);
  activateIntake(importedId);
  health().catch(err=>say(String(err)))
 }
 else if(hash.get("job")){
- e("job").value=hash.get("job");load().catch(err=>say(String(err)))
+ e("job").value=hash.get("job");history.replaceState(null,"",location.pathname+location.search);load().catch(err=>say(String(err)))
 }else{
- const recent=recentAuthorizedJob();
- if(recent)activateIntake(recent);else renderSourceUI();
+ // A normal entry starts empty. Authorized history stays intact.
+ try{localStorage.removeItem(lastJobStore)}catch{}
+ clearIntakeBuffer();renderSourceUI();
  health().catch(err=>say(String(err)));
 }
+window.addEventListener("pageshow",event=>{if(event.persisted&&!studioEmbedded)location.reload()});
 </script><script src="/editorial-compare.js" defer></script></body></html>
