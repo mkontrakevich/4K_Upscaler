@@ -276,6 +276,8 @@ def apply(rgb16, analysis, semantic_advice=None):
 
     from editorial_scene_intelligence import constrain_front_evidence
     def front_model(observation, matrix=None):
+        if semantic_advice and semantic_advice.get("roi_unmapped"):
+            return None,{"status":"HOLD","intent":"FRONT_CANDIDATE","reason":"MAIN_PLANE_ROI_AFTER_OPTICS_UNMAPPED"}
         scoped=constrain_front_evidence(observation,semantic_advice,w,h,matrix)
         if semantic_advice and semantic_advice.get("mode")=="MAIN_PLANE" and not scoped.get("semantic_plane_evidence",{}).get("sufficient"):
             return None,{"status":"HOLD","intent":"FRONT_CANDIDATE","reason":"MAIN_PLANE_LINE_EVIDENCE_INSUFFICIENT","semantic_plane_evidence":scoped.get("semantic_plane_evidence")}
@@ -283,6 +285,10 @@ def apply(rgb16, analysis, semantic_advice=None):
         if semantic_advice and semantic_advice.get("mode")=="MAIN_PLANE":
             ev["semantic_plane_evidence"]=scoped.get("semantic_plane_evidence")
         return mat,ev
+    if semantic_advice and semantic_advice.get("mode")=="PRESERVE_DEPTH" and semantic_advice.get("type") in ("PORTRAIT","REPORTAGE","PANORAMA"):
+        base["reason"]="SEMANTIC_PROTECT_COMPOSITION"
+        base["frontality_review"]={"status":"NOT_APPLICABLE","intent":"UNKNOWN","reason":"SEMANTIC_PROTECT_COMPOSITION"}
+        return rgb16,base
     before = analysis.get("verticals") or {}
     upright=(before.get("status")=="NO_CHANGE_NEEDED" and abs(before.get("median_tilt_deg") or 0)<=.45 and before.get("weighted_mad_deg",999)<=.65)
     vp, evidence = _vertical_vp(analysis)
