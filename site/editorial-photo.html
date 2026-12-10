@@ -989,6 +989,9 @@ function updateSourceVerification(data){
    stage(v.perspective_correction);
  if(front?.reason)e("intake-source-perspective").title=String(front.reason);else e("intake-source-perspective").removeAttribute("title");
  const geometry=data.automatic_geometry_analysis||{},canvas=geometry.canvas_review;
+ if(geometry.status==="OBSERVATION_ONLY"&&!geometry.perspective_applied&&!geometry.correction_applied&&front?.status!=="APPLIED"&&front?.status!=="HOLD"){
+   e("intake-source-perspective").textContent=geometry.tilt_status==="NO_CHANGE_NEEDED"&&(geometry.perspective_status==="NO_CHANGE_NEEDED"||geometry.correction_status==="NO_CHANGE_NEEDED")?"Вертикали в допуске · правка не нужна":data.geometry_hold?"Наклон обнаружен · не исправлен":"Вертикали не подтверждены · кадр сохранён без правки";
+ }
  if(canvas?.status==="BACKGROUND_FILLED"){
    e("intake-source-perspective").textContent+=" · обрезка 0%; требуется заполнить "+(canvas.background_fraction*100).toFixed(1)+"%";
    e("intake-source-perspective").title="Весь преобразованный кадр пропорционально вписан в холст. Пустая область передаётся в Canvas Fill после приёмки геометрии.";
@@ -1056,7 +1059,7 @@ function setIntake(data){
  if(techTab)techTab.textContent="Tech V"+(data.revision_num||1);
  e("intake-status").textContent=readableStatus[data.status]||data.status||"Неизвестно";
  e("intake-stage").textContent=data.stage||"—";
- e("intake-message").textContent=data.geometry_hold?"Геометрия не исправлена. Повторите коррекцию.":data.error?"Остановлено: "+String(data.error).slice(0,160):"";
+ e("intake-message").textContent=data.geometry_hold?"Геометрия не исправлена. Повторите анализ исходника.":data.error?"Остановлено: "+String(data.error).slice(0,160):"";
  if(!intakeBusy)e("intake-rework-progress").hidden=true;
  e("intake-recheck-panel").hidden=data.can_recheck_integrity!==true;
  e("intake-recheck").disabled=intakeBusy||data.can_recheck_integrity!==true;
