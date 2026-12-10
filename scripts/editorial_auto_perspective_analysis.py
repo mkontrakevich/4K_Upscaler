@@ -246,6 +246,8 @@ def analyze(rgb16, valid_mask=None):
     primary_tilt=_weighted_median([v["vertical_tilt_deg"] for v in verts],primary_weights) if verts else None
     primary_mad=_weighted_median([abs(v["vertical_tilt_deg"]-primary_tilt) for v in verts],primary_weights) if verts else None
     primary_span=_span([v["mid_x"] for v in verts])
+    primary_yspan=_span([y for v in verts for y in (v["p"][1],v["p"][3])])
+    primary_reliable=len(verts)>=6 and primary_mad is not None and primary_mad<=1.1 and primary_span>=.22 and primary_yspan>=.13
     ensemble={"policy":"MULTI_EXPOSURE_DISTINCT_TRACKS_V1","primary_tracks":len(primary_tracks),
         "used":False,"accepted":False,"passes":0}
     rescue=[]
@@ -254,7 +256,7 @@ def analyze(rgb16, valid_mask=None):
     if len(primary_tracks)<6 or primary_span<.30 or primary_mad is None or primary_mad>1.1:
         rescue,extra=_rescue_verticals(rgb8,gray,detected,mask)
         ensemble.update(extra)
-        if extra.get("accepted") and (len(primary_tracks)<6 or primary_span<.30 or primary_mad is None or primary_mad>1.1):
+        if extra.get("accepted") and not primary_reliable:
             verts=rescue
             ensemble["used"]=True
     vertical_len = [v["length"] for v in verts]
