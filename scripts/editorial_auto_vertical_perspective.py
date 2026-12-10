@@ -256,7 +256,7 @@ def _front_horizontal_model(analysis, w, h):
     return M,ev
 
 
-def apply(rgb16, analysis):
+def apply(rgb16, analysis, semantic_advice=None):
     if not isinstance(rgb16, np.ndarray) or rgb16.dtype != np.uint16 or rgb16.ndim != 3 or rgb16.shape[2] != 3:
         raise ValueError("invalid_source_uint16_rgb")
     h, w = rgb16.shape[:2]
@@ -274,6 +274,15 @@ def apply(rgb16, analysis):
         base["reason"] = "GEOMETRY_ANALYSIS_UNAVAILABLE"
         return rgb16, base
 
+    from editorial_scene_intelligence import constrain_front_evidence
+    def front_model(observation, matrix=None):
+        scoped=constrain_front_evidence(observation,semantic_advice,w,h,matrix)
+        if semantic_advice and semantic_advice.get("mode")=="MAIN_PLANE" and not scoped.get("semantic_plane_evidence",{}).get("sufficient"):
+            return None,{"status":"HOLD","intent":"FRONT_CANDIDATE","reason":"MAIN_PLANE_LINE_EVIDENCE_INSUFFICIENT","semantic_plane_evidence":scoped.get("semantic_plane_evidence")}
+        mat,ev=_front_horizontal_model(scoped,w,h)
+        if semantic_advice and semantic_advice.get("mode")=="MAIN_PLANE":
+            ev["semantic_plane_evidence"]=scoped.get("semantic_plane_evidence")
+        return mat,ev
     before = analysis.get("verticals") or {}
     upright=(before.get("status")=="NO_CHANGE_NEEDED" and abs(before.get("median_tilt_deg") or 0)<=.45 and before.get("weighted_mad_deg",999)<=.65)
     vp, evidence = _vertical_vp(analysis)
@@ -299,7 +308,7 @@ def apply(rgb16, analysis):
     base["evidence"]["measured_mad_deg"] = mad
     horizontal_only=upright and remote
     if horizontal_only:
-        _,front=_front_horizontal_model(analysis,w,h)
+        _,front=front_model(analysis)
         base["frontality_review"]=front
         if front.get("status") in ("NOT_APPLICABLE","NO_CHANGE_NEEDED"):
             base.update(status="NO_CHANGE_NEEDED",reason="VERTICALS_ALREADY_EFFECTIVELY_PARALLEL")
@@ -437,9 +446,13 @@ def apply(rgb16, analysis):
     # Reclassify AFTER vertical rectification; initial UNKNOWN can become
     # FRONT_CANDIDATE once converging columns are upright. Compose the extra
     # transform back to source pixels, never resample the existing candidate.
-    front_matrix,front_before=_front_horizontal_model(after,w,h)
+    front_matrix,front_before=front_model(after,H)
     if (analysis.get('evidence_ensemble') or {}).get('used') or evidence.get('method')=='DISTRIBUTED_TRACK_CONSENSUS_V1':
-        front_matrix=None;front_before={'status':'NOT_APPLICABLE','intent':'UNKNOWN','reason':'VERTICAL_ONLY_PRESERVE_DEPTH'}
+        front_matrix=None
+        if semantic_advice and semantic_advice.get("mode")=="MAIN_PLANE":
+            front_before={**front_before,"status":"HOLD","intent":"FRONT_CANDIDATE","reason":"FRONT_REQUIRES_INDEPENDENT_PRIMARY_VERTICAL_EVIDENCE"}
+        else:
+            front_before={'status':'NOT_APPLICABLE','intent':'UNKNOWN','reason':'VERTICAL_ONLY_PRESERVE_DEPTH'}
     front_review={**front_before,"before":front_before,"after":None}
     frontal_applied=False
     if front_matrix is not None:
@@ -450,7 +463,7 @@ def apply(rgb16, analysis):
             Hf,zf,ivf,df,cf=chosen_front
             trial,trial_mask=render(chosen_front)
             trial_analysis=analyze(trial,trial_mask)
-            _,post=_front_horizontal_model(trial_analysis,w,h)
+            _,post=front_model(trial_analysis,Hf)
             vr=(trial_analysis.get("verticals") or {}).get("median_tilt_deg")
             front_review["after"]=post
             if (post.get("status")=="NO_CHANGE_NEEDED" and isinstance(vr,(int,float))
