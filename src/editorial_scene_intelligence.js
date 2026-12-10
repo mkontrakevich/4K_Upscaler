@@ -13,12 +13,14 @@ export function validateScene(value){
    value.confidence>=.8&&value.intent==="PRESERVE_DEPTH"?"PRESERVE_DEPTH":"UNCERTAIN";
  return {type:value.type,confidence:value.confidence,intent,roi,subject:text(value.subject,120),reason:text(value.reason,240)};
 }
+export const scenePending=r=>r?.status==="PENDING"&&Number.isFinite(r.started_at)&&Date.now()-r.started_at<90000;
+export const sceneForStatus=r=>r?.status==="PENDING"&&!scenePending(r)?{...r,status:"HOLD",reason:"VISION_REQUEST_NOT_CONFIRMED"}:r;
 const b64=bytes=>{let s="";for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s)};
 export async function analyzeScene(env,job,fetcher=fetch){
  const root="tropicana-park/editorial-jobs/"+job.job_id+"/";
  const bucket=env.TROPICANA_EDITORIAL_R2,record=root+"scene-intelligence.json";
  const old=await bucket.get(record);
- if(old){const v=await old.json();return v.source_sha256===job.source_sha256?v:{status:"HOLD",reason:"SOURCE_CHANGED"}}
+ if(old){const v=await old.json();return v.source_sha256===job.source_sha256?sceneForStatus(v):{status:"HOLD",reason:"SOURCE_CHANGED"}}
  if(!env.OPENROUTER_API_KEY)return {status:"UNAVAILABLE",reason:"VISION_NOT_CONFIGURED"};
  if(!["image/jpeg","image/png","image/webp"].includes(job.mime)||job.source_bytes>8*1024*1024)return {status:"UNAVAILABLE",reason:"SOURCE_FORMAT_NOT_SUPPORTED"};
  const obj=await bucket.get(job.source_key);
@@ -26,7 +28,7 @@ export async function analyzeScene(env,job,fetcher=fetch){
  const bytes=new Uint8Array(await obj.arrayBuffer());
  const sha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
  if(!SHA.test(job.source_sha256)||sha!==job.source_sha256)return {status:"HOLD",reason:"SOURCE_INTEGRITY"};
- const pending={policy:"GEOMETRY_INTELLIGENCE_V2",status:"PENDING",source_sha256:sha};
+ const pending={policy:"GEOMETRY_INTELLIGENCE_V2",status:"PENDING",source_sha256:sha,started_at:Date.now()};
  const options={httpMetadata:{contentType:"application/json"}};
  if(!await bucket.put(record,JSON.stringify(pending),{...options,onlyIf:new Headers({"If-None-Match":"*"})}))return pending;
  let result;
