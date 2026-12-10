@@ -125,3 +125,44 @@ assert e["angular_support_ratio"]>=.75
 v,e=_robust_vertical_vp({"vertical_candidate_lines":[tracks[0]]*20,"analysis_dimensions":[1024,720]})
 assert v is None
 print("DIVERSE_SCENE_TRACK_CONSENSUS_PASS")
+
+
+# Semantic classification can guide selection of a plane, but cannot supply
+# the transform. Source-bound, measured support remains mandatory.
+from editorial_scene_intelligence import scene_advice,constrain_front_evidence
+from editorial_auto_vertical_perspective import apply as apply_vertical
+record={"policy":"GEOMETRY_INTELLIGENCE_V2","status":"READY","source_sha256":"a"*64,
+        "scene":{"type":"PSEUDO_FRONTAL","confidence":.95,"intent":"RECTIFY_MAIN_PLANE","roi":[.04,.04,.96,.96]}}
+advice=scene_advice(record,"a"*64)
+assert advice["mode"]=="MAIN_PLANE"
+assert scene_advice(record,"b"*64) is None
+scoped=constrain_front_evidence(upright,advice,w,h)
+assert scoped["semantic_plane_evidence"]["sufficient"],scoped["semantic_plane_evidence"]
+assert scoped["scene"]["intent"]=="FRONT_CANDIDATE"
+empty=constrain_front_evidence(no_lines,advice,w,h)
+assert empty["scene"]["intent"]=="UNKNOWN" and not empty["semantic_plane_evidence"]["sufficient"]
+# The same semantic hypothesis cannot make a blank image rectifiable.
+blank16=blank.astype(np.uint16)*257
+same,proof=apply_vertical(blank16,no_lines,semantic_advice=advice)
+assert proof["status"]!="APPLIED" and np.array_equal(same,blank16)
+for kind in ("ANGLE","STAGE","AXIAL_INTERIOR","PERSPECTIVE_INTERIOR","PANORAMA","PORTRAIT","REPORTAGE","LANDSCAPE"):
+    d=scene_advice({**record,"scene":{"type":kind,"confidence":.9,"intent":"PRESERVE_DEPTH"}},"a"*64)
+    assert d["mode"]=="PRESERVE_DEPTH" and constrain_front_evidence(upright,d,w,h)["scene"]["intent"]!="FRONT_CANDIDATE"
+uncertain=scene_advice({**record,"scene":{**record["scene"],"confidence":.3}},"a"*64)
+assert uncertain["mode"]=="PRESERVE_DEPTH"
+# Projective correction is explicitly held for protected portrait composition.
+portrait={"mode":"PRESERVE_DEPTH","type":"PORTRAIT"}
+same,proof=apply_vertical(facade.astype(np.uint16)*257,upright,semantic_advice=portrait)
+assert proof["status"]=="HOLD" and proof["reason"]=="SEMANTIC_PROTECT_COMPOSITION"
+# End-to-end processor contract, simulated Vision result; no network calls.
+with tempfile.TemporaryDirectory() as directory:
+    folder=Path(directory);source=folder/"facade.png"
+    cv2.imwrite(str(source),cv2.cvtColor(facade,cv2.COLOR_RGB2BGR))
+    digest=hashlib.sha256(source.read_bytes()).hexdigest()
+    semantic=folder/"scene.json";semantic.write_text(json.dumps({**record,"source_sha256":digest}))
+    q=prepare(source,folder/"out","11111111-1111-4111-8111-111111111111",digest,scene_intelligence=semantic)
+    assert q["auto_geometry_analysis"]["semantic_input_sha256"]==digest
+    assert q["auto_geometry_analysis"]["semantic_advice"]["mode"]=="MAIN_PLANE"
+    assert q["HDR_applied"] is False
+    assert hashlib.sha256(source.read_bytes()).hexdigest()==digest
+print("SEMANTIC_MAIN_PLANE_AND_PROTECTED_COMPOSITION_PASS")

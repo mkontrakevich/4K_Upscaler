@@ -72,7 +72,8 @@ async function start(env,id,job,previewOnly=false){
       "content-type":inputMime,
       "x-source-sha256":inputSha,
       "x-source-filename":encodeURIComponent(job.filename),"x-mg4k-source-size":String(input.size),
-      ...(job.correction_plan?{"x-mg4k-correction-plan":encodeURIComponent(JSON.stringify(job.correction_plan))}:{})
+      ...(job.correction_plan?{"x-mg4k-correction-plan":encodeURIComponent(JSON.stringify(job.correction_plan))}:{}),
+      ...(!previewOnly&&job.scene_intelligence?{"x-mg4k-scene-intelligence":encodeURIComponent(JSON.stringify(job.scene_intelligence))}:{})
     }
   });
   const fetchPromise=c.fetch(request);
@@ -92,6 +93,7 @@ async function proof(env,id,job){
   const r=await c.fetch(new Request(endpoint(id,"qa")));
   if(!r.ok)throw Error("technical_QA_missing_"+r.status);
   const qa=await r.json();
+  if(job.scene_intelligence&&(qa.auto_geometry_analysis?.semantic_input_sha256!==job.source_sha256||qa.auto_geometry_analysis?.semantic_policy!=="GEOMETRY_INTELLIGENCE_V2"))throw Error("EDITORIAL_SEMANTIC_PROCESSOR_LINEAGE_HOLD");
   const geometryPlan=job.correction_plan?.type==="GEOMETRY_FACADE_QUAD_V1";
   const parentPhoto=job.correction_plan?.photometric_policy==="EXPLICIT_PARENT_MASTER_V2";
   const parentSpatial=parentPhoto&&job.correction_plan.parent_context?.geometry!=="IDENTITY_NO_CORRECTION";
@@ -434,6 +436,13 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
         return await runSourcePreview(env,id,job,step);
       await update(env,id,{status:"PROCESSING",stage:"technical_dispatch",progress:0,
         message:"Сохранённый источник проверяется и передаётся техническому процессору."});
+      const semantic=await step.do("read-source-bound-scene",async()=>{
+        if(job.correction_plan)return null;
+        const obj=await env.TROPICANA_EDITORIAL_R2.get(root+"scene-intelligence.json");
+        const r=obj?await obj.json():null;
+        return r?.status==="READY"&&r.source_sha256===job.source_sha256?r:null;
+      });
+      job.scene_intelligence=semantic;
       await step.do("start-technical-processor",()=>start(env,id,job));
       let ready=false;
       for(let n=0;n<96;n++){

@@ -186,3 +186,17 @@ test("geometry HOLD explains blocked approval and provides an eligible next acti
  assert.match(html,/id="intake-approve" disabled type="button">Утвердить геометрию/);
  assert.match(html,/e\("intake-canvas-start"\).hidden=!c&&data.geometry_hold===true/);
 });
+
+
+test("scene UX displays the hypothesis and offers a non-provider fallback",()=>{
+ const code=between("const SCENE_TYPE_NAMES=","async function requestSceneIntelligence(){");
+ const nodes=new Map();const e=id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,disabled:false,classList:{toggle(){}}});return nodes.get(id)};
+ const run=new Script(code+";renderSceneIntelligence").runInNewContext({e,sceneAnalysisBusy:false,intakeBusy:false,intakeStagePreviewFor:"job"});
+ const d={job_id:"job",can_start_processing:true,scene_vision_available:true};
+ run(d);assert.equal(e("intake-scene-analyze").hidden,false);assert.equal(e("intake-process").textContent,"Коррекция без ИИ");
+ run({...d,scene_intelligence:{status:"PENDING"}});assert.equal(e("intake-process").disabled,true);
+ run({...d,scene_intelligence:{status:"READY",scene:{type:"PSEUDO_FRONTAL",subject:"Фасад",reason:"Малая боковая перспектива"}}});
+ assert.equal(e("intake-scene-title").textContent,"Тип кадра определён");assert.match(e("intake-scene-result").textContent,/Почти фронтальный/);assert.equal(e("intake-scene-analyze").hidden,true);
+ run({...d,scene_intelligence:{status:"HOLD"}});assert.match(e("intake-scene-detail").textContent,/без ИИ/);
+ assert.match(html,/paid_confirmed:true/);assert.match(html,/передаст фотографию сервису OpenRouter/);
+});

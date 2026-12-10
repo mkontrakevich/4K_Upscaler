@@ -1,5 +1,6 @@
 // Per-upload Editorial Photo records. Historical DSC09818/V9/V10 artifacts are never mutated.
 import {canvasPlan,readCanvasState,canvasOutputVerified} from "./editorial_canvas_fill.js";
+import {analyzeScene,scenePending,sceneForStatus} from "./editorial_scene_intelligence.js";
 const ROOT = "tropicana-park/editorial-jobs/";
 const idOK = id => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id||""));
 const json = (x,status=200) => Response.json(x,{status,headers:{"cache-control":"private, no-store","x-content-type-options":"nosniff"}});
@@ -334,6 +335,7 @@ function measuredGeometryHold(q){
   const vp=q.auto_vertical_perspective_correction;
   if(vp?.status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(vp.reason||"")&&vp.evidence?.angular_support_ratio>=.80)return true;
   const frontal=vp?.frontality_review;
+  if(q.auto_geometry_analysis?.semantic_advice?.mode==="MAIN_PLANE"&&!(frontal?.intent==="FRONT_CANDIDATE"&&["APPLIED","NO_CHANGE_NEEDED"].includes(frontal.status)))return true;
   if(frontal?.intent==="FRONT_CANDIDATE"&&frontal.status==="HOLD")return true;
   const a=q.auto_geometry_analysis,v=a?.verticals;
   const intent=a?.scene?.intent;
@@ -351,7 +353,7 @@ function geometryHoldReason(q){
   if(!measuredGeometryHold(q))return null;
   if(q.final_plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED"||q.auto_optics_correction?.plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED")return "RESIDUAL_CURVATURE";
   const vp=q.auto_vertical_perspective_correction;
-  if(vp?.frontality_review?.intent==="FRONT_CANDIDATE"&&vp.frontality_review.status==="HOLD")return "FRONTAL_AXES_UNCONFIRMED";
+  if(q.auto_geometry_analysis?.semantic_advice?.mode==="MAIN_PLANE"||vp?.frontality_review?.intent==="FRONT_CANDIDATE"&&vp.frontality_review.status==="HOLD")return "FRONTAL_AXES_UNCONFIRMED";
   if(vp?.status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(vp.reason||""))return "FULL_EXTENT_LIMIT";
   return "VERTICALS_UNCONFIRMED";
 }
@@ -619,6 +621,13 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
   if(!owner)return json({error:"job_not_found_or_unauthorized"},404);
   const {job}=owner;
   const a=await availability(env,job);
+  if(path==="/api/editorial/job/scene-analysis"&&method==="POST"){
+    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
+    if(input?.paid_confirmed!==true)return json({error:"explicit_vision_confirmation_required"},422);
+    if(job.status!=="AWAITING_TECH_PROCESSING"||a.processing||a.q||a.d||!a.previewReady)
+      return json({error:"scene_analysis_requires_unprocessed_source"},409);
+    return json(await analyzeScene(env,job));
+  }
   if(path==="/api/editorial/job/canvas-fill"&&method==="POST"){
     let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
     const plan=canvasPlan(a.q,job);
@@ -685,7 +694,14 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     request=new Request(request.url,{method:"POST",headers:request.headers,body:JSON.stringify({anchor_mode:"AUTO_FRONT",frontality_requested:true,photometric_parameters:input.photometric_parameters})});
   }
 
-  if(path==="/api/editorial/job/status"&&method==="GET")return json(state(job,a));
+  if(path==="/api/editorial/job/status"&&method==="GET"){
+    const out=state(job,a);
+    const record=await env.TROPICANA_EDITORIAL_R2.get(key(id,"scene-intelligence.json"));
+    const scene=record?await record.json():null;
+    out.scene_intelligence=scene?.source_sha256===job.source_sha256?sceneForStatus(scene):null;
+    out.scene_vision_available=!!env.OPENROUTER_API_KEY&&["image/jpeg","image/png","image/webp"].includes(job.mime)&&job.source_bytes<=MAX_UPLOAD;
+    return json(out);
+  }
   if(path==="/api/editorial/job/diagnostics"&&method==="GET"){
     // Per-owner forensic QA gate; no secrets, private object URLs or raw media.
     const obj=await env.TROPICANA_EDITORIAL_R2.get(key(id,"technical/qa.json"));
@@ -734,6 +750,8 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     if(job.status!=="AWAITING_TECH_PROCESSING"||a.processing||a.q||a.d)
       return json({error:"technical_processing_already_started_or_not_allowed"},409);
     if(!a.previewReady)return json({error:"source_preview_must_be_visible_before_processing"},409);
+    const sceneRecord=await env.TROPICANA_EDITORIAL_R2.get(key(id,"scene-intelligence.json"));
+    if(sceneRecord&&scenePending(await sceneRecord.json()))return json({error:"scene_analysis_pending"},409);
     if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"technical_workflow_not_configured"},503);
     const original=await env.TROPICANA_EDITORIAL_R2.head(job.source_key);
     const nativeSha=original?.checksums?.sha256?hex(original.checksums.sha256):null;

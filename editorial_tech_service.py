@@ -69,6 +69,9 @@ def _start_worker(job_id: str,filename: str,expected_sha: str)->None:
             correction_path=jobdir/"correction-plan.json"
             if correction_path.exists():
                 cmd+=["--correction-plan",str(correction_path)]
+            semantic_path=jobdir/"scene-intelligence.json"
+            if semantic_path.exists() and not correction_path.exists():
+                cmd+=["--scene-intelligence",str(semantic_path)]
             outcome=subprocess.run(cmd,capture_output=True,text=True,timeout=480,check=False)
             if outcome.returncode!=0:
                 reason=outcome.stderr[-1200:]
@@ -365,6 +368,14 @@ def route(handler,method:str)->bool:
         return True
     length=int(handler.headers.get("content-length") or handler.headers.get("x-mg4k-source-size") or 0)
     source_sha=str(handler.headers.get("x-source-sha256") or "").lower()
+    scene_header=str(handler.headers.get("x-mg4k-scene-intelligence") or "")
+    if len(scene_header)>4096:
+        _json(handler,400,{"error":"scene_header_too_large"});return True
+    try: semantic=json.loads(unquote(scene_header)) if scene_header else None
+    except (ValueError,TypeError):
+        _json(handler,400,{"error":"invalid_scene_intelligence"});return True
+    if semantic is not None and (not isinstance(semantic,dict) or semantic.get("source_sha256")!=source_sha or semantic.get("status")!="READY" or plan is not None):
+        _json(handler,400,{"error":"scene_lineage_invalid"});return True
     parent_photo=bool(plan and plan.get("photometric_policy")=="EXPLICIT_PARENT_MASTER_V2")
     if parent_photo and (plan.get("type")!="DETERMINISTIC_TECH_REWORK" or source_sha!=plan.get("parent_master_sha256") or length!=plan.get("parent_master_bytes") or not SHA.fullmatch(str(plan.get("original_source_sha256") or "")) or handler.headers.get("content-type")!="image/tiff"):
         _json(handler,400,{"error":"parent_master_input_contract_invalid"})
@@ -400,6 +411,8 @@ def route(handler,method:str)->bool:
         return True
     if plan is not None:
         (folder/"correction-plan.json").write_text(json.dumps(plan,sort_keys=True),encoding="utf-8")
+    if semantic is not None:
+        (folder/"scene-intelligence.json").write_text(json.dumps(semantic,sort_keys=True),encoding="utf-8")
     name=Path(unquote(handler.headers.get("x-source-filename") or "source.jpg")).name
     _set(job_id,status="QUEUED",stage="queued",progress=0,filename=name)
     threading.Thread(target=_start_worker,args=(job_id,name,source_sha),daemon=True,
