@@ -173,7 +173,7 @@
 .source-state[data-phase="error"] strong{color:#ffd2c6}
 .source-state progress{width:100%;height:8px;accent-color:#58b7d9}
 .source-state button{justify-self:start}
-#intake-geometry-hold[hidden],#intake-geometry-hold [hidden],#intake-status-row[hidden],#intake-qa-actions[hidden],#source-upload-state[hidden],#source-upload-state [hidden],#intake-process[hidden],#upload[hidden],#intake-empty{display:none!important}
+#intake-scene-intelligence[hidden],#intake-scene-intelligence [hidden],#intake-geometry-hold[hidden],#intake-geometry-hold [hidden],#intake-status-row[hidden],#intake-qa-actions[hidden],#source-upload-state[hidden],#source-upload-state [hidden],#intake-process[hidden],#upload[hidden],#intake-empty{display:none!important}
 #intake-source-caption{display:block!important}
 #intake-source-stage figcaption{font-size:12px}
 #upload-result{font-size:11px;overflow-wrap:anywhere}
@@ -273,6 +273,12 @@
         <img id="intake-source-image" alt="Превью исходной фотографии до автоматической коррекции">
         <p class="muted" id="intake-source-caption">Исходный файл не изменяется.</p>
       </figure>
+      <section id="intake-scene-intelligence" class="source-state" hidden aria-live="polite">
+        <strong id="intake-scene-title">Анализ фотографии</strong>
+        <p id="intake-scene-result"></p>
+        <p id="intake-scene-detail"></p>
+        <button id="intake-scene-analyze" class="btn primary-action" type="button" hidden>Определить тип кадра</button>
+      </section>
       <div class="raw-process-actions">
         <button class="btn primary-action" type="button" id="intake-process" disabled hidden>Создать TECH MASTER</button>
         <span class="muted" id="intake-process-notice">Сначала загрузите оригинал и дождитесь его превью.</span>
@@ -571,13 +577,15 @@ const fileExt=file=>String(file?.name||"").split(".").pop().toLowerCase();
 let intakeId="",intakeProof=null,intakePoll=null,intakeBusy=false,intakeState=null,sourceUploadBusy=false;
 let comparisonFor="",comparisonUrls=[];
 let sourceUI={phase:"idle",filename:"",error:"",kind:""};
+let sceneAnalysisBusy=false;
 function sourcePresentation(phase,error=""){
  const states={
  idle:["Выберите фотографию","С компьютера или из папки Яндекс Диска."],
  uploading:["Загружаем фотографию","Файл ещё не сохранён. Дождитесь окончания загрузки."],
  checking:["Проверяем загрузку","Получаем подтверждение сервера."],
  stored:["Фото загружено","Оригинал сохранён. Подготавливаем изображение для обработки."],
- ready:["Фото загружено. Можно начинать","Нажмите «Создать TECH MASTER»."],
+ ready:["Фото загружено. Можно начинать","Выберите анализ кадра или начните техническую коррекцию."],
+ analyzing:["Определяем тип кадра","Анализируем главный объект и композицию. Пиксели не изменяются."],
  starting:["Запускаем обработку","Дождитесь подтверждения запуска."],
  preview_error:["Фото сохранено, но превью недоступно","Повторите получение превью. Загружать оригинал ещё раз не нужно."],
  confirmation_error:["Не удалось проверить сохранение","Повторите проверку. Не загружайте фото заново, пока проверка не завершена."],
@@ -592,7 +600,7 @@ function renderSourceUI(){
  e("intake-status-row").hidden=phase!=="later";
  e("source-state-title").textContent=title;e("source-state-detail").textContent=detail;
  e("source-state-file").textContent=filename;e("source-state-file").hidden=!filename;
- e("source-state-progress").hidden=!["uploading","checking","stored","starting"].includes(phase);
+ e("source-state-progress").hidden=!["uploading","checking","stored","starting","analyzing"].includes(phase);
  const retry=e("source-state-retry");retry.hidden=!(["preview_error","confirmation_error"].includes(phase)||(phase==="error"&&kind&& !sourceUploadBusy));
  retry.disabled=sourceUploadBusy;
  retry.textContent=["preview_error","confirmation_error"].includes(phase)?"Повторить проверку":"Повторить загрузку";
@@ -606,7 +614,7 @@ function syncSourceUI(data){
  if(!data?.job_id||data.job_id!==intakeId)return;
  const filename=data.filename||sourceUI.filename;
  if(data.can_start_processing===true&&intakeStagePreviewFor===data.job_id){
-  setSourceUI(intakeBusy?"starting":"ready",{filename,error:""});
+  setSourceUI(sceneAnalysisBusy||data.scene_intelligence?.status==="PENDING"?"analyzing":intakeBusy?"starting":"ready",{filename,error:""});
  }else if(data.source_preview_status==="FAILED"||(sourceUI.phase==="preview_error"&&!data.technical_master_ready&&data.can_start_processing)){
   setSourceUI("preview_error",{filename});
  }else if(data.status==="AWAITING_TECH_PROCESSING"||data.status==="SOURCE_RECEIVED"||data.can_start_processing===true){
@@ -902,6 +910,38 @@ function renderGeometryHold(data){
    if(h.blocked)e(id).checked=false;
  }
 }
+const SCENE_TYPE_NAMES={FRONTAL:"Фронтальный",PSEUDO_FRONTAL:"Почти фронтальный",ANGLE:"Угловой",AXIAL_INTERIOR:"Осевой интерьер",PERSPECTIVE_INTERIOR:"Перспективный интерьер",STAGE:"Сцена",PANORAMA:"Панорама",PORTRAIT:"Портрет",REPORTAGE:"Репортаж",LANDSCAPE:"Пейзаж",UNKNOWN:"Не определён"};
+function renderSceneIntelligence(data){
+ const r=data.scene_intelligence,ready=r?.status==="READY",pending=sceneAnalysisBusy||r?.status==="PENDING";
+ const canStart=data.can_start_processing===true&&intakeStagePreviewFor===data.job_id&&!!data.job_id;
+ const canAnalyze=canStart&&data.scene_vision_available&&!r&&!pending;
+ e("intake-scene-intelligence").hidden=!(canStart&&(data.scene_vision_available||r)||ready);
+ e("intake-scene-title").textContent=ready?"Тип кадра определён":pending?"Анализируем фотографию":r?"Смысловой анализ не завершён":"Анализ фотографии";
+ e("intake-scene-result").textContent=ready?(SCENE_TYPE_NAMES[r.scene?.type]||"Не определён")+(r.scene?.subject?" · "+r.scene.subject:""):"";
+ e("intake-scene-detail").textContent=ready?((r.scene?.reason||"")+" · Гипотеза проверяется по измеренным линиям."):(pending?"Пиксели не изменяются.":r?"Можно продолжить математическую коррекцию без ИИ.":"ИИ определит главный объект и замысел кадра. Затем геометрия будет проверена математически.");
+ e("intake-scene-analyze").hidden=!canAnalyze;
+ e("intake-scene-analyze").disabled=intakeBusy||pending;
+ const process=e("intake-process");
+ process.classList.toggle("primary-action",!canAnalyze);
+ process.classList.toggle("mutebtn",!!canAnalyze);
+ process.textContent=canAnalyze?"Коррекция без ИИ":ready?"Создать TECH MASTER":"Создать TECH MASTER";
+ if(pending)process.disabled=true;
+}
+async function requestSceneIntelligence(){
+ if(!intakeId||intakeBusy||!intakeState?.scene_vision_available||!intakeState?.can_start_processing||intakeState.scene_intelligence)return;
+ if(!confirm("Для определения типа кадра один запрос передаст фотографию сервису OpenRouter. Запрос может расходовать кредиты. Продолжить?"))return;
+ const id=intakeId;
+ sceneAnalysisBusy=true;intakeBusy=true;updateIntakeActions();
+ try{
+  const res=await fetch(base+"/job/scene-analysis?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify({paid_confirmed:true})});
+  const d=await res.json().catch(()=>({}));
+  if(!res.ok)throw Error(d.error||"Анализ недоступен");
+  if(intakeId===id&&intakeState)intakeState.scene_intelligence=d;
+  if(intakeId===id)await intakeStatus();
+ }catch(err){
+  if(intakeId===id)e("intake-message").textContent="Анализ не подтверждён. Проверьте состояние задачи; повторный платный запрос автоматически не выполняется.";
+ }finally{sceneAnalysisBusy=false;intakeBusy=false;updateIntakeActions()}
+}
 function updateIntakeActions(){
  const data=intakeState||{};
  renderCanvasFill(data).catch(()=>{});
@@ -916,6 +956,7 @@ function updateIntakeActions(){
    intakeStagePreviewFor!==data.job_id;
  e("intake-process").hidden=data.can_start_processing!==true||intakeStagePreviewFor!==data.job_id;
  if(data.job_id)syncSourceUI(data);
+ renderSceneIntelligence(data);
  const receiver=e("intake-destination"),selected=receiver.value;
  if(Array.isArray(data.destination_choices)){
    receiver.replaceChildren();
@@ -1779,6 +1820,7 @@ e("source-state-retry").addEventListener("click",()=>{
  if(sourceUI.kind==="yandex")importYandexSelection().catch(err=>say(String(err)));
  else if(sourceUI.kind==="local")upload().catch(err=>say(String(err)));
 });
+e("intake-scene-analyze").addEventListener("click",requestSceneIntelligence);
 e("intake-process").addEventListener("click",startTechnicalProcessing);
 e("intake-recheck").addEventListener("click",recheckIntegrity);
 e("upload").addEventListener("click",()=>upload().catch(err=>say(String(err))));e("load").addEventListener("click",()=>load().catch(err=>say(String(err))));e("refresh").addEventListener("click",()=>load().catch(err=>health().catch(e=>say(String(e)))));["intake-check-preview","intake-check-geometry","intake-check-materials"].forEach(id=>
