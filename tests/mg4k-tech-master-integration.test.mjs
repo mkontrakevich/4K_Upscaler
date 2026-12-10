@@ -506,3 +506,18 @@ test("new SOURCE upload resets active buffer and gates old artistic handoffs",()
 });
 
 test("Studio mirrors source state only for the active job",()=>{const ui=readFileSync("site/unified-workflow.js","utf8");assert.match(ui,/MG4K_SOURCE_STATE/);assert.match(ui,/id!==activeTechId\)return/);assert.match(ui,/indeterminate:d.indeterminate===true/);});
+
+test("Studio and TECH open a fresh source, never silently restore the last task",()=>{
+ const ui=readFileSync("site/unified-workflow.js","utf8");
+ const startup=tech.slice(tech.lastIndexOf('const hash=new URLSearchParams(location.hash.slice(1));'));
+ assert.doesNotMatch(tech,/recentAuthorizedJob\(/);
+ assert.doesNotMatch(tech,/location\.hash="intake="/);
+ assert.match(startup,/activateIntake\(importedId\)/);
+ assert.match(startup,/history\.replaceState\(null,"",location\.pathname\+location\.search\);\s*activateIntake/);
+ assert.match(startup,/localStorage\.removeItem\(lastJobStore\)/);
+ assert.match(startup,/clearIntakeBuffer\(\);renderSourceUI\(\)/);
+ assert.doesNotMatch(startup,/removeItem\(jobAccessStore\)/);
+ assert.doesNotMatch(ui,/previous\?\.stage|sessionStorage\.getItem\(KEY\)/);
+ assert.match(main,/const restored=!STUDIO_PATH&&await restoreSessionHistory\(\)/);
+ assert.match(main,/if\(STUDIO_PATH\)location\.reload\(\);else restoreSessionHistory\(\)/);
+});
