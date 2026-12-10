@@ -1,5 +1,6 @@
 // Per-upload Editorial Photo records. Historical DSC09818/V9/V10 artifacts are never mutated.
 import {canvasPlan,readCanvasState,canvasOutputVerified} from "./editorial_canvas_fill.js";
+import {analyzeScene} from "./editorial_scene_intelligence.js";
 const ROOT = "tropicana-park/editorial-jobs/";
 const idOK = id => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id||""));
 const json = (x,status=200) => Response.json(x,{status,headers:{"cache-control":"private, no-store","x-content-type-options":"nosniff"}});
@@ -619,6 +620,13 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
   if(!owner)return json({error:"job_not_found_or_unauthorized"},404);
   const {job}=owner;
   const a=await availability(env,job);
+  if(path==="/api/editorial/job/scene-analysis"&&method==="POST"){
+    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
+    if(input?.paid_confirmed!==true)return json({error:"explicit_vision_confirmation_required"},422);
+    if(job.status!=="AWAITING_TECH_PROCESSING"||a.processing||a.q||a.d||!a.previewReady)
+      return json({error:"scene_analysis_requires_unprocessed_source"},409);
+    return json(await analyzeScene(env,job));
+  }
   if(path==="/api/editorial/job/canvas-fill"&&method==="POST"){
     let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
     const plan=canvasPlan(a.q,job);
@@ -685,7 +693,14 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     request=new Request(request.url,{method:"POST",headers:request.headers,body:JSON.stringify({anchor_mode:"AUTO_FRONT",frontality_requested:true,photometric_parameters:input.photometric_parameters})});
   }
 
-  if(path==="/api/editorial/job/status"&&method==="GET")return json(state(job,a));
+  if(path==="/api/editorial/job/status"&&method==="GET"){
+    const out=state(job,a);
+    const record=await env.TROPICANA_EDITORIAL_R2.get(key(id,"scene-intelligence.json"));
+    const scene=record?await record.json():null;
+    out.scene_intelligence=scene?.source_sha256===job.source_sha256?scene:null;
+    out.scene_vision_available=!!env.OPENROUTER_API_KEY&&["image/jpeg","image/png","image/webp"].includes(job.mime)&&job.source_bytes<=MAX_UPLOAD;
+    return json(out);
+  }
   if(path==="/api/editorial/job/diagnostics"&&method==="GET"){
     // Per-owner forensic QA gate; no secrets, private object URLs or raw media.
     const obj=await env.TROPICANA_EDITORIAL_R2.get(key(id,"technical/qa.json"));
@@ -734,6 +749,8 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     if(job.status!=="AWAITING_TECH_PROCESSING"||a.processing||a.q||a.d)
       return json({error:"technical_processing_already_started_or_not_allowed"},409);
     if(!a.previewReady)return json({error:"source_preview_must_be_visible_before_processing"},409);
+    const sceneRecord=await env.TROPICANA_EDITORIAL_R2.get(key(id,"scene-intelligence.json"));
+    if(sceneRecord&&(await sceneRecord.json()).status==="PENDING")return json({error:"scene_analysis_pending"},409);
     if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"technical_workflow_not_configured"},503);
     const original=await env.TROPICANA_EDITORIAL_R2.head(job.source_key);
     const nativeSha=original?.checksums?.sha256?hex(original.checksums.sha256):null;
