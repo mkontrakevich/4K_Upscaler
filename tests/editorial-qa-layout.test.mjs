@@ -217,3 +217,20 @@ test("previous TECH task is restored only by explicit command",()=>{
  api.restorePreviousTask();assert.deepEqual(opened,[old]);
  bookmark=stale;assert.equal(api.findPreviousAuthorizedJob(),recent);
 });
+
+test("failed technical proof is translated without claiming a verified result",()=>{
+ const code=between("function technicalFailureMessage(error){","function renderTechnicalProgress(data){");
+ const explain=new Script(code+";technicalFailureMessage").runInNewContext({});
+ assert.match(explain("technical_QA_proof_HOLD:PERSPECTIVE_PROOF"),/перспективы/);
+ assert.match(explain("technical_QA_proof_HOLD:TIFF_READBACK"),/TIFF/);
+ assert.match(explain("technical_QA_proof_HOLD"),/не записан/);
+ assert.equal(explain(null),"");
+ assert.doesNotMatch(explain("unrecognized_internal_code"),/unrecognized_internal_code/);
+ assert.match(html,/id="intake-failure-panel"[^>]+hidden/);
+ assert.match(html,/id="intake-technical-error"[^>]+hidden/);
+ assert.match(html,/error:data.error\?technicalFailureMessage\(data.error\):null/);
+ const worker=readFileSync("src/editorial_tech_workflow.js","utf8");
+ const tags=[...worker.matchAll(/throw Error\("technical_QA_proof_HOLD:([A-Z_]+)"\)/g)].map(m=>m[1]);
+ assert.equal(tags.length,24);assert.equal(new Set(tags).size,24);
+ assert.ok(tags.includes("PERSPECTIVE_PROOF")&&tags.includes("ROLL_PROOF")&&tags.includes("SOURCE_LINEAGE"));
+});
