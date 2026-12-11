@@ -49,7 +49,7 @@ jobs:
                   # Wait for the actual deployed HTML with the new single-state controls.
                   for attempt in range(24):
                       page.goto(root+"/editorial-photo.html?acceptance="+str(attempt),wait_until="domcontentloaded",timeout=30000)
-                      if page.locator("#intake-qa-actions").count() and page.locator("#source-state-title").count() and page.locator("#source-restore-previous").count():break
+                      if page.locator("#intake-qa-actions").count() and page.locator("#source-state-title").count() and page.locator("#source-restore-previous").count() and page.locator("#intake-rejected-stage").count():break
                       time.sleep(10)
                   else: raise AssertionError("latest UI not deployed or inaccessible")
                   expect(page.locator("#source-state-title")).to_have_text("Выберите фотографию")
@@ -122,6 +122,18 @@ jobs:
                   embedded.locator("#source-restore-previous").click()
                   expect(embedded.locator("#intake-id")).to_contain_text(new_job,timeout=30000)
                   record("restore_previous_task_only_on_command")
+                  page.set_viewport_size({"width":390,"height":844})
+                  expect(embedded.locator("#intake-source-image")).to_be_visible(timeout=30000)
+                  metrics=embedded.locator("#intake-source-image").evaluate("""img=>{
+                    const panel=img.closest('.qa-panel'),figure=img.closest('figure');
+                    return {image:img.getBoundingClientRect().width,viewport:innerWidth,
+                      panelBorder:getComputedStyle(panel).borderLeftWidth,figureBorder:getComputedStyle(figure).borderLeftWidth,
+                      panelPadding:getComputedStyle(panel).paddingLeft,figurePadding:getComputedStyle(figure).paddingLeft}
+                  }""")
+                  assert metrics["image"]>=metrics["viewport"]*.90,metrics
+                  assert all(metrics[k]=="0px" for k in ("panelBorder","figureBorder","panelPadding","figurePadding")),metrics
+                  page.screenshot(path=str(out/"04-mobile-workspace.png"),full_page=True)
+                  record("mobile_full_width_workspace",**metrics)
               except Exception:
                   page.screenshot(path=str(out/"failure.png"),full_page=True)
                   report["page_errors"]=errors
