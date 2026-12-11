@@ -451,6 +451,12 @@ function sourceVerification(job,a){
     verified_proof_sha:q?.master_sha256||null
   };
 }
+function rejectedPreviewVerified(obj,job){
+ return !!(obj&&obj.size>=4&&obj.size<=64*1024*1024&&obj.httpMetadata?.contentType==="image/jpeg"&&
+ obj.customMetadata?.kind==="UNVERIFIED_TECH_PREVIEW"&&obj.customMetadata?.job_id===job.job_id&&
+ obj.customMetadata?.source_sha256===job.source_sha256&&SHA.test(obj.customMetadata?.sha256||"")&&
+ obj.checksums?.sha256&&hex(obj.checksums.sha256)===obj.customMetadata.sha256);
+}
 function state(job,a) {
   // The producer may finish its work before the receiver verifies its R2 proof.
   // Never display "awaiting human QA" until the strict technical gate actually passes.
@@ -696,6 +702,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
 
   if(path==="/api/editorial/job/status"&&method==="GET"){
     const out=state(job,a);
+    out.rejected_preview_available=out.status==="FAILED"&&!a.q&&rejectedPreviewVerified(await env.TROPICANA_EDITORIAL_R2.head(key(id,"diagnostics/rejected-preview.jpg")),job);
     const record=await env.TROPICANA_EDITORIAL_R2.get(key(id,"scene-intelligence.json"));
     const scene=record?await record.json():null;
     out.scene_intelligence=scene?.source_sha256===job.source_sha256?sceneForStatus(scene):null;
@@ -1099,6 +1106,12 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       status:started?"QUEUED":"FAILED",workflow_started:started,error,generation_started:false},201);
   }
 
+  if(path==="/api/editorial/job/rejected-preview"&&method==="GET"){
+    if(a.q||a.processing?.status!=="FAILED")return json({error:"rejected_preview_not_available"},409);
+    const obj=await env.TROPICANA_EDITORIAL_R2.get(key(id,"diagnostics/rejected-preview.jpg"));
+    if(!rejectedPreviewVerified(obj,job))return json({error:"rejected_preview_integrity_HOLD"},409);
+    return new Response(obj.body,{headers:{"content-type":"image/jpeg","cache-control":"private,no-store","x-content-type-options":"nosniff"}});
+  }
   if(path==="/api/editorial/job/preview"&&method==="GET"){
     if(!a.q)return json({error:"technical_preview_not_ready"},409);
     const obj=await env.TROPICANA_EDITORIAL_R2.get(key(id,"technical/fullres-preview.jpg"));
