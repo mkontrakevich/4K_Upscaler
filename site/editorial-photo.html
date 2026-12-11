@@ -266,6 +266,11 @@
       <section id="intake-failure-panel" class="source-state" data-phase="error" hidden>
         <strong>Обработка остановлена</strong>
         <p>Оригинал сохранён. Непроверенный результат не передаётся дальше.</p>
+        <figure class="raw-source-stage" id="intake-rejected-stage" hidden>
+          <figcaption>Результат обработки · не прошёл техническую проверку</figcaption>
+          <img id="intake-rejected-image" alt="Непринятый результат технической обработки">
+        </figure>
+        <p id="intake-rejected-notice" class="muted" role="status">Превью результата недоступно.</p>
         <button id="intake-failure-new-source" class="btn primary-action" type="button">Выбрать фотографию заново</button>
         <button id="intake-failure-details" class="btn mutebtn" type="button">Посмотреть диагностику</button>
       </section>
@@ -635,6 +640,7 @@ function syncSourceUI(data){
 let yandexPublicUrl="",yandexCurrentPath="",yandexSelected=null,yandexHistory=[];
 
 let intakePreviewURL=null,intakePreviewFor="",intakePreviewReady=false;
+let rejectedPreviewURL=null,rejectedPreviewRequest=null;
 let intakeSourceURL=null,intakeSourceFor="";
 let intakeStagePreviewFor="",localSourceStageURL=null,sourcePreviewRequest=null;
 let intakeSplitViewer=null,intakeSplitFor="",intakeSplitRequest="";
@@ -1252,6 +1258,28 @@ function setIntake(data){
  }
  updateIntakeActions();
 }
+async function loadRejectedPreview(id){
+ if(rejectedPreviewRequest||rejectedPreviewURL||intakeId!==id)return;
+ const request={id};rejectedPreviewRequest=request;
+ const notice=e("intake-rejected-notice");
+ notice.textContent="Загружаем непринятый результат…";
+ let url=null;
+ try{
+  const r=await fetch(base+"/job/rejected-preview?job="+encodeURIComponent(id),{headers:sessionHeaders(),cache:"no-store"});
+  if(!r.ok||r.headers.get("content-type")!=="image/jpeg")throw Error("preview unavailable");
+  url=URL.createObjectURL(await r.blob());
+  const img=new Image();img.src=url;await img.decode();
+  if(rejectedPreviewRequest!==request||intakeId!==id)return;
+  rejectedPreviewURL=url;url=null;
+  e("intake-rejected-image").src=rejectedPreviewURL;e("intake-rejected-stage").hidden=false;
+  notice.textContent="Можно оценить изображение. Утверждение, скачивание TIFF и передача заблокированы.";
+ }catch{
+  if(rejectedPreviewRequest===request&&intakeId===id)notice.textContent="Не удалось показать непринятый результат.";
+ }finally{
+  if(url)URL.revokeObjectURL(url);
+  if(rejectedPreviewRequest===request)rejectedPreviewRequest=null;
+ }
+}
 async function intakeStatus(){
  if(!intakeId)return;
  const requestedId=intakeId;
@@ -1262,6 +1290,7 @@ async function intakeStatus(){
  if(intakeId!==requestedId)return;
  if(!r.ok){if(["checking","stored","ready","preview_error"].includes(sourceUI.phase)){intakeState=null;updateIntakeActions();setSourceUI("confirmation_error");}e("intake-status").textContent="Ошибка "+r.status;e("intake-message").textContent=d.error||"Нет доступа к заданию";if(["checking","stored","ready"].includes(sourceUI.phase))setSourceUI("confirmation_error");return}
  setIntake(d);
+ if(d.rejected_preview_available===true&&!d.technical_master_ready)loadRejectedPreview(requestedId);
  if(d.source_preview_ready&&intakeStagePreviewFor!==intakeId&&!sourcePreviewRequest)
   loadSourceStagePreview(intakeId).catch(err=>{if(intakeId===requestedId){e("intake-message").textContent="Превью: "+String(err.message||err);if(!d.technical_master_ready)setSourceUI("preview_error");}});
  if(d.technical_master_ready&&d.technical_qa?.master_sha256)
@@ -1300,6 +1329,8 @@ function clearIntakeBuffer(){
  e("intake-id").textContent="—";e("intake-status").textContent="Ожидает нового исходника";
  e("intake-stage").textContent="—";e("intake-message").textContent="";
  e("intake-failure-panel").hidden=true;e("intake-technical-error").hidden=true;e("intake-technical-error").textContent="";
+ rejectedPreviewRequest=null;if(rejectedPreviewURL)URL.revokeObjectURL(rejectedPreviewURL);rejectedPreviewURL=null;
+ e("intake-rejected-image").removeAttribute("src");e("intake-rejected-stage").hidden=true;e("intake-rejected-notice").textContent="Превью результата недоступно.";
  e("intake-correction-report").hidden=true;e("intake-auto-geometry-status").textContent="";
  e("intake-source-stage").hidden=true;
  e("intake-rework-note").value="";
