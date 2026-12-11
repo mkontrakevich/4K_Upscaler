@@ -317,6 +317,27 @@ async function persistKnownLength(env,key,response,expectedSize,options){
   return stored;
 }
 
+// A failed quality proof may still have a viewable candidate. Store only an
+// integrity-checked JPEG in an isolated diagnostic namespace, never a master.
+async function persistRejectedPreview(env,id,job){
+ const c=await processor(env);
+ const r=await c.fetch(new Request(endpoint(id,"qa")));
+ if(!r.ok)return false;
+ const q=await r.json();
+ if(q.job_id!==id||q.source_sha256!==job.source_sha256||
+    !SHA.test(String(q.preview_sha256||""))||!Number.isSafeInteger(q.preview_bytes)||
+    q.preview_bytes<4||q.preview_bytes>64*1024*1024)return false;
+ const view=await c.fetch(new Request(endpoint(id,"preview")));
+ if(!view.ok||view.headers.get("content-type")!=="image/jpeg"||
+    Number(view.headers.get("content-length"))!==q.preview_bytes)return false;
+ await persistKnownLength(env,ROOT(id)+"diagnostics/rejected-preview.jpg",view,q.preview_bytes,{
+    onlyIf:new Headers({"If-None-Match":"*"}),sha256:fromHex(q.preview_sha256),
+    httpMetadata:{contentType:"image/jpeg"},
+    customMetadata:{sha256:q.preview_sha256,source_sha256:job.source_sha256,job_id:id,kind:"UNVERIFIED_TECH_PREVIEW"}
+ });
+ return true;
+}
+
 async function persist(env,id,job,qa){
   const c=await processor(env);
   const master=await c.fetch(new Request(endpoint(id,"master")));
@@ -471,7 +492,16 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
         if(state.status==="NOT_FOUND")await step.do("restart-technical-"+n,()=>start(env,id,job));
       }
       if(!ready)throw Error("technical_processing_timeout");
-      const qa=await step.do("validate-technical-QA",()=>proof(env,id,job));
+      let qa;
+      try{
+        qa=await step.do("validate-technical-QA",()=>proof(env,id,job));
+      }catch(error){
+        // Diagnostic preview only; a failed QA gate still fails the workflow.
+        if(String(error?.message||error).includes("technical_QA_proof_HOLD")){
+          try{await step.do("preserve-rejected-preview",()=>persistRejectedPreview(env,id,job));}catch{}
+        }
+        throw error;
+      }
       await update(env,id,{status:"TECHNICAL_QA_PENDING",stage:"master_storage",progress:97,message:"Сохраняю проверенный мастер."});
       const saved=await step.do("persist-verified-technical-master",()=>persist(env,id,job,qa));
       await update(env,id,{status:"AWAITING_HUMAN_QA",stage:"technical_qa_ready",progress:100,
