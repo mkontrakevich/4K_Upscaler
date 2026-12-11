@@ -25,3 +25,42 @@ body:has(#mg4k-shell.unified-tech-active)>.mobile-bar{display:none!important}
 .mg4k-embedded body>header,.mg4k-embedded body>nav,.mg4k-embedded main>.eyebrow,.mg4k-embedded main>h1,.mg4k-embedded .next-step-panel,.mg4k-embedded .source-help,.mg4k-embedded .source-entry-panel>.eyebrow,.mg4k-embedded .qa-eyebrow,.mg4k-embedded .qa-head>span,.mg4k-embedded #intake-live-stage,.mg4k-embedded #intake-progress,.mg4k-embedded #intake-process-notice{display:none!important}
 .mg4k-embedded main{padding-top:8px}
 @media(max-width:700px){.mg4k-unified .topbar{position:relative}.mg4k-unified .workflow-nav{top:0}.mg4k-unified .workflow-step{font-size:10px;gap:2px}.mg4k-unified #unified-tech-frame{height:calc(100dvh - 205px)!important;min-height:380px}.mg4k-unified .top-actions a{font-size:10px!important;padding:5px 7px!important}}
+
+/* Narrow phones: keep every stage label inside its own cell. */
+@media(max-width:480px){
+ .mg4k-unified .topbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+ .mg4k-unified .top-actions{width:100%;justify-content:flex-start;gap:5px}
+ .mg4k-unified .workflow-nav{grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:4px 0;overflow-x:hidden}
+ .mg4k-unified .workflow-step{min-width:0;min-height:44px;flex-direction:row;gap:5px;white-space:normal;padding:5px 3px}
+ .mg4k-unified .workflow-step b{width:19px;height:19px;flex-shrink:0}
+ .mg4k-unified .workflow-step strong{font-size:clamp(9px,2.5vw,11px);letter-spacing:0;overflow-wrap:anywhere;line-height:1.15;text-align:center;min-width:0}
+ .mg4k-unified #unified-tech-frame{height:calc(100dvh - 255px)!important;min-height:320px}
+}
+
+/* Mobile-first: a single working surface, not nested cards. Keep controls
+   and focus outlines intact, but give photos the full available width. */
+@media(max-width:800px){
+ #mg4k-shell.mg4k-unified{padding-inline:0}
+ .mg4k-unified .topbar,.mg4k-unified #unified-status{padding-inline:10px}
+ .mg4k-unified #unified-tech,.mg4k-unified #unified-tech-frame{margin:0;padding:0;border:0;width:100%;max-width:100%}
+ body:has(.editorial-layout) main{padding:8px 10px 24px}
+ .editorial-layout,.editorial-layout .workspace-primary,.editorial-layout .workspace-rail{gap:10px}
+ .editorial-layout .panel,.editorial-layout .raw-source-stage,.editorial-layout .qa-split-viewer,
+ .editorial-layout .qa-source-review,.editorial-layout .qa-checklist,.editorial-layout .archive-bundle,
+ .editorial-layout .qa-tech-details,.editorial-layout .archive-content,.editorial-layout .raw-destination,
+ .editorial-layout #intake-canvas-fill,.editorial-layout .geometry-first,.editorial-layout .geometry-preview,
+ .editorial-layout .source-state,.editorial-layout .frame .imagebox{
+   border:0!important;border-radius:0!important;box-shadow:none!important;background:transparent!important;
+   padding:0!important;margin-inline:0!important;
+ }
+ .editorial-layout .qa-panel,.editorial-layout .source-entry-panel{border-bottom:1px solid var(--line)!important;padding-bottom:12px!important}
+ .editorial-layout .source-state,.editorial-layout .qa-checklist,.editorial-layout #intake-canvas-fill{border-top:1px solid var(--line)!important;padding-top:10px!important}
+ .editorial-layout .qa-tech-details>summary,.editorial-layout .archive-bundle>summary{padding:10px 0}
+ .editorial-layout .raw-source-stage img{width:100%;height:auto;max-height:none;max-width:100%;margin:6px 0}
+ .editorial-layout .qa-split-viewport{border:0;width:100%;height:min(58dvh,540px)}
+ .editorial-layout .qa-split-toolbar,.editorial-layout .qa-split-tools{gap:5px}
+ .editorial-layout .qa-split-viewer:fullscreen{padding:0!important;background:#06111c!important}
+ .editorial-layout .qa-split-viewer:fullscreen .qa-split-viewport{height:auto;flex:1}
+ .editorial-layout #intake-rejected-stage{margin-block:8px}
+ .editorial-layout .source-state button{min-height:44px}
+}

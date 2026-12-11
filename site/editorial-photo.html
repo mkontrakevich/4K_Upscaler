@@ -263,6 +263,17 @@
         <button id="source-restore-previous" class="btn mutebtn" type="button" hidden>Восстановить предыдущую задачу</button>
       </section>
       <p id="intake-message" class="muted" role="status"></p>
+      <section id="intake-failure-panel" class="source-state" data-phase="error" hidden>
+        <strong>Обработка остановлена</strong>
+        <p>Оригинал сохранён. Непроверенный результат не передаётся дальше.</p>
+        <figure class="raw-source-stage" id="intake-rejected-stage" hidden>
+          <figcaption>Результат обработки · не прошёл техническую проверку</figcaption>
+          <img id="intake-rejected-image" alt="Непринятый результат технической обработки">
+        </figure>
+        <p id="intake-rejected-notice" class="muted" role="status">Превью результата недоступно.</p>
+        <button id="intake-failure-new-source" class="btn primary-action" type="button">Выбрать фотографию заново</button>
+        <button id="intake-failure-details" class="btn mutebtn" type="button">Посмотреть диагностику</button>
+      </section>
       <div id="intake-recheck-panel" class="note" hidden>
         <strong>TECH MASTER сохранён, но проверка результата не завершилась.</strong>
         <div class="flex" style="margin-top:10px">
@@ -324,6 +335,7 @@
           <p class="muted" id="intake-geometry-warning" role="status">Разметку и предпросмотр можно отменить без изменения задания.</p>
         </section>
       <details class="qa-tech-details" id="intake-tech-details"><summary>Диагностика</summary>
+      <p id="intake-technical-error" class="note" hidden></p>
       <section id="intake-source-verification" class="qa-source-review" aria-label="Протокол проверки исходного изображения" hidden>
         <div class="qa-source-review-head">
           <h3>01 / Проверка исходника</h3>
@@ -628,6 +640,7 @@ function syncSourceUI(data){
 let yandexPublicUrl="",yandexCurrentPath="",yandexSelected=null,yandexHistory=[];
 
 let intakePreviewURL=null,intakePreviewFor="",intakePreviewReady=false;
+let rejectedPreviewURL=null,rejectedPreviewRequest=null;
 let intakeSourceURL=null,intakeSourceFor="";
 let intakeStagePreviewFor="",localSourceStageURL=null,sourcePreviewRequest=null;
 let intakeSplitViewer=null,intakeSplitFor="",intakeSplitRequest="";
@@ -1103,6 +1116,30 @@ function updateSourceVerification(data){
    (evidenceOnly?"Экспозиция и цвет сохранены: нет подтверждённого основания для изменения. ":"HOLD означает, что система не стала угадывать параметры. ")+"Перед утверждением сравните SOURCE / TECH MASTER в «Сплит» при 100% масштабе.";
 }
 let reworkSubmitting=false;
+function technicalFailureMessage(error){
+ const raw=String(error||"");
+ if(!raw.startsWith("technical_QA_proof_HOLD"))return raw?"Техническая обработка не завершена. Подробности в диагностике.":"";
+ const group=raw.split(":")[1];
+ const descriptions={
+ JOB_LINEAGE:"Не подтверждена принадлежность результата заданию.",
+ SOURCE_LINEAGE:"Не подтверждено соответствие оригиналу.",
+ PROCESSOR_QA:"Процессор не подтвердил техническую проверку.",
+ TIFF_DEPTH:"Не подтверждена 16-битная глубина TIFF.",
+ HDR:"Не подтверждено отсутствие HDR.",VIRTUAL_EXPOSURES:"Не подтверждено отсутствие виртуальных экспозиций.",LOCAL_HDR:"Не подтверждено отсутствие локального HDR.",HDR_PROOF:"Не подтверждено отсутствие HDR.",
+ SOURCE_PROOF:"Не подтверждена целостность оригинала.",SOURCE_KIND:"Не подтверждён формат исходника.",RAW_PROOF:"Не подтверждена корректность проявки RAW.",
+ TIFF_READBACK:"Не подтверждено чтение созданного TIFF.",
+ GEOMETRY_CONTRACT:"Не подтверждена заявленная геометрия результата.",
+ PROCESSOR_VERSION:"Версия технического процессора не соответствует требуемой.",
+ STAGE_PROOFS_MISSING:"Не хватает данных проверки этапов обработки.",
+ OPTICS_PROOF:"Не пройдена проверка оптической коррекции.",
+ ROLL_PROOF:"Не пройдена проверка выравнивания кадра.",
+ PERSPECTIVE_PROOF:"Не пройдена проверка коррекции перспективы.",
+ PHOTOMETRY_PROOF:"Не пройдена проверка сохранения света и цвета.",
+ PARENT_PHOTOMETRY_PROOF:"Не подтверждено сохранение геометрии при изменении света и цвета.",
+ MASTER_HASH:"Не подтверждена целостность результата.",MASTER_SIZE_TYPE:"Размер результата не подтверждён.",MASTER_SIZE_MIN:"Размер TIFF ниже допустимого порога.",REVISION_PROOF:"Не подтверждена корректность новой версии."
+ };
+ return descriptions[group]||"Не пройдена техническая проверка результата. Конкретный критерий в прежней версии не записан.";
+}
 function renderTechnicalProgress(data){
  const revision=Number(data.revision_num||1);
  const pending=reworkSubmitting;
@@ -1122,7 +1159,7 @@ function renderTechnicalProgress(data){
  else if(failed&&!pending){bar.hidden=true;}
  else{bar.hidden=false;if(progress===null)bar.removeAttribute("value");else bar.value=progress;}
  bar.title="Выполненные этапы, не прогноз времени";
- if(studioEmbedded)window.parent.postMessage({type:"MG4K_TECH_STATE",jobId:data.job_id||intakeId,status:pending?"REWORK_SUBMITTING":data.status,stage:data.stage,revision:pending?revision+1:revision,label,progress,indeterminate:visible&&!failed&&progress===null,canStart:data.can_start_processing===true,canApprove:data.can_approve===true,error:data.error?String(data.error).slice(0,160):null},location.origin);
+ if(studioEmbedded)window.parent.postMessage({type:"MG4K_TECH_STATE",jobId:data.job_id||intakeId,status:pending?"REWORK_SUBMITTING":data.status,stage:data.stage,revision:pending?revision+1:revision,label,progress,indeterminate:visible&&!failed&&progress===null,canStart:data.can_start_processing===true,canApprove:data.can_approve===true,error:data.error?technicalFailureMessage(data.error):null},location.origin);
 }
 function setIntake(data){
  intakeState=data;
@@ -1137,7 +1174,12 @@ function setIntake(data){
  if(techTab)techTab.textContent="Tech V"+(data.revision_num||1);
  e("intake-status").textContent=readableStatus[data.status]||data.status||"Неизвестно";
  e("intake-stage").textContent=data.stage||"—";
- e("intake-message").textContent=data.geometry_hold?"Геометрия не исправлена. Повторите анализ исходника.":data.error?"Остановлено: "+String(data.error).slice(0,160):"";
+ e("intake-message").textContent=data.geometry_hold?"Геометрия не исправлена. Повторите анализ исходника.":technicalFailureMessage(data.error);
+ const failed=data.status==="FAILED"&&!data.technical_master_ready;
+ e("intake-failure-panel").hidden=!failed;
+ e("intake-technical-error").textContent=data.error?String(data.error).slice(0,1000):"";
+ e("intake-technical-error").hidden=!data.error;
+ if(!data.can_start_processing&&e("yandex-status").textContent==="Оригинал сохранён. Следующий шаг — создать TECH MASTER.")e("yandex-status").textContent="";
  if(!intakeBusy)e("intake-rework-progress").hidden=true;
  e("intake-recheck-panel").hidden=data.can_recheck_integrity!==true;
  e("intake-recheck").disabled=intakeBusy||data.can_recheck_integrity!==true;
@@ -1216,6 +1258,28 @@ function setIntake(data){
  }
  updateIntakeActions();
 }
+async function loadRejectedPreview(id){
+ if(rejectedPreviewRequest||rejectedPreviewURL||intakeId!==id)return;
+ const request={id};rejectedPreviewRequest=request;
+ const notice=e("intake-rejected-notice");
+ notice.textContent="Загружаем непринятый результат…";
+ let url=null;
+ try{
+  const r=await fetch(base+"/job/rejected-preview?job="+encodeURIComponent(id),{headers:sessionHeaders(),cache:"no-store"});
+  if(!r.ok||r.headers.get("content-type")!=="image/jpeg")throw Error("preview unavailable");
+  url=URL.createObjectURL(await r.blob());
+  const img=new Image();img.src=url;await img.decode();
+  if(rejectedPreviewRequest!==request||intakeId!==id)return;
+  rejectedPreviewURL=url;url=null;
+  e("intake-rejected-image").src=rejectedPreviewURL;e("intake-rejected-stage").hidden=false;
+  notice.textContent="Можно оценить изображение. Утверждение, скачивание TIFF и передача заблокированы.";
+ }catch{
+  if(rejectedPreviewRequest===request&&intakeId===id)notice.textContent="Не удалось показать непринятый результат.";
+ }finally{
+  if(url)URL.revokeObjectURL(url);
+  if(rejectedPreviewRequest===request)rejectedPreviewRequest=null;
+ }
+}
 async function intakeStatus(){
  if(!intakeId)return;
  const requestedId=intakeId;
@@ -1226,6 +1290,7 @@ async function intakeStatus(){
  if(intakeId!==requestedId)return;
  if(!r.ok){if(["checking","stored","ready","preview_error"].includes(sourceUI.phase)){intakeState=null;updateIntakeActions();setSourceUI("confirmation_error");}e("intake-status").textContent="Ошибка "+r.status;e("intake-message").textContent=d.error||"Нет доступа к заданию";if(["checking","stored","ready"].includes(sourceUI.phase))setSourceUI("confirmation_error");return}
  setIntake(d);
+ if(d.rejected_preview_available===true&&!d.technical_master_ready)loadRejectedPreview(requestedId);
  if(d.source_preview_ready&&intakeStagePreviewFor!==intakeId&&!sourcePreviewRequest)
   loadSourceStagePreview(intakeId).catch(err=>{if(intakeId===requestedId){e("intake-message").textContent="Превью: "+String(err.message||err);if(!d.technical_master_ready)setSourceUI("preview_error");}});
  if(d.technical_master_ready&&d.technical_qa?.master_sha256)
@@ -1263,6 +1328,9 @@ function clearIntakeBuffer(){
  e("intake-import-link").removeAttribute("href");e("intake-import-link").hidden=true;
  e("intake-id").textContent="—";e("intake-status").textContent="Ожидает нового исходника";
  e("intake-stage").textContent="—";e("intake-message").textContent="";
+ e("intake-failure-panel").hidden=true;e("intake-technical-error").hidden=true;e("intake-technical-error").textContent="";
+ rejectedPreviewRequest=null;if(rejectedPreviewURL)URL.revokeObjectURL(rejectedPreviewURL);rejectedPreviewURL=null;
+ e("intake-rejected-image").removeAttribute("src");e("intake-rejected-stage").hidden=true;e("intake-rejected-notice").textContent="Превью результата недоступно.";
  e("intake-correction-report").hidden=true;e("intake-auto-geometry-status").textContent="";
  e("intake-source-stage").hidden=true;
  e("intake-rework-note").value="";
@@ -1919,6 +1987,8 @@ e("intake-canvas-approve").addEventListener("click",()=>decideCanvasFill("APPROV
 e("intake-canvas-reject").addEventListener("click",()=>decideCanvasFill("REJECTED"));
 e("intake-canvas-download").addEventListener("click",downloadCanvasFill);
 e("intake-canvas-seam").addEventListener("change",updateIntakeActions);
+e("intake-failure-new-source").addEventListener("click",()=>{const file=e("file");file.closest("details")?.setAttribute("open","");file.click()});
+e("intake-failure-details").addEventListener("click",()=>{const d=e("intake-tech-details");d.open=true;d.scrollIntoView({block:"start",behavior:"smooth"})});
 e("source-restore-previous").addEventListener("click",restorePreviousTask);
 const hash=new URLSearchParams(location.hash.slice(1));
 if(hash.get("intake")){

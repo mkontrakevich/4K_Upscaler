@@ -116,22 +116,26 @@ async function proof(env,id,job){
   const opticsStage=s=>s&&["APPLIED","NO_CHANGE_NEEDED","HOLD"].includes(String(s.status||""))&&
     s.HDR_applied===false&&s.generative_processing===false;
   const opticsQa=s=>s?.status==="APPLIED"?"PASS":s?.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":"HOLD";
-  if(qa.job_id!==id||qa.source_sha256!==job.source_sha256||
-     qa.technical_status!=="TECHNICAL_QA_PASS"||qa.master_bit_depth!==16||
-     qa.HDR_applied!==false||qa.virtual_exposures!==false||qa.local_HDR!==false||
-     qa.qa_checks?.HDR_ABSENT!=="PASS"||
-     qa.qa_checks?.SOURCE_SHA256!=="PASS"||
-     !["RASTER","CAMERA_RAW"].includes(String(qa.source_kind||""))||
-     (qa.source_kind==="CAMERA_RAW"&&(
+  if(qa.job_id!==id)throw Error("technical_QA_proof_HOLD:JOB_LINEAGE");
+  if(qa.source_sha256!==job.source_sha256)throw Error("technical_QA_proof_HOLD:SOURCE_LINEAGE");
+  if(qa.technical_status!=="TECHNICAL_QA_PASS")throw Error("technical_QA_proof_HOLD:PROCESSOR_QA");
+  if(qa.master_bit_depth!==16)throw Error("technical_QA_proof_HOLD:TIFF_DEPTH");
+  if(qa.HDR_applied!==false)throw Error("technical_QA_proof_HOLD:HDR");
+  if(qa.virtual_exposures!==false)throw Error("technical_QA_proof_HOLD:VIRTUAL_EXPOSURES");
+  if(qa.local_HDR!==false)throw Error("technical_QA_proof_HOLD:LOCAL_HDR");
+  if(qa.qa_checks?.HDR_ABSENT!=="PASS")throw Error("technical_QA_proof_HOLD:HDR_PROOF");
+  if(qa.qa_checks?.SOURCE_SHA256!=="PASS")throw Error("technical_QA_proof_HOLD:SOURCE_PROOF");
+  if(!["RASTER","CAMERA_RAW"].includes(String(qa.source_kind||"")))throw Error("technical_QA_proof_HOLD:SOURCE_KIND");
+  if((qa.source_kind==="CAMERA_RAW"&&(
        qa.raw_decoder!=="rawpy-0.28.0/LibRaw"||
        qa.qa_checks?.RAW_CAMERA_WB_APPLIED!=="PASS"||
        !Array.isArray(qa.raw_camera_white_balance)||qa.raw_camera_white_balance.length<3||
        qa.base_color_management?.status!=="CAMERA_WB_APPLIED"||
        !Number.isInteger(qa.source_preview_bytes)||qa.source_preview_bytes<10000||
        !SHA.test(String(qa.source_preview_sha256||""))
-     ))||
-     qa.qa_checks?.TIFF_READBACK!=="PASS"||
-     (geometryPlan?
+     )))throw Error("technical_QA_proof_HOLD:RAW_PROOF");
+  if(qa.qa_checks?.TIFF_READBACK!=="PASS")throw Error("technical_QA_proof_HOLD:TIFF_READBACK");
+  if((geometryPlan?
        (qa.qa_checks?.GEOMETRY_TRANSFORM_EVIDENCED!=="PASS"||
         qa.qa_checks?.GEOMETRY_UNCHANGED!=="NOT_APPLICABLE"||
         qa.geometry!=="CONTROLLED_PROJECTIVE_WARP"):
@@ -140,10 +144,10 @@ async function proof(env,id,job){
         qa.qa_checks?.GEOMETRY_UNCHANGED!=="NOT_APPLICABLE"||
         !(parentPhoto?qa.geometry===job.correction_plan.parent_context.geometry:["AUTO_LENS_PROFILE_CORRECTION","AUTO_CAMERA_ROLL_CORRECTION","AUTO_VERTICAL_PERSPECTIVE_CORRECTION"].includes(qa.geometry))):
        (qa.qa_checks?.GEOMETRY_UNCHANGED!=="PASS"||
-        qa.geometry!=="IDENTITY_NO_CORRECTION"))||
-     (!job.correction_plan&&qa.technical_version!=="AUTO_TECH_MASTER_V2")||
-     (!job.correction_plan&&(!ao||!ag||!ap||!ph))||
-     (!job.correction_plan&&(
+        qa.geometry!=="IDENTITY_NO_CORRECTION")))throw Error("technical_QA_proof_HOLD:GEOMETRY_CONTRACT");
+  if((!job.correction_plan&&qa.technical_version!=="AUTO_TECH_MASTER_V2"))throw Error("technical_QA_proof_HOLD:PROCESSOR_VERSION");
+  if((!job.correction_plan&&(!ao||!ag||!ap||!ph)))throw Error("technical_QA_proof_HOLD:STAGE_PROOFS_MISSING");
+  if((!job.correction_plan&&(
        ao?.engine!=="AUTO_PROFILED_OPTICS_V2"||ao?.HDR_applied!==false||
        ao?.generative_processing!==false||
        !opticsStage(opticsDistortion)||!opticsStage(opticsCA)||!opticsStage(opticsVignette)||
@@ -171,8 +175,8 @@ async function proof(env,id,job){
           !Number.isFinite(opticsVignette?.clipped_pixel_fraction)||
           opticsVignette.clipped_pixel_fraction>.006
        ))
-     ))||
-     (autoRoll&&(
+     )))throw Error("technical_QA_proof_HOLD:OPTICS_PROOF");
+  if((autoRoll&&(
        qa.qa_checks?.AUTO_GEOMETRY_CORRECTED!=="PASS"||
        ag?.engine!=="AUTO_CAMERA_ROLL_SAFE_CROP_V1"||
        ag?.geometry_transform!=="AUTO_CAMERA_ROLL_CORRECTION"||
@@ -187,8 +191,8 @@ async function proof(env,id,job){
        !Number.isFinite(ag?.changed_mean_absolute_fraction)||
        ag.changed_mean_absolute_fraction<.003||
        !Array.isArray(ag?.operations)||ag.operations.length===0
-     ))||
-     (autoPerspective&&(
+     )))throw Error("technical_QA_proof_HOLD:ROLL_PROOF");
+  if((autoPerspective&&(
        qa.qa_checks?.AUTO_VERTICAL_PERSPECTIVE_CORRECTED!=="PASS"||
        ap?.engine!=="AUTO_VERTICAL_PERSPECTIVE_V1"||
        ap?.geometry_transform!=="AUTO_VERTICAL_PERSPECTIVE_CORRECTION"||
@@ -222,8 +226,8 @@ async function proof(env,id,job){
        ))||
        !Number.isFinite(ap?.changed_mean_absolute_fraction)||ap.changed_mean_absolute_fraction<.002||
        !Array.isArray(ap?.operations)||ap.operations.length===0
-     ))||
-     (!job.correction_plan&&(
+     )))throw Error("technical_QA_proof_HOLD:PERSPECTIVE_PROOF");
+  if((!job.correction_plan&&(
        !["APPLIED","NO_CHANGE_NEEDED","HOLD"].includes(String(ao?.status||""))||
        !["APPLIED","NO_CHANGE_NEEDED","HOLD"].includes(String(ag?.status||""))||
        !["APPLIED","NO_CHANGE_NEEDED","HOLD"].includes(String(ap?.status||""))||
@@ -247,8 +251,8 @@ async function proof(env,id,job){
          !Number.isFinite(ph?.clipped_pixel_fraction)||ph.clipped_pixel_fraction>.006||
          !Array.isArray(ph?.operations)||ph.operations.length===0
        ))
-     ))||
-     (parentPhoto&&(qa.correction?.photometric_policy!=="EXPLICIT_PARENT_MASTER_V2"||
+     )))throw Error("technical_QA_proof_HOLD:PHOTOMETRY_PROOF");
+  if((parentPhoto&&(qa.correction?.photometric_policy!=="EXPLICIT_PARENT_MASTER_V2"||
        qa.correction?.geometry_reference!=="VERIFIED_PARENT_MASTER"||
        qa.correction?.photometric_parameters?.exposure!==job.correction_plan.photometric_parameters?.exposure||
        JSON.stringify(qa.correction?.photometric_parameters?.color)!==JSON.stringify(job.correction_plan.photometric_parameters?.color)||
@@ -257,10 +261,11 @@ async function proof(env,id,job){
        qa.geometry!==job.correction_plan.parent_context.geometry||
        qa.width!==job.correction_plan.parent_context.width||qa.height!==job.correction_plan.parent_context.height||
        !Number.isFinite(qa.correction?.clipped_pixel_fraction)||qa.correction.clipped_pixel_fraction>.001||
-       !Number.isFinite(qa.correction?.new_black_fraction)||qa.correction.new_black_fraction>.001))||
-     !SHA.test(qa.master_sha256||"")||
-     !Number.isInteger(qa.master_bytes)||qa.master_bytes<200000||
-     (job.correction_plan&&(
+       !Number.isFinite(qa.correction?.new_black_fraction)||qa.correction.new_black_fraction>.001)))throw Error("technical_QA_proof_HOLD:PARENT_PHOTOMETRY_PROOF");
+  if(!SHA.test(qa.master_sha256||""))throw Error("technical_QA_proof_HOLD:MASTER_HASH");
+  if(!Number.isInteger(qa.master_bytes))throw Error("technical_QA_proof_HOLD:MASTER_SIZE_TYPE");
+  if(qa.master_bytes<200000)throw Error("technical_QA_proof_HOLD:MASTER_SIZE_MIN");
+  if((job.correction_plan&&(
        qa.correction_status!=="APPLIED"||
        qa.correction?.parent_job_id!==job.correction_plan.parent_job_id||
        qa.correction?.parent_master_sha256!==job.correction_plan.parent_master_sha256||
@@ -283,8 +288,7 @@ async function proof(env,id,job){
          qa.correction.max_normalized_displacement>.18))||
        qa.correction?.HDR_applied!==false||
        qa.correction?.generative_processing!==false
-     )))
-    throw Error("technical_QA_proof_HOLD");
+     )))throw Error("technical_QA_proof_HOLD:REVISION_PROOF");
   return qa;
 }
 
@@ -311,6 +315,27 @@ async function persistKnownLength(env,key,response,expectedSize,options){
   const [,stored]=await Promise.all([copy,save]);
   if(!stored)throw Error("technical_output_conditional_write_HOLD");
   return stored;
+}
+
+// A failed quality proof may still have a viewable candidate. Store only an
+// integrity-checked JPEG in an isolated diagnostic namespace, never a master.
+async function persistRejectedPreview(env,id,job){
+ const c=await processor(env);
+ const r=await c.fetch(new Request(endpoint(id,"qa")));
+ if(!r.ok)return false;
+ const q=await r.json();
+ if(q.job_id!==id||q.source_sha256!==job.source_sha256||
+    !SHA.test(String(q.preview_sha256||""))||!Number.isSafeInteger(q.preview_bytes)||
+    q.preview_bytes<4||q.preview_bytes>64*1024*1024)return false;
+ const view=await c.fetch(new Request(endpoint(id,"preview")));
+ if(!view.ok||view.headers.get("content-type")!=="image/jpeg"||
+    Number(view.headers.get("content-length"))!==q.preview_bytes)return false;
+ await persistKnownLength(env,ROOT(id)+"diagnostics/rejected-preview.jpg",view,q.preview_bytes,{
+    onlyIf:new Headers({"If-None-Match":"*"}),sha256:fromHex(q.preview_sha256),
+    httpMetadata:{contentType:"image/jpeg"},
+    customMetadata:{sha256:q.preview_sha256,source_sha256:job.source_sha256,job_id:id,kind:"UNVERIFIED_TECH_PREVIEW"}
+ });
+ return true;
 }
 
 async function persist(env,id,job,qa){
@@ -467,7 +492,16 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
         if(state.status==="NOT_FOUND")await step.do("restart-technical-"+n,()=>start(env,id,job));
       }
       if(!ready)throw Error("technical_processing_timeout");
-      const qa=await step.do("validate-technical-QA",()=>proof(env,id,job));
+      let qa;
+      try{
+        qa=await step.do("validate-technical-QA",()=>proof(env,id,job));
+      }catch(error){
+        // Diagnostic preview only; a failed QA gate still fails the workflow.
+        if(String(error?.message||error).includes("technical_QA_proof_HOLD")){
+          try{await step.do("preserve-rejected-preview",()=>persistRejectedPreview(env,id,job));}catch{}
+        }
+        throw error;
+      }
       await update(env,id,{status:"TECHNICAL_QA_PENDING",stage:"master_storage",progress:97,message:"Сохраняю проверенный мастер."});
       const saved=await step.do("persist-verified-technical-master",()=>persist(env,id,job,qa));
       await update(env,id,{status:"AWAITING_HUMAN_QA",stage:"technical_qa_ready",progress:100,
