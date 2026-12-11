@@ -25,3 +25,14 @@ body:has(#mg4k-shell.unified-tech-active)>.mobile-bar{display:none!important}
 .mg4k-embedded body>header,.mg4k-embedded body>nav,.mg4k-embedded main>.eyebrow,.mg4k-embedded main>h1,.mg4k-embedded .next-step-panel,.mg4k-embedded .source-help,.mg4k-embedded .source-entry-panel>.eyebrow,.mg4k-embedded .qa-eyebrow,.mg4k-embedded .qa-head>span,.mg4k-embedded #intake-live-stage,.mg4k-embedded #intake-progress,.mg4k-embedded #intake-process-notice{display:none!important}
 .mg4k-embedded main{padding-top:8px}
 @media(max-width:700px){.mg4k-unified .topbar{position:relative}.mg4k-unified .workflow-nav{top:0}.mg4k-unified .workflow-step{font-size:10px;gap:2px}.mg4k-unified #unified-tech-frame{height:calc(100dvh - 205px)!important;min-height:380px}.mg4k-unified .top-actions a{font-size:10px!important;padding:5px 7px!important}}
+
+/* Narrow phones: keep every stage label inside its own cell. */
+@media(max-width:480px){
+ .mg4k-unified .topbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+ .mg4k-unified .top-actions{width:100%;justify-content:flex-start;gap:5px}
+ .mg4k-unified .workflow-nav{grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:4px 0;overflow-x:hidden}
+ .mg4k-unified .workflow-step{min-width:0;min-height:44px;flex-direction:row;gap:5px;white-space:normal;padding:5px 3px}
+ .mg4k-unified .workflow-step b{width:19px;height:19px;flex-shrink:0}
+ .mg4k-unified .workflow-step strong{font-size:clamp(9px,2.5vw,11px);letter-spacing:0;overflow-wrap:anywhere;line-height:1.15;text-align:center;min-width:0}
+ .mg4k-unified #unified-tech-frame{height:calc(100dvh - 255px)!important;min-height:320px}
+}
