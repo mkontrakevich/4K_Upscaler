@@ -1,3 +1,4 @@
+import {validateTechnicalQA,TECH_QA_POLICY} from "./editorial_qa_contract.js";
 import {readTechnicalCandidate,diagnosticStatus} from "./editorial_diagnostic_protocol.js";
 import {fullExtentProof} from "./editorial_full_extent_proof.js";
 // Per-upload Editorial Photo records. Historical DSC09818/V9/V10 artifacts are never mutated.
@@ -59,8 +60,18 @@ async function verifiedTech(env,job) {
   const proof=await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"technical/qa.json"));
   if(!proof)return null;
   let q;try{q=await proof.json()}catch{return null}
-  const sourceKind=String(q?.source_kind||"RASTER");
+  if(!q||typeof q!=="object")return null;
   const expected=key(job.job_id,"technical/master16.tif");
+  if(q.server_qa_policy===TECH_QA_POLICY){
+    // Reuse the producer contract, including source-bound semantic evidence.
+    const sceneObj=await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"scene-intelligence.json"));
+    const scene=sceneObj?await sceneObj.json().catch(()=>null):null;
+    const scene_intelligence=!job.correction_plan&&scene?.status==="READY"&&scene.source_sha256===job.source_sha256?scene:null;
+    try{validateTechnicalQA(q,{...job,scene_intelligence})}catch{return null}
+  }else{
+    // Historic unversioned masters retain their original compatibility gate.
+    if(q.server_qa_policy!==undefined)return null;
+  const sourceKind=String(q?.source_kind||"RASTER");
   const geom=job.correction_plan?.type==="GEOMETRY_FACADE_QUAD_V1";
   const parentPhoto=job.correction_plan?.photometric_policy==="EXPLICIT_PARENT_MASTER_V2";
   const parentSpatial=parentPhoto&&job.correction_plan.parent_context?.geometry!=="IDENTITY_NO_CORRECTION";
@@ -272,6 +283,7 @@ async function verifiedTech(env,job) {
      q.master_bit_depth!==16||
      q.master_key!==expected||!SHA.test(String(q.master_sha256||""))||
      !Number.isInteger(q.master_bytes)||q.master_bytes<200000)return null;
+  }
   const head=await env.TROPICANA_EDITORIAL_R2.head(expected);
   if(!head||head.size!==q.master_bytes||head.httpMetadata?.contentType!=="image/tiff"||
      head.customMetadata?.sha256!==q.master_sha256||
@@ -541,7 +553,7 @@ function state(job,a) {
       a.processing?.message||job.message,
     error:a.processing?.error||null,
     geometry_retry_unchanged:!!(a.q&&job.geometry_retry_reference_sha256&&a.q.master_sha256===job.geometry_retry_reference_sha256),
-    technical_master_ready:!!a.q,technical_qa:a.q?{master_sha256:a.q.master_sha256,master_bytes:a.q.master_bytes,bit_depth:16,HDR_applied:false,source_kind:a.q.source_kind||"RASTER"}:null,
+    qa_contract:a.q?.server_qa_policy||null,technical_master_ready:!!a.q,technical_qa:a.q?{master_sha256:a.q.master_sha256,master_bytes:a.q.master_bytes,bit_depth:16,HDR_applied:false,source_kind:a.q.source_kind||"RASTER"}:null,
     locks:job.locks,approval:a.d?{decision:a.d.decision,at:a.d.at}:null,
     can_approve:!!a.q&&!a.d&&!measuredGeometryHold(a.q),can_reject:!!a.q&&!a.d,
     can_rework:!!a.q&&!a.revision&&!a.approved&&(!a.d||a.d.decision==="REWORK_REQUESTED")&&(job.revision_num||1)<12,
