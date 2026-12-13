@@ -1206,7 +1206,7 @@ test("persistence and API share strict full-extent proof for padded geometry rev
   assert.equal(fullExtentProof({...p,...bad}),false);
  }
  const {readFileSync}=await import("node:fs");
- const worker=readFileSync("src/editorial_tech_workflow.js","utf8");
+ const worker=readFileSync("src/editorial_qa_contract.js","utf8");
  assert.ok(worker.includes("q.invalid_border_fraction<=.001||fullExtentProof(q)"));
  assert.ok(worker.includes("(ag?.invalid_border_fraction!==0&&!fullExtentProof(ag))"));
 });
@@ -1236,4 +1236,23 @@ test("rejected technical diagnostic survives QA refusal without creating an appr
  await h.r2.put(root+"diagnostics/technical-candidate.json","{}");
  assert.equal(await readTechnicalCandidate(h.env,id,job),null);
  assert.equal((await (await h.call(endpoint)).json()).candidate_available,false);
+});
+
+test("current producer and receiver share versioned QA contract; legacy remains readable",async()=>{
+ const {validateTechnicalQA,TECH_QA_POLICY}=await import("../src/editorial_qa_contract.js");
+ const h=harness(),job=await intake(h);await tech(h,job);
+ const key="tropicana-park/editorial-jobs/"+job.job_id+"/technical/qa.json",q=await (await h.r2.get(key)).json();
+ q.auto_photometric_correction={...q.auto_photometric_correction,policy_version:2,policy:"EVIDENCE_ONLY_V2",status:"HOLD",exposure_status:"HOLD",color_status:"HOLD",exposure_ev:0,gain_rgb:[1,1,1],changed_mean_absolute_fraction:0,operations:[],decision:"PRESERVE_SOURCE_TONE_AND_COLOR",evidence:{assessment:"OBSERVATION_ONLY",exposure_reference_verified:false,neutral_reference_verified:false}};
+ q.final_plumb_line_review={policy:"PLUMB_LINE_GUARD_V1",status:"NO_CHANGE_NEEDED"};
+ q.server_qa_policy=TECH_QA_POLICY;
+ const status=async record=>{await h.r2.put(key,JSON.stringify(record));return (await h.call("/api/editorial/job/status?job="+job.job_id)).json()};
+ assert.equal(validateTechnicalQA(q,job),q);
+ assert.equal((await status(q)).technical_master_ready,true);
+ for(const bad of [{...q,HDR_applied:true},{...q,width:10},{...q,preview_sha256:"invalid"},{...q,auto_photometric_correction:{...q.auto_photometric_correction,policy_version:99}}]){
+   assert.throws(()=>validateTechnicalQA(bad,job));
+   assert.equal((await status(bad)).technical_master_ready,false);
+ }
+ assert.equal((await status({...q,server_qa_policy:"UNKNOWN"})).technical_master_ready,false);
+ const legacy={...q};delete legacy.server_qa_policy;
+ assert.equal((await status(legacy)).technical_master_ready,true);
 });
