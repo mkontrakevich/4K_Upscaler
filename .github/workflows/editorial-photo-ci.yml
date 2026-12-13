@@ -27,6 +27,9 @@ on:
       - 'cloud_processor_service.py'
       - 'editorial_tech_service.py'
       - 'src/editorial_tech_workflow.js'
+      - 'src/editorial_qa_contract.js'
+      - 'src/editorial_diagnostic_protocol.js'
+      - 'src/editorial_full_extent_proof.js'
       - 'src/worker.js'
       - 'site/editorial-photo.html'
       - 'site/editorial-split.js'
@@ -69,6 +72,8 @@ jobs:
           node --check src/editorial_photo.js
           node --check src/editorial_jobs.js
           node --check src/editorial_tech_workflow.js
+          node --check src/editorial_qa_contract.js
+          node --check src/editorial_diagnostic_protocol.js
           node --check src/editorial_canvas_fill.js
           node --check src/editorial_scene_intelligence.js
           python - <<'PY'
