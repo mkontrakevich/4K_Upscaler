@@ -334,6 +334,17 @@
           <button class="btn" type="button" id="intake-geometry-submit" disabled>Создать исправленную V2 и вернуть V1 на доработку</button>
           <p class="muted" id="intake-geometry-warning" role="status">Разметку и предпросмотр можно отменить без изменения задания.</p>
         </section>
+      <section id="intake-photometry-summary" hidden aria-label="Свет и цвет" style="margin:12px 0;padding:12px 0;border-top:1px solid var(--line)">
+        <h3>Свет и цвет</h3>
+        <p id="intake-photometry-decision" role="status"></p>
+        <p id="intake-photometry-values" class="muted"></p>
+        <details id="intake-photometry-probes" hidden>
+          <summary>Анализ светов и теней</summary>
+          <p id="intake-photometry-range" class="muted"></p>
+          <div id="intake-photometry-probe-values" style="white-space:pre-line"></div>
+          <p class="muted">Виртуальные экспозиции используются только для анализа записанного сигнала. HDR-слияния нет, потерянные при съёмке детали не восстанавливаются.</p>
+        </details>
+      </section>
       <details class="qa-tech-details" id="intake-tech-details"><summary>Диагностика</summary>
       <p id="intake-technical-error" class="note" hidden></p>
       <section id="intake-source-verification" class="qa-source-review" aria-label="Протокол проверки исходного изображения" hidden>
@@ -1019,7 +1030,21 @@ async function loadIntakePreview(id,sha){
  intakePreviewReady=true;updateIntakeActions();
  startInlineSplit(id,sha).catch(err=>{e("intake-message").textContent=String(err)});
 }
+function renderPhotometrySummary(data){
+ const panel=e("intake-photometry-summary"),v=data.source_verification||{},p=v.photometric_evidence||{};
+ panel.hidden=!data.technical_master_ready||!v.photometric_policy;
+ const applied=v.exposure_correction==="APPLIED"||["APPLIED","CAMERA_WB_PLUS_RESIDUAL_APPLIED"].includes(v.color_correction);
+ e("intake-photometry-decision").textContent=applied?"Автоматическая коррекция выполнена · оцените в Сплит":"Анализ выполнен · тон и цвет сохранены";
+ const ev=Number.isFinite(p.applied_exposure_ev)?p.applied_exposure_ev:0;
+ const gains=Array.isArray(p.applied_gain_rgb)?p.applied_gain_rgb:[1,1,1];
+ e("intake-photometry-values").textContent="Экспозиция: "+(ev>0?"+":"")+ev+" EV · RGB: "+gains.join(" / ")+(applied?" · ограниченная оценочная коррекция, не эталон.":" · подтверждённых оснований для изменения нет.");
+ const range=p.exposure_analysis,valid=range?.status==="MEASURED"&&Array.isArray(range.probes)&&range.probes.length===3;
+ e("intake-photometry-probes").hidden=!valid;
+ e("intake-photometry-range").textContent=valid?"Насыщенные пиксели исходника: "+(100*range.source_clipped_fraction).toFixed(2)+"%.":"";
+ e("intake-photometry-probe-values").textContent=valid?range.probes.map(x=>(x.ev>0?"+":"")+x.ev+" EV: тени "+(x.dark_fraction*100).toFixed(1)+"%, яркие зоны "+(x.bright_fraction*100).toFixed(1)+"%").join("\n"):"";
+}
 function updateSourceVerification(data){
+ renderPhotometrySummary(data);
  const panel=e("intake-source-verification");
  panel.hidden=false;
  const v=data.source_verification||{};
@@ -1376,7 +1401,7 @@ function clearIntakeBuffer(){
  if(intakeSplitViewer)intakeSplitViewer.reset();
  e("intake-split-viewer").hidden=true;
  e("intake-image-workspace").hidden=true;
- e("intake-source-verification").hidden=true;
+ e("intake-source-verification").hidden=true;e("intake-photometry-summary").hidden=true;
  if(intakeSourceURL){URL.revokeObjectURL(intakeSourceURL);intakeSourceURL=null}
  intakeSourceFor="";
  resetComparison();e("intake-rework-form").hidden=true;e("intake-revision-panel").hidden=true;
