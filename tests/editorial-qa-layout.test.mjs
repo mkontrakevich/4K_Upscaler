@@ -122,7 +122,7 @@ test("rework displays one revision-aware server progress bar, including unmeasur
  assert.match(e("intake-live-action").textContent,/Остановлено/);
  run.renderTechnicalProgress({revision_num:2,status:"AWAITING_HUMAN_QA",technical_master_ready:true,progress:100});
  assert.equal(e("intake-progress").value,100);
- assert.match(e("intake-live-action").textContent,/Готово/);
+ assert.match(e("intake-live-action").textContent,/требуется приёмка/);
 });
 
 test("expired upload session renews and retries only a definitive authorization rejection",async()=>{
@@ -233,4 +233,21 @@ test("failed technical proof is translated without claiming a verified result",(
  const tags=[...worker.matchAll(/throw Error\("technical_QA_proof_HOLD:([A-Z_]+)"\)/g)].map(m=>m[1]);
  assert.equal(tags.length,24);assert.equal(new Set(tags).size,24);
  assert.ok(tags.includes("PERSPECTIVE_PROOF")&&tags.includes("ROLL_PROOF")&&tags.includes("SOURCE_LINEAGE"));
+});
+
+test("Canvas Fill overrides completed TECH progress and never reports ready before acceptance",()=>{
+ const code=between("function renderTechnicalProgress(data){","function setIntake(data){");
+ const nodes=new Map();const e=id=>{if(!nodes.has(id))nodes.set(id,{hidden:true,value:0,textContent:"",removeAttribute(name){if(name==="value")delete this.value;}});return nodes.get(id)};
+ const messages=[];
+ const run=new Script("let reworkSubmitting=false;"+code+";renderTechnicalProgress").runInNewContext({e,studioEmbedded:true,intakeId:"job",location:{origin:"https://example.test"},window:{parent:{postMessage:x=>messages.push(x)}}});
+ const d={job_id:"job",status:"AWAITING_HUMAN_QA",technical_master_ready:true,progress:100,approval:{decision:"APPROVED"},canvas_fill_available:true};
+ run({...d,canvas_fill:{active:true,stage:"generation",progress:25}});
+ assert.equal(messages.at(-1).progress,25);assert.match(messages.at(-1).label,/Генерация окружения/);
+ run({...d,canvas_fill:{active:false,can_review:true,progress:100}});
+ assert.equal(messages.at(-1).progress,null);assert.match(messages.at(-1).label,/Проверьте заполнение/);
+ run({...d,canvas_fill:{status:"FAILED"}});
+ assert.equal(messages.at(-1).progress,null);assert.equal(messages.at(-1).indeterminate,false);
+ run({...d,canvas_fill:{decision:"APPROVED",can_download:true}});
+ assert.equal(messages.at(-1).progress,100);
+ assert.match(html,/intake-destination-panel"\).hidden=data.can_download!==true\|\|/);
 });
