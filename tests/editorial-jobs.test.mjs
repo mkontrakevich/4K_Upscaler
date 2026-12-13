@@ -1207,6 +1207,33 @@ test("persistence and API share strict full-extent proof for padded geometry rev
  }
  const {readFileSync}=await import("node:fs");
  const worker=readFileSync("src/editorial_tech_workflow.js","utf8");
- assert.ok(worker.includes("(qa.correction?.invalid_border_fraction>.001&&!fullExtentProof(qa.correction))"));
+ assert.ok(worker.includes("q.invalid_border_fraction<=.001||fullExtentProof(q)"));
  assert.ok(worker.includes("(ag?.invalid_border_fraction!==0&&!fullExtentProof(ag))"));
+});
+
+test("rejected technical diagnostic survives QA refusal without creating an approved master",async()=>{
+ const {archiveTechnicalCandidate,readTechnicalCandidate}=await import("../src/editorial_diagnostic_protocol.js");
+ const h=harness(),job=await intake(h),id=job.job_id,root="tropicana-park/editorial-jobs/"+id+"/";
+ const q={job_id:id,source_sha256:job.source_sha256,technical_status:"TECHNICAL_QA_PASS",
+  auto_geometry_analysis:{scene:{intent:"FRONT_CANDIDATE"},confidence:.95},correction:{invalid_border_fraction:.14},
+  auto_photometric_correction:{exposure_ev:.25,gain_rgb:[1,1,1]},api_key:"never-store",nested:{authorization:"secret",value:7}};
+ assert.equal(await archiveTechnicalCandidate(h.env,id,job,q),true);
+ await h.r2.put(root+"processing-state.json",JSON.stringify({status:"FAILED",stage:"technical_failed",last_processing_stage:"master_verification",last_processing_progress:94,error:"technical_QA_proof_HOLD:REVISION_PROOF:FULL_EXTENT_OR_BORDER,SOURCE_QUAD"}));
+ const endpoint="/api/editorial/job/diagnostics?job="+id;
+ const response=await h.call(endpoint);assert.equal(response.status,200);
+ const d=await response.json();assert.equal(d.overall,"HOLD");assert.equal(d.candidate_available,true);
+ assert.equal(d.candidate.trust,"UNVERIFIED_PROCESSOR_MEASUREMENTS");
+ assert.equal(d.candidate.measurements.correction.invalid_border_fraction,.14);
+ assert.equal(d.candidate.measurements.api_key,undefined);assert.equal(d.candidate.measurements.nested.authorization,undefined);
+ assert.deepEqual(d.failed_criteria,["FULL_EXTENT_OR_BORDER","SOURCE_QUAD"]);
+ assert.equal(d.processing.last_processing_stage,"master_verification");
+ assert.equal((await h.call(endpoint,"GET",undefined,false)).status,404);
+ const status=await (await h.call("/api/editorial/job/status?job="+id)).json();
+ assert.equal(status.technical_master_ready,false);assert.equal(status.can_approve,false);assert.equal(status.can_download,false);
+ assert.equal(await archiveTechnicalCandidate(h.env,id,job,{...q,source_sha256:"b".repeat(64)}),false);
+ await archiveTechnicalCandidate(h.env,id,job,{...q,correction:{invalid_border_fraction:0}});
+ assert.equal((await readTechnicalCandidate(h.env,id,job)).measurements.correction.invalid_border_fraction,.14);
+ await h.r2.put(root+"diagnostics/technical-candidate.json","{}");
+ assert.equal(await readTechnicalCandidate(h.env,id,job),null);
+ assert.equal((await (await h.call(endpoint)).json()).candidate_available,false);
 });
