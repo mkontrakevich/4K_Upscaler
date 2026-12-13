@@ -347,6 +347,8 @@
       </section>
       <details class="qa-tech-details" id="intake-tech-details"><summary>Диагностика</summary>
       <p id="intake-technical-error" class="note" hidden></p>
+      <button id="intake-download-diagnostics" class="btn" type="button" disabled>Скачать протокол обработки</button>
+      <p id="intake-diagnostics-message" class="muted" role="status"></p>
       <section id="intake-source-verification" class="qa-source-review" aria-label="Протокол проверки исходного изображения" hidden>
         <div class="qa-source-review-head">
           <h3>01 / Проверка исходника</h3>
@@ -1224,6 +1226,8 @@ function setIntake(data){
  e("intake-failure-panel").hidden=!failed;
  e("intake-technical-error").textContent=data.error?String(data.error).slice(0,1000):"";
  e("intake-technical-error").hidden=!data.error;
+ e("intake-download-diagnostics").disabled=!data.job_id;
+
  if(!data.can_start_processing&&e("yandex-status").textContent==="Оригинал сохранён. Следующий шаг — создать TECH MASTER.")e("yandex-status").textContent="";
  if(!intakeBusy)e("intake-rework-progress").hidden=true;
  e("intake-recheck-panel").hidden=data.can_recheck_integrity!==true;
@@ -1362,6 +1366,22 @@ async function recheckIntegrity(){
  }finally{intakeBusy=false;updateIntakeActions()}
 }
 
+async function downloadTechnicalDiagnostics(){
+ const id=intakeId,button=e("intake-download-diagnostics"),notice=e("intake-diagnostics-message");
+ if(!id)return;
+ button.disabled=true;notice.textContent="Получаю протокол…";
+ try{
+  const r=await fetch(base+"/job/diagnostics?job="+encodeURIComponent(id),{headers:sessionHeaders(),cache:"no-store"});
+  if(!r.ok)throw Error("diagnostic_fetch_failed");
+  const data=await r.json();
+  if(intakeId!==id||data.job_id!==id)return;
+  const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+  const link=document.createElement("a");link.href=url;link.download="TECH-MASTER-"+id+"-diagnostics.json";
+  document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  notice.textContent=data.candidate_available?"Протокол измерений сохранён.":"Сохранены доступные данные. Полного протокола измерений нет.";
+ }catch{if(intakeId===id)notice.textContent="Не удалось получить протокол. Повторите запрос."}
+ finally{if(intakeId===id)button.disabled=false}
+}
 function clearIntakeBuffer(){
  if(intakePoll)clearInterval(intakePoll);intakePoll=null;
  intakeId="";reworkSubmitting=false;
@@ -1374,6 +1394,7 @@ function clearIntakeBuffer(){
  e("intake-id").textContent="—";e("intake-status").textContent="Ожидает нового исходника";
  e("intake-stage").textContent="—";e("intake-message").textContent="";
  e("intake-failure-panel").hidden=true;e("intake-technical-error").hidden=true;e("intake-technical-error").textContent="";
+ e("intake-download-diagnostics").disabled=true;e("intake-diagnostics-message").textContent="";
  rejectedPreviewRequest=null;if(rejectedPreviewURL)URL.revokeObjectURL(rejectedPreviewURL);rejectedPreviewURL=null;
  e("intake-rejected-image").removeAttribute("src");e("intake-rejected-stage").hidden=true;e("intake-rejected-notice").textContent="Превью результата недоступно.";
  e("intake-correction-report").hidden=true;e("intake-auto-geometry-status").textContent="";
@@ -2033,6 +2054,7 @@ e("intake-canvas-reject").addEventListener("click",()=>decideCanvasFill("REJECTE
 e("intake-canvas-download").addEventListener("click",downloadCanvasFill);
 e("intake-canvas-seam").addEventListener("change",updateIntakeActions);
 e("intake-failure-new-source").addEventListener("click",()=>{const file=e("file");file.closest("details")?.setAttribute("open","");file.click()});
+e("intake-download-diagnostics").addEventListener("click",downloadTechnicalDiagnostics);
 e("intake-failure-details").addEventListener("click",()=>{const d=e("intake-tech-details");d.open=true;d.scrollIntoView({block:"start",behavior:"smooth"})});
 e("source-restore-previous").addEventListener("click",restorePreviousTask);
 const hash=new URLSearchParams(location.hash.slice(1));

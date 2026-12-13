@@ -1,3 +1,4 @@
+import {readTechnicalCandidate,diagnosticStatus} from "./editorial_diagnostic_protocol.js";
 import {fullExtentProof} from "./editorial_full_extent_proof.js";
 // Per-upload Editorial Photo records. Historical DSC09818/V9/V10 artifacts are never mutated.
 import {canvasPlan,readCanvasState,canvasOutputVerified} from "./editorial_canvas_fill.js";
@@ -746,8 +747,15 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       range_response_bytes:bytes.length,
       server_technical_qa_verified:!!a.q
     };
-    return json({ok:true,stage:"technical_integrity_diagnostic",
-      job_id:id,overall:a.q?"PASS":"HOLD",checks,
+    const candidate=await readTechnicalCandidate(env,id,job);
+    const processing=diagnosticStatus(a.processing);
+    const rawError=String(processing.error||"");
+    const parts=rawError.match(/^technical_QA_proof_HOLD:([A-Z_]+)(?::([A-Z_,]+))?$/);
+    return json({ok:true,schema:1,policy:"MARINS_DIAGNOSTIC_PROTOCOL_V1",stage:"technical_integrity_diagnostic",
+      job_id:id,source_sha256:job.source_sha256,revision_num:job.revision_num||1,parent_job_id:job.parent_job_id||null,
+      overall:a.q?"PASS":"HOLD",checks,processing,
+      failed_group:parts?.[1]||null,failed_criteria:parts?.[2]?.split(",")||[],
+      candidate_available:!!candidate,candidate,
       no_generation_started:job.auto_generation!==true});
   }
   if(path==="/api/editorial/job/recheck"&&method==="POST"){

@@ -231,7 +231,7 @@ test("failed technical proof is translated without claiming a verified result",(
  assert.match(html,/error:data.error\?technicalFailureMessage\(data.error\):null/);
  const worker=readFileSync("src/editorial_tech_workflow.js","utf8");
  const tags=[...worker.matchAll(/throw Error\("technical_QA_proof_HOLD:([A-Z_]+)"\)/g)].map(m=>m[1]);
- assert.equal(tags.length,24);assert.equal(new Set(tags).size,24);
+ assert.equal(tags.length,23);assert.equal(new Set(tags).size,23);assert.match(worker,/technical_QA_proof_HOLD:REVISION_PROOF:/);
  assert.ok(tags.includes("PERSPECTIVE_PROOF")&&tags.includes("ROLL_PROOF")&&tags.includes("SOURCE_LINEAGE"));
 });
 
@@ -250,4 +250,13 @@ test("Canvas Fill overrides completed TECH progress and never reports ready befo
  run({...d,canvas_fill:{decision:"APPROVED",can_download:true}});
  assert.equal(messages.at(-1).progress,100);
  assert.match(html,/intake-destination-panel"\).hidden=data.can_download!==true\|\|/);
+});
+
+test("diagnostic report is available independently of technical acceptance",()=>{
+ assert.match(html,/id="intake-download-diagnostics"/);
+ assert.match(html,/base\+"\/job\/diagnostics\?job="/);
+ assert.match(html,/data\.candidate_available/);
+ const worker=readFileSync("src/editorial_tech_workflow.js","utf8");
+ assert.ok(worker.indexOf("await archiveTechnicalCandidate(env,id,job,qa)")<worker.indexOf("technical_QA_proof_HOLD:JOB_LINEAGE"));
+ assert.ok(worker.includes("![2,3].includes(ph?.policy_version)"));
 });
