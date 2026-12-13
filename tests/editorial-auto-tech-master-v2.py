@@ -287,7 +287,7 @@ print("SCENE_AWARE_PHOTOMETRY_AND_ANALYSIS_ONLY_PROBES_PASS")
 
 # Night architecture: the source remains low-key, mixed light and padding
 # remain protected, and an uncertain or portrait scene still holds.
-night_ramp=np.tile(np.linspace(.018,.21,760,dtype=np.float32),(520,1))
+night_ramp=np.tile(.018+.192*np.linspace(0,1,760,dtype=np.float32)**1.5,(520,1))
 night=np.rint(np.stack([night_ramp*1.08,night_ramp,night_ramp*.90],axis=2)*65535).astype(np.uint16)
 night[100:102,100:102]=65535
 night[:40]=32768
