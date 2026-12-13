@@ -123,3 +123,34 @@ A shell, navigation, branding layer or common project dashboard may change prese
 
 The canonical MG4K visual-review reference remains the protected reference branch:
 `reference/mg4k-upscaler-golden-r10.3`.
+
+
+## Photometry — low-key architecture candidate (2026-12-13)
+
+Technical processing completion is not a quality score. Report each operation
+as APPLIED, HOLD or not performed, independently of workflow progress.
+
+The V3 bounded global photometry candidate uses a source-bound architectural
+semantic classification or, only when no semantic classification is available,
+strong measured architectural evidence (confidence >= 0.90, >= 5 vertical
+tracks, >= 8 horizontal lines). The latter is a hypothesis, not a confirmed
+scene type and grants no geometry authority.
+
+A low-key tonal distribution triggers a conservative global exposure search
+(+0.15 to +0.50 EV) using recorded signal headroom, with full-pixel clipping
+rejection. Preserve black and already clipped samples; preserve the mixed
+lighting color, exclude geometry padding, and do not perform HDR fusion,
+local tone mapping or reconstruction. Ambiguous scenes continue to HOLD.
+Report tonal zone fractions, scene basis, attempted gain, actual gain, clipping
+and explicit HOLD reason. No claim of calibrated color temperature or measured
+noise: these need separate validation and a subsequent version.
+
+The production release requires green CI and real-image visual acceptance.
+Geometry and Canvas Fill contracts are unchanged.
+
+## Session header standard
+
+Every project session header links to the current production build,
+canonical repository, current integration contract, diagnostic protocol
+and latest verified deployment; progress is an acceptance estimate unless
+backed by an explicit measured acceptance ledger.

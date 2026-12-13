@@ -13,7 +13,7 @@ ENGINE = "AUTO_NEUTRAL_PHOTOMETRY_V1"
 POLICY = "EVIDENCE_ONLY_V2"
 
 
-def apply(rgb16, source_kind: str, scene=None, valid_mask=None):
+def apply(rgb16, source_kind: str, scene=None, valid_mask=None, geometry_evidence=None):
     if not isinstance(rgb16, np.ndarray) or rgb16.dtype != np.uint16 or rgb16.ndim != 3 or rgb16.shape[2] != 3:
         raise ValueError("invalid_source_uint16_rgb")
     if source_kind not in ("RASTER", "CAMERA_RAW"):
@@ -84,13 +84,46 @@ def apply(rgb16, source_kind: str, scene=None, valid_mask=None):
     # not a calibrated exposure target. Preserve low-key, mixed light, skin,
     # high-key and ambiguous scenes. Only use scene advice tied to the source.
     kind=(scene or {}).get("type")
-    trusted=kind in ("FRONTAL","PSEUDO_FRONTAL","ANGLE") and (scene or {}).get("reason")!="SEMANTIC_UNCERTAIN"
-    if not trusted:return rgb16,result
+    trusted=kind in ("FRONTAL","PSEUDO_FRONTAL","ANGLE","AXIAL_INTERIOR","PERSPECTIVE_INTERIOR") and (scene or {}).get("reason")!="SEMANTIC_UNCERTAIN"
+    # If semantic classification is unavailable (not explicitly uncertain),
+    # use a strongly supported measured architecture hypothesis for photometry
+    # only. This never grants authority for a spatial transformation.
+    g=geometry_evidence or {}
+    gs=g.get("scene") or {}
+    basis="SOURCE_BOUND_SEMANTIC" if trusted else "UNVERIFIED"
+    if scene is None and gs.get("intent")=="FRONT_CANDIDATE" and (gs.get("confidence") or 0)>=.90 and (g.get("vertical_track_count") or 0)>=5 and (g.get("horizontal_line_count") or 0)>=8:
+        kind="PSEUDO_FRONTAL"
+        trusted=True
+        basis="MEASURED_ARCHITECTURE_HYPOTHESIS"
+    if kind in ("AXIAL_INTERIOR","PERSPECTIVE_INTERIOR"):
+        # Keep the existing wire protocol's architectural scene category.
+        kind="ANGLE"
+    p50,p95,p99=(percentiles[k] for k in ("p50","p95","p99"))
+    night=bool(trusted and .015<p50<=.10 and .12<p95<.40 and p99<.85 and saturated<.002 and p95-p50>.08)
+    result["evidence"].update(scene_basis=basis, scene_type=kind,
+        lighting_profile="LOW_KEY_ARCHITECTURE_CANDIDATE" if night else "GENERAL_OR_UNCERTAIN",
+        tonal_zones={"shadow_fraction":round(float(np.mean(display<.10)),7),
+                     "midtone_fraction":round(float(np.mean((display>=.10)&(display<.70))),7),
+                     "highlight_fraction":round(float(np.mean(display>=.70)),7)},
+        color_reference="UNVERIFIED", noise_assessment="NOT_MEASURED")
+    if not trusted:
+        result["evidence"]["hold_detail"]="ARCHITECTURAL_SCENE_NOT_CONFIRMED"
+        return rgb16,result
     # Extremely dark but not low-key scenes: require broad midtone underfill
     # and headroom. No automatic darkening of white architecture or snow.
     p50,p95,p99=(percentiles[k] for k in ("p50","p95","p99"))
     ev=0.
-    if .10<p50<.36 and p95<.72 and p99<.85 and saturated<.001 and p95-p50>.12:
+    if night:
+        # Keep the night low-key: no black lift, no local tone mapping,
+        # no new detail and no global neutralization of mixed lighting.
+        # Choose the largest safe gain by testing recorded signal headroom.
+        for candidate in (.50,.40,.30,.20,.15):
+            predicted=float(np.mean(np.any(linear*(2.0**candidate)>1,axis=1)&~np.any(sample>=1,axis=1)))
+            if predicted<=.0005:
+                ev=candidate
+                break
+        result["evidence"]["night_candidate_ev"]=ev
+    elif .10<p50<.36 and p95<.72 and p99<.85 and saturated<.001 and p95-p50>.12:
         ev=min(.50,max(0.,math.log2(.18/max(float(np.median(lum)),.001))))
         ev=round(ev,3) if ev>=.15 else 0.
     # Near-neutral pixels from distributed areas can suggest a small cast,
@@ -107,13 +140,15 @@ def apply(rgb16, source_kind: str, scene=None, valid_mask=None):
             if np.count_nonzero(select)<max(32,.12*select.size):continue
             colors=l[select]; ratios=colors/np.maximum(colors.mean(axis=1,keepdims=True),.001)
             votes.append(np.median(ratios,axis=0))
-    if len(votes)>=6 and p95-p50>.12 and p50-percentiles["p05"]>.08:
+    if not night and len(votes)>=6 and p95-p50>.12 and p50-percentiles["p05"]>.08:
         votes=np.asarray(votes)
         median=np.median(votes,axis=0)
         if float(np.max(np.abs(votes-median)))<.025 and .022<float(np.max(np.abs(median-1)))<.12:
             gains=np.clip(1/median,.97,1.03).astype(np.float32)
             gains=np.round(gains,5)
-    if not ev and np.all(gains==1):return rgb16,result
+    if not ev and np.all(gains==1):
+        result["evidence"]["hold_detail"]="NO_SAFE_GAIN_OR_NEUTRAL_CONSENSUS"
+        return rgb16,result
     # Evaluate clipping on all real pixels, not merely the analysis sample.
     # Use a tiled global linear gain; preserve neutral canvas and existing
     # clipped pixels as recorded. No local tone mapping or exposure fusion.
@@ -135,16 +170,18 @@ def apply(rgb16, source_kind: str, scene=None, valid_mask=None):
         count+=int(np.count_nonzero(active))
     changed=changed/max(1,count*3*65535)
     clip=new_clipped/max(1,count)
-    if clip>.001 or changed<.0015:return rgb16,result
+    if clip>.001 or changed<.0015:
+        result["evidence"].update(hold_detail="PIXEL_QA_CLIPPING_OR_INSUFFICIENT_CHANGE",candidate_clipped_fraction=clip,candidate_change_fraction=changed)
+        return rgb16,result
     ops=[]
     if ev:ops.append({"op":"GLOBAL_LINEAR_EXPOSURE","ev":ev})
     if np.any(gains!=1):ops.append({"op":"GLOBAL_BOUNDED_RGB_GAIN","gain_rgb":[round(float(x),5) for x in gains]})
     gain=[round(float(x),5) for x in gains]
     result.update(policy_version=3,policy="BOUNDED_SCENE_PHOTOMETRY_V3",status="APPLIED",
         reason="BOUNDED_SCENE_HEURISTIC_WITH_PIXEL_QA",exposure_status="APPLIED" if ev else "HOLD",
-        exposure_reason="SCENE_PRIOR_AND_HEADROOM" if ev else result["exposure_reason"],
+        exposure_reason=("LOW_KEY_ARCHITECTURE_HEADROOM" if night else "SCENE_PRIOR_AND_HEADROOM") if ev else result["exposure_reason"],
         color_status="APPLIED" if np.any(gains!=1) else "HOLD",
-        color_reason="DISTRIBUTED_NEAR_NEUTRAL_HEURISTIC" if np.any(gains!=1) else result["color_reason"],
+        color_reason="DISTRIBUTED_NEAR_NEUTRAL_HEURISTIC" if np.any(gains!=1) else ("MIXED_NIGHT_LIGHT_PRESERVED" if night else result["color_reason"]),
         exposure_ev=ev,gain_rgb=gain,changed_mean_absolute_fraction=changed,
         clipped_pixel_fraction=clip,operations=ops,decision="BOUNDED_CORRECTION_PENDING_VISUAL_QA")
     result["evidence"].update(assessment="BOUNDED_HEURISTIC_NOT_CALIBRATED",scene_type=kind,

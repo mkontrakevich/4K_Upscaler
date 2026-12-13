@@ -1036,7 +1036,10 @@ function renderPhotometrySummary(data){
  const panel=e("intake-photometry-summary"),v=data.source_verification||{},p=v.photometric_evidence||{};
  panel.hidden=!data.technical_master_ready||!v.photometric_policy;
  const applied=v.exposure_correction==="APPLIED"||["APPLIED","CAMERA_WB_PLUS_RESIDUAL_APPLIED"].includes(v.color_correction);
- e("intake-photometry-decision").textContent=applied?"Автоматическая коррекция выполнена · оцените в Сплит":"Анализ выполнен · тон и цвет сохранены";
+ const night=p.lighting_profile==="LOW_KEY_ARCHITECTURE_CANDIDATE";
+ const detail={ARCHITECTURAL_SCENE_NOT_CONFIRMED:"тип сцены не подтверждён",NO_SAFE_GAIN_OR_NEUTRAL_CONSENSUS:"нет безопасного усиления или цветового эталона",PIXEL_QA_CLIPPING_OR_INSUFFICIENT_CHANGE:"проверка пикселей отклонила коррекцию"}[p.hold_detail];
+ e("intake-photometry-decision").textContent=applied?(night?"Ночная архитектура · мягкая экспокоррекция, исходный характер света сохранён · оцените в Сплит":"Автоматическая коррекция выполнена · оцените в Сплит"):("Анализ выполнен · коррекция не применена"+(detail?" · "+detail:""));
+
  const ev=Number.isFinite(p.applied_exposure_ev)?p.applied_exposure_ev:0;
  const gains=Array.isArray(p.applied_gain_rgb)?p.applied_gain_rgb:[1,1,1];
  e("intake-photometry-values").textContent="Экспозиция: "+(ev>0?"+":"")+ev+" EV · RGB: "+gains.join(" / ")+(applied?" · ограниченная оценочная коррекция, не эталон.":" · подтверждённых оснований для изменения нет.");
