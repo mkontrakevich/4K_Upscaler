@@ -49,7 +49,7 @@ jobs:
                   # Wait for the actual deployed HTML with the new single-state controls.
                   for attempt in range(24):
                       page.goto(root+"/editorial-photo.html?acceptance="+str(attempt),wait_until="domcontentloaded",timeout=30000)
-                      if page.locator("#intake-qa-actions").count() and page.locator("#source-state-title").count() and page.locator("#source-restore-previous").count() and page.locator("#intake-rejected-stage").count():break
+                      if page.locator("#intake-qa-actions").count() and page.locator("#source-state-title").count() and page.locator("#source-restore-previous").count() and page.locator('meta[name="marins-tech-qa-policy"][content="MARINS_TECH_QA_V1"]').count():break
                       time.sleep(10)
                   else: raise AssertionError("latest UI not deployed or inaccessible")
                   expect(page.locator("#source-state-title")).to_have_text("Выберите фотографию")
@@ -77,6 +77,15 @@ jobs:
                   assert status.ok
                   state=status.json()
                   assert state["technical_master_ready"] and state["can_approve"] and not state["can_download"],state.get("status")
+                  assert state["qa_contract"]=="MARINS_TECH_QA_V1",state.get("qa_contract")
+                  diag=context.request.get(root+"/api/editorial/job/diagnostics?job="+job,headers=headers)
+                  assert diag.ok and diag.json()["candidate_available"] and diag.json()["overall"]=="PASS"
+                  page.locator("#intake-tech-details").evaluate("el=>el.open=true")
+                  with page.expect_download(timeout=30000) as report_download:
+                      page.locator("#intake-download-diagnostics").click()
+                  report_download.value.save_as(str(out/"technical-diagnostics.json"))
+                  assert json.loads((out/"technical-diagnostics.json").read_text())["job_id"]==job
+                  record("shared_qa_and_diagnostic_export")
                   original=context.request.get(root+"/api/editorial/job/source?job="+job,headers=headers)
                   assert original.ok and original.body()==image
                   preview=context.request.get(root+"/api/editorial/job/preview?job="+job,headers=headers)
@@ -98,6 +107,12 @@ jobs:
                   assert raster.shape[:2]==(500,500) and str(raster.dtype)=="uint16", (raster.shape,str(raster.dtype))
                   assert not errors,errors[:5]
                   record("synthetic_fixture_approval_and_download",dimensions=list(raster.shape),dtype=str(raster.dtype),sha256=hashlib.sha256(target.read_bytes()).hexdigest())
+                  handoff=context.request.post(root+"/api/editorial/job/handoff?job="+job,headers=headers,data={"target_id":"marins-mg4k"})
+                  assert handoff.ok,handoff.text()
+                  imported=context.request.get(root+"/api/editorial/job/import-status?job="+job,headers=headers)
+                  assert imported.ok and imported.json()["generation_started"] is False
+                  assert imported.json()["master_sha256"]==hashlib.sha256(target.read_bytes()).hexdigest()
+                  record("approved_tiff_handoff_without_generation")
                   page.screenshot(path=str(out/"03-export.png"),full_page=True)
                   page.reload(wait_until="domcontentloaded")
                   expect(page.locator("#source-state-title")).to_have_text("Выберите фотографию")
