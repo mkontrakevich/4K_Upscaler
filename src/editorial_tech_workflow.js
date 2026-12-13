@@ -246,6 +246,28 @@ async function proof(env,id,job){
          ph.evidence?.exposure_reference_verified!==false||
          ph.evidence?.neutral_reference_verified!==false
        ))||
+       (ph?.policy_version===3&&(
+         ph.policy!=="BOUNDED_SCENE_PHOTOMETRY_V3"||
+         ph.status!=="APPLIED"||
+         !["APPLIED","HOLD"].includes(ph.exposure_status)||
+         !["APPLIED","HOLD"].includes(ph.color_status)||
+         !Number.isFinite(ph.exposure_ev)||ph.exposure_ev<0||ph.exposure_ev>.50||
+         !Array.isArray(ph.gain_rgb)||ph.gain_rgb.length!==3||ph.gain_rgb.some(x=>!Number.isFinite(x)||x<.97||x>1.03)||
+         (ph.exposure_status==="APPLIED")!==(ph.exposure_ev>0)||
+         (ph.color_status==="APPLIED")!==ph.gain_rgb.some(x=>x!==1)||
+         ph.decision!=="BOUNDED_CORRECTION_PENDING_VISUAL_QA"||
+         ph.evidence?.assessment!=="BOUNDED_HEURISTIC_NOT_CALIBRATED"||
+         !["FRONTAL","PSEUDO_FRONTAL","ANGLE"].includes(ph.evidence?.scene_type)||
+         ph.evidence?.exposure_reference_verified!==false||ph.evidence?.neutral_reference_verified!==false||
+         ph.evidence?.exposure_analysis?.fusion!==false||
+         ph.evidence?.exposure_analysis?.recovers_missing_detail!==false||
+         !Number.isFinite(ph.evidence?.new_clipped_fraction)||ph.evidence.new_clipped_fraction<0||ph.evidence.new_clipped_fraction>.001||
+         ph.evidence.new_clipped_fraction!==ph.clipped_pixel_fraction||
+         ph.evidence?.applied_exposure_ev!==ph.exposure_ev||
+         JSON.stringify(ph.evidence?.applied_gain_rgb)!==JSON.stringify(ph.gain_rgb)||
+         (ph.color_status==="APPLIED"&&!(ph.evidence?.neutral_vote_tiles>=6))||
+         !Array.isArray(ph.operations)||ph.operations.some(o=>!["GLOBAL_LINEAR_EXPOSURE","GLOBAL_BOUNDED_RGB_GAIN"].includes(o?.op))
+       ))||
        (ph?.status==="APPLIED"&&(
          !Number.isFinite(ph?.changed_mean_absolute_fraction)||ph.changed_mean_absolute_fraction<.0015||
          !Number.isFinite(ph?.clipped_pixel_fraction)||ph.clipped_pixel_fraction>.006||
