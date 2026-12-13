@@ -1,3 +1,4 @@
+import {fullExtentProof} from "./editorial_full_extent_proof.js";
 // Per-upload Editorial Photo records. Historical DSC09818/V9/V10 artifacts are never mutated.
 import {canvasPlan,readCanvasState,canvasOutputVerified} from "./editorial_canvas_fill.js";
 import {analyzeScene,scenePending,sceneForStatus} from "./editorial_scene_intelligence.js";
@@ -52,18 +53,7 @@ async function owned(request,env,url,authorizeSession,id) {
 
 // Only a trusted technical processor with R2 write access can publish QA evidence.
 // Uploading a JPEG does not manufacture a 16-bit RAW-derived technical master.
-function fullExtentProof(p){
- const c=p?.canvas_review;
- return p?.canvas_policy_version===3&&p.crop_area_fraction===0&&
-   Number.isFinite(p.invalid_border_fraction)&&p.invalid_border_fraction>0&&p.invalid_border_fraction<=.45&&
-   c?.status==="BACKGROUND_FILLED"&&c.source_extent_preserved===true&&
-   c.source_crop_fraction===0&&c.blank_pixels_excluded_from_geometry_QA===true&&c.generative_fill===false&&
-   c.background_fraction===p.invalid_border_fraction&&JSON.stringify(c.background_rgb16)==="[32768,32768,32768]"&&
-   SHA.test(c.valid_mask_sha256||"")&&Array.isArray(p.homography)&&p.homography.length===3&&
-   p.homography.every(r=>Array.isArray(r)&&r.length===3&&r.every(Number.isFinite))&&
-   Array.isArray(c.projected_source_corners_norm)&&c.projected_source_corners_norm.length===4&&
-   c.projected_source_corners_norm.every(r=>Array.isArray(r)&&r.length===2&&r.every(x=>Number.isFinite(x)&&x>=0&&x<=1));
-}
+
 async function verifiedTech(env,job) {
   const proof=await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"technical/qa.json"));
   if(!proof)return null;

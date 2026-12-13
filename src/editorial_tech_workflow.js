@@ -1,3 +1,4 @@
+import {fullExtentProof} from "./editorial_full_extent_proof.js";
 import { WorkflowEntrypoint } from "cloudflare:workers";
 import { getContainer } from "@cloudflare/containers";
 import { runCanvasFill } from "./editorial_canvas_fill.js";
@@ -187,7 +188,7 @@ async function proof(env,id,job){
        Math.abs(ag.vertical_residual_after_deg)>=Math.abs(ag.vertical_residual_before_deg)*.40||
        !Number.isFinite(ag?.crop_area_fraction)||ag.crop_area_fraction<0||ag.crop_area_fraction>.15||
        !Number.isFinite(ag?.lost_salient_edge_fraction)||ag.lost_salient_edge_fraction>.055||
-       ag?.invalid_border_fraction!==0||
+       (ag?.invalid_border_fraction!==0&&!fullExtentProof(ag))||
        !Number.isFinite(ag?.changed_mean_absolute_fraction)||
        ag.changed_mean_absolute_fraction<.003||
        !Array.isArray(ag?.operations)||ag.operations.length===0
@@ -305,7 +306,7 @@ async function proof(env,id,job){
        (geometryPlan&&(qa.correction?.perspective_corrected!==true||
          qa.correction?.off_plane_geometry_review_required!==true||
          qa.correction?.source_quad_norm?.length!==4||
-         qa.correction?.invalid_border_fraction>.001||
+         (qa.correction?.invalid_border_fraction>.001&&!fullExtentProof(qa.correction))||
          !Number.isFinite(qa.correction?.max_normalized_displacement)||
          qa.correction.max_normalized_displacement>.18))||
        qa.correction?.HDR_applied!==false||
