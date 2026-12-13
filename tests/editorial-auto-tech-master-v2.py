@@ -283,3 +283,28 @@ unchanged,e=apply_photo(snow,"RASTER",scene={"type":"FRONTAL"})
 assert np.array_equal(snow,unchanged)
 assert e["evidence"]["exposure_analysis"]["source_clipped_fraction"]==1.
 print("SCENE_AWARE_PHOTOMETRY_AND_ANALYSIS_ONLY_PROBES_PASS")
+
+
+# Night architecture: the source remains low-key, mixed light and padding
+# remain protected, and an uncertain or portrait scene still holds.
+night_ramp=np.tile(np.linspace(.018,.21,760,dtype=np.float32),(520,1))
+night=np.rint(np.stack([night_ramp*1.08,night_ramp,night_ramp*.90],axis=2)*65535).astype(np.uint16)
+night[100:102,100:102]=65535
+night[:40]=32768
+night_original=night.copy()
+g={"scene":{"intent":"FRONT_CANDIDATE","confidence":.956},"vertical_track_count":7,"horizontal_line_count":91}
+fixed,proof=apply_photo(night,"RASTER",valid_mask=mask,geometry_evidence=g)
+assert proof["status"]=="APPLIED",proof
+assert proof["policy"]=="BOUNDED_SCENE_PHOTOMETRY_V3",proof
+assert proof["evidence"]["lighting_profile"]=="LOW_KEY_ARCHITECTURE_CANDIDATE",proof
+assert proof["evidence"]["scene_basis"]=="MEASURED_ARCHITECTURE_HYPOTHESIS",proof
+assert 0<proof["exposure_ev"]<=.5 and proof["gain_rgb"]==[1,1,1],proof
+assert proof["clipped_pixel_fraction"]<=.001 and proof["evidence"]["exposure_analysis"]["fusion"] is False
+assert np.array_equal(fixed[:40],night[:40]) and np.array_equal(night,night_original)
+assert np.array_equal(fixed[100:102,100:102],night[100:102,100:102])
+assert np.median(fixed[mask>0])>np.median(night[mask>0])
+assert np.median(fixed[mask>0])/65535<.20
+for sc,geo in (({"type":"PORTRAIT"},g),({"type":"UNKNOWN","reason":"SEMANTIC_UNCERTAIN"},g),(None,{})):
+    out,p=apply_photo(night,"RASTER",scene=sc,geometry_evidence=geo,valid_mask=mask)
+    assert p["status"]=="HOLD" and np.array_equal(out,night),p
+print("LOW_KEY_ARCHITECTURE_BOUNDED_READABILITY_PASS")
