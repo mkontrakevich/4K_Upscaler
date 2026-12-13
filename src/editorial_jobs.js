@@ -553,7 +553,7 @@ function state(job,a) {
       a.processing?.message||job.message,
     error:a.processing?.error||null,
     geometry_retry_unchanged:!!(a.q&&job.geometry_retry_reference_sha256&&a.q.master_sha256===job.geometry_retry_reference_sha256),
-    technical_master_ready:!!a.q,technical_qa:a.q?{master_sha256:a.q.master_sha256,master_bytes:a.q.master_bytes,bit_depth:16,HDR_applied:false,source_kind:a.q.source_kind||"RASTER"}:null,
+    qa_contract:a.q?.server_qa_policy||null,technical_master_ready:!!a.q,technical_qa:a.q?{master_sha256:a.q.master_sha256,master_bytes:a.q.master_bytes,bit_depth:16,HDR_applied:false,source_kind:a.q.source_kind||"RASTER"}:null,
     locks:job.locks,approval:a.d?{decision:a.d.decision,at:a.d.at}:null,
     can_approve:!!a.q&&!a.d&&!measuredGeometryHold(a.q),can_reject:!!a.q&&!a.d,
     can_rework:!!a.q&&!a.revision&&!a.approved&&(!a.d||a.d.decision==="REWORK_REQUESTED")&&(job.revision_num||1)<12,
