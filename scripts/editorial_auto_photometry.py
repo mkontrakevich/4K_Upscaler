@@ -1,9 +1,8 @@
 """TECH MASTER photometry: measure first, preserve unless independently justified.
 
-A histogram measures recorded brightness, not scene intent or correct exposure.
-Low chroma is not proof of a neutral surface. Do not invent a reference target.
-Rendered files retain their tone and color; RAW retains camera WB and its
-existing development. Explicit photometric rework is a separate QA operation.
+A histogram is not a calibrated reference. Preserve ambiguous scenes; allow
+small scene-aware global corrections only with distributed evidence and full
+pixel clipping checks. Virtual exposure probes are statistics, not HDR output.
 """
 from __future__ import annotations
 
@@ -33,9 +32,9 @@ def apply(rgb16, source_kind: str, scene=None, valid_mask=None):
     display=np.where(lum<=.0031308,12.92*lum,1.055*np.maximum(lum,0)**(1/2.4)-.055)
     percentiles={f"p{q:02d}":round(float(v),5) for q,v in
                  zip((5,50,95,99),np.percentile(display,(5,50,95,99)))}
-    saturated=float(np.mean(np.any(sample>=1.0,axis=2)))
-    dark=float(np.mean(np.all(sample<=1/65535,axis=2)))
-    mx=sample.max(axis=2); mn=sample.min(axis=2); light=sample.mean(axis=2)
+    saturated=float(np.mean(np.any(sample>=1.0,axis=1)))
+    dark=float(np.mean(np.all(sample<=1/65535,axis=1)))
+    mx=sample.max(axis=1); mn=sample.min(axis=1); light=sample.mean(axis=1)
     low_chroma=float(np.mean((light>.08)&(light<.78)&
                             ((mx-mn)/np.maximum(mx,.04)<.105)))
     # Virtual exposure probes are statistics only; never merged or exported.
@@ -108,7 +107,7 @@ def apply(rgb16, source_kind: str, scene=None, valid_mask=None):
             if np.count_nonzero(select)<max(32,.12*select.size):continue
             colors=l[select]; ratios=colors/np.maximum(colors.mean(axis=1,keepdims=True),.001)
             votes.append(np.median(ratios,axis=0))
-    if len(votes)>=6:
+    if len(votes)>=6 and p95-p50>.12 and p50-percentiles["p05"]>.08:
         votes=np.asarray(votes)
         median=np.median(votes,axis=0)
         if float(np.max(np.abs(votes-median)))<.025 and .022<float(np.max(np.abs(median-1)))<.12:
