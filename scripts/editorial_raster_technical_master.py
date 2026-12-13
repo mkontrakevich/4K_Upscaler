@@ -199,7 +199,11 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         report("photometric_correction", 70)
         try:
             from editorial_auto_photometry import apply as auto_photo
-            rgb16, auto_photometry = auto_photo(rgb16, source_kind)
+            photo_mask=None
+            spatial=next((x for x in (auto_perspective,auto_geometry) if x and (x.get("canvas_review") or {}).get("status")=="BACKGROUND_FILLED"),None)
+            if spatial:
+                photo_mask=cv2.warpPerspective(np.ones((height,width),np.uint8),np.asarray(spatial["homography"],float),(width,height),flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=0)
+            rgb16, auto_photometry = auto_photo(rgb16, source_kind, scene=semantic_advice, valid_mask=photo_mask)
         except Exception as error:
             auto_photometry = {
                 "schema":1, "engine":"AUTO_NEUTRAL_PHOTOMETRY_V1", "status":"HOLD",
