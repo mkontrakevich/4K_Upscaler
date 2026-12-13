@@ -1152,3 +1152,26 @@ test("semantic main-plane hypothesis cannot be approved without measured frontal
  assert.equal(st.geometry_hold_reason,"FRONTAL_AXES_UNCONFIRMED");
  assert.equal((await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS})).status,409);
 });
+
+test("rejected technical preview is private, source-bound and never an approved master",async()=>{
+ const h=harness(),job=await intake(h),root="tropicana-park/editorial-jobs/"+job.job_id+"/";
+ const bytes=Uint8Array.from([255,216,255,217]),digest=await crypto.subtle.digest("SHA-256",bytes);
+ const sha=[...new Uint8Array(digest)].map(v=>v.toString(16).padStart(2,"0")).join("");
+ const key=root+"diagnostics/rejected-preview.jpg";
+ const metadata={sha256:sha,source_sha256:job.source_sha256,job_id:job.job_id,kind:"UNVERIFIED_TECH_PREVIEW"};
+ await h.r2.put(root+"processing-state.json",JSON.stringify({status:"FAILED",error:"technical_QA_proof_HOLD:PERSPECTIVE_PROOF"}));
+ await h.r2.put(key,bytes,{sha256:digest,httpMetadata:{contentType:"image/jpeg"},customMetadata:metadata});
+ const endpoint="/api/editorial/job/",suffix="?job="+job.job_id;
+ const status=await (await h.call(endpoint+"status"+suffix)).json();
+ assert.equal(status.rejected_preview_available,true);
+ assert.equal(status.technical_master_ready,false);
+ assert.equal(status.can_approve,false);assert.equal(status.can_download,false);assert.equal(status.can_handoff,false);
+ const view=await h.call(endpoint+"rejected-preview"+suffix);
+ assert.equal(view.status,200);assert.equal(view.headers.get("content-type"),"image/jpeg");
+ assert.deepEqual(new Uint8Array(await view.arrayBuffer()),bytes);
+ assert.equal((await h.call(endpoint+"rejected-preview"+suffix,"GET",undefined,false)).status,404);
+ assert.equal((await h.call(endpoint+"preview"+suffix)).status,409);
+ await h.r2.put(key,bytes,{sha256:digest,httpMetadata:{contentType:"image/jpeg"},customMetadata:{...metadata,source_sha256:"b".repeat(64)}});
+ assert.equal((await h.call(endpoint+"rejected-preview"+suffix)).status,409);
+ assert.equal((await (await h.call(endpoint+"status"+suffix)).json()).rejected_preview_available,false);
+});
