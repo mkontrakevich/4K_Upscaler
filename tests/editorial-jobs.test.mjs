@@ -1175,3 +1175,16 @@ test("rejected technical preview is private, source-bound and never an approved 
  assert.equal((await h.call(endpoint+"rejected-preview"+suffix)).status,409);
  assert.equal((await (await h.call(endpoint+"status"+suffix)).json()).rejected_preview_available,false);
 });
+
+test("bounded scene photometry requires auditable exposure, gains, and no HDR fusion",async()=>{
+ const h=harness(),job=await intake(h);await tech(h,job);
+ const key="tropicana-park/editorial-jobs/"+job.job_id+"/technical/qa.json";
+ const q=await (await h.r2.get(key)).json();
+ const gain=[.97,1,1.03],ev=.25;
+ q.auto_photometric_correction={...q.auto_photometric_correction,policy_version:3,policy:"BOUNDED_SCENE_PHOTOMETRY_V3",status:"APPLIED",exposure_status:"APPLIED",color_status:"APPLIED",exposure_ev:ev,gain_rgb:gain,changed_mean_absolute_fraction:.012,clipped_pixel_fraction:0,operations:[{op:"GLOBAL_LINEAR_EXPOSURE",ev},{op:"GLOBAL_BOUNDED_RGB_GAIN",gain_rgb:gain}],decision:"BOUNDED_CORRECTION_PENDING_VISUAL_QA",evidence:{assessment:"BOUNDED_HEURISTIC_NOT_CALIBRATED",scene_type:"FRONTAL",exposure_reference_verified:false,neutral_reference_verified:false,exposure_analysis:{fusion:false,recovers_missing_detail:false},new_clipped_fraction:0,applied_exposure_ev:ev,applied_gain_rgb:gain,neutral_vote_tiles:8}};
+ async function state(){await h.r2.put(key,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});return (await h.call("/api/editorial/job/status?job="+job.job_id)).json()}
+ const valid=await state();assert.equal(valid.technical_master_ready,true);assert.equal(valid.source_verification.photometric_policy,"BOUNDED_SCENE_PHOTOMETRY_V3");
+ q.auto_photometric_correction.exposure_ev=.8;assert.equal((await state()).technical_master_ready,false);
+ q.auto_photometric_correction.exposure_ev=ev;q.auto_photometric_correction.evidence.exposure_analysis.fusion=true;
+ assert.equal((await state()).technical_master_ready,false);
+});
