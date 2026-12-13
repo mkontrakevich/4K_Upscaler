@@ -229,7 +229,7 @@ test("failed technical proof is translated without claiming a verified result",(
  assert.match(html,/id="intake-failure-panel"[^>]+hidden/);
  assert.match(html,/id="intake-technical-error"[^>]+hidden/);
  assert.match(html,/error:data.error\?technicalFailureMessage\(data.error\):null/);
- const worker=readFileSync("src/editorial_tech_workflow.js","utf8");
+ const worker=readFileSync("src/editorial_qa_contract.js","utf8");
  const tags=[...worker.matchAll(/throw Error\("technical_QA_proof_HOLD:([A-Z_]+)"\)/g)].map(m=>m[1]);
  assert.equal(tags.length,23);assert.equal(new Set(tags).size,23);assert.match(worker,/technical_QA_proof_HOLD:REVISION_PROOF:/);
  assert.ok(tags.includes("PERSPECTIVE_PROOF")&&tags.includes("ROLL_PROOF")&&tags.includes("SOURCE_LINEAGE"));
@@ -257,6 +257,7 @@ test("diagnostic report is available independently of technical acceptance",()=>
  assert.match(html,/base\+"\/job\/diagnostics\?job="/);
  assert.match(html,/data\.candidate_available/);
  const worker=readFileSync("src/editorial_tech_workflow.js","utf8");
- assert.ok(worker.indexOf("await archiveTechnicalCandidate(env,id,job,qa)")<worker.indexOf("technical_QA_proof_HOLD:JOB_LINEAGE"));
- assert.ok(worker.includes("![2,3].includes(ph?.policy_version)"));
+ assert.ok(worker.indexOf("await archiveTechnicalCandidate(env,id,job,qa)")<worker.indexOf("return validateTechnicalQA(qa,job,id)"));
+ assert.ok(readFileSync("src/editorial_qa_contract.js","utf8").includes("![2,3].includes(ph?.policy_version)"));
+ assert.match(readFileSync("src/editorial_jobs.js","utf8"),/validateTechnicalQA\(q,/);
 });
