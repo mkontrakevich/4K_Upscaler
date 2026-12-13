@@ -1188,3 +1188,25 @@ test("bounded scene photometry requires auditable exposure, gains, and no HDR fu
  q.auto_photometric_correction.exposure_ev=ev;q.auto_photometric_correction.evidence.exposure_analysis.fusion=true;
  assert.equal((await state()).technical_master_ready,false);
 });
+
+test("persistence and API share strict full-extent proof for padded geometry revisions",async()=>{
+ const {fullExtentProof}=await import("../src/editorial_full_extent_proof.js");
+ const p={canvas_policy_version:3,crop_area_fraction:0,invalid_border_fraction:.14,
+  homography:[[.9,0,10],[0,.9,10],[0,0,1]],
+  canvas_review:{status:"BACKGROUND_FILLED",source_extent_preserved:true,source_crop_fraction:0,
+   blank_pixels_excluded_from_geometry_QA:true,generative_fill:false,background_fraction:.14,
+   background_rgb16:[32768,32768,32768],valid_mask_sha256:"d".repeat(64),
+   projected_source_corners_norm:[[.05,.05],[.95,.05],[.95,.95],[.05,.95]]}};
+ assert.equal(fullExtentProof(p),true);
+ for(const bad of [{crop_area_fraction:.01},{invalid_border_fraction:.46},
+ {canvas_review:{...p.canvas_review,valid_mask_sha256:"invalid"}},
+ {canvas_review:{...p.canvas_review,source_extent_preserved:false}},
+ {canvas_review:{...p.canvas_review,generative_fill:true}},
+ {canvas_review:{...p.canvas_review,background_fraction:.12}}]){
+  assert.equal(fullExtentProof({...p,...bad}),false);
+ }
+ const {readFileSync}=await import("node:fs");
+ const worker=readFileSync("src/editorial_tech_workflow.js","utf8");
+ assert.ok(worker.includes("(qa.correction?.invalid_border_fraction>.001&&!fullExtentProof(qa.correction))"));
+ assert.ok(worker.includes("(ag?.invalid_border_fraction!==0&&!fullExtentProof(ag))"));
+});
