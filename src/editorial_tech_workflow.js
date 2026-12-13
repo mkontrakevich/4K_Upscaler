@@ -1,3 +1,4 @@
+import {archiveTechnicalCandidate} from "./editorial_diagnostic_protocol.js";
 import {fullExtentProof} from "./editorial_full_extent_proof.js";
 import { WorkflowEntrypoint } from "cloudflare:workers";
 import { getContainer } from "@cloudflare/containers";
@@ -94,13 +95,15 @@ async function proof(env,id,job){
   const r=await c.fetch(new Request(endpoint(id,"qa")));
   if(!r.ok)throw Error("technical_QA_missing_"+r.status);
   const qa=await r.json();
+  // Archive before any QA rejection; never store this as an approved technical proof.
+  await archiveTechnicalCandidate(env,id,job,qa);
   if(job.scene_intelligence&&(qa.auto_geometry_analysis?.semantic_input_sha256!==job.source_sha256||qa.auto_geometry_analysis?.semantic_policy!=="GEOMETRY_INTELLIGENCE_V2"))throw Error("EDITORIAL_SEMANTIC_PROCESSOR_LINEAGE_HOLD");
   const geometryPlan=job.correction_plan?.type==="GEOMETRY_FACADE_QUAD_V1";
   const parentPhoto=job.correction_plan?.photometric_policy==="EXPLICIT_PARENT_MASTER_V2";
   const parentSpatial=parentPhoto&&job.correction_plan.parent_context?.geometry!=="IDENTITY_NO_CORRECTION";
   const ao=qa.auto_optics_correction,ag=qa.auto_geometry_correction;
   const ap=qa.auto_vertical_perspective_correction,ph=qa.auto_photometric_correction;
-  if(!job.correction_plan&&ph?.policy_version!==2)throw Error("EDITORIAL_PHOTOMETRY_POLICY_MISSING");
+  if(!job.correction_plan&&![2,3].includes(ph?.policy_version))throw Error("EDITORIAL_PHOTOMETRY_POLICY_MISSING");
   if(!job.correction_plan&&qa.final_plumb_line_review?.policy!=="PLUMB_LINE_GUARD_V1")throw Error("EDITORIAL_PLUMB_LINE_POLICY_MISSING");
   const opticsDistortion=ao?.distortion, opticsCA=ao?.chromatic_aberration, opticsVignette=ao?.vignetting;
   const autoOptics=!job.correction_plan&&opticsDistortion?.status==="APPLIED";
@@ -288,30 +291,30 @@ async function proof(env,id,job){
   if(!SHA.test(qa.master_sha256||""))throw Error("technical_QA_proof_HOLD:MASTER_HASH");
   if(!Number.isInteger(qa.master_bytes))throw Error("technical_QA_proof_HOLD:MASTER_SIZE_TYPE");
   if(qa.master_bytes<200000)throw Error("technical_QA_proof_HOLD:MASTER_SIZE_MIN");
-  if((job.correction_plan&&(
-       qa.correction_status!=="APPLIED"||
-       qa.correction?.parent_job_id!==job.correction_plan.parent_job_id||
-       qa.correction?.parent_master_sha256!==job.correction_plan.parent_master_sha256||
-       qa.correction?.remarks_sha256!==job.correction_plan.remarks_sha256||
-       qa.master_sha256===job.correction_plan.parent_master_sha256||
-       (!Number.isFinite(qa.correction?.changed_mean_absolute_fraction)||
-        qa.correction.changed_mean_absolute_fraction<.003||
-        qa.correction.changed_mean_absolute_fraction>.99)||
-       !Array.isArray(qa.correction?.operations)||
-       qa.correction.operations.length<1||
-       qa.correction?.correction_status!=="APPLIED"||
-        (job.correction_plan.anchor_mode==="AUTO_FRONT"&&(qa.correction?.anchor_mode!=="AUTO_FRONT"||qa.correction?.correction_class!=="AUTO_INFERRED_PROJECTIVE"||!qa.correction?.automatic_anchor_evidence?.residual_QA))||
-       qa.correction?.geometry_transform!==(geometryPlan?
-         "CONTROLLED_PROJECTIVE_WARP":"IDENTITY")||
-       (geometryPlan&&(qa.correction?.perspective_corrected!==true||
-         qa.correction?.off_plane_geometry_review_required!==true||
-         qa.correction?.source_quad_norm?.length!==4||
-         (qa.correction?.invalid_border_fraction>.001&&!fullExtentProof(qa.correction))||
-         !Number.isFinite(qa.correction?.max_normalized_displacement)||
-         qa.correction.max_normalized_displacement>.18))||
-       qa.correction?.HDR_applied!==false||
-       qa.correction?.generative_processing!==false
-     )))throw Error("technical_QA_proof_HOLD:REVISION_PROOF");
+  if(job.correction_plan){
+    const p=job.correction_plan,q=qa.correction;
+    const checks=[
+      ["RESULT_STATUS",()=>qa.correction_status==="APPLIED"],
+      ["PARENT_JOB",()=>q?.parent_job_id===p.parent_job_id],
+      ["PARENT_SHA256",()=>q?.parent_master_sha256===p.parent_master_sha256],
+      ["REMARKS_SHA256",()=>q?.remarks_sha256===p.remarks_sha256],
+      ["MASTER_CHANGED",()=>qa.master_sha256!==p.parent_master_sha256],
+      ["PIXEL_CHANGE_RANGE",()=>Number.isFinite(q?.changed_mean_absolute_fraction)&&q.changed_mean_absolute_fraction>=.003&&q.changed_mean_absolute_fraction<=.99],
+      ["OPERATIONS_PRESENT",()=>Array.isArray(q?.operations)&&q.operations.length>=1],
+      ["CORRECTION_STATUS",()=>q?.correction_status==="APPLIED"],
+      ["AUTO_FRONT_EVIDENCE",()=>p.anchor_mode!=="AUTO_FRONT"||(q?.anchor_mode==="AUTO_FRONT"&&q?.correction_class==="AUTO_INFERRED_PROJECTIVE"&&!!q?.automatic_anchor_evidence?.residual_QA)],
+      ["GEOMETRY_TRANSFORM",()=>q?.geometry_transform===(geometryPlan?"CONTROLLED_PROJECTIVE_WARP":"IDENTITY")],
+      ["PERSPECTIVE_CORRECTED",()=>!geometryPlan||q?.perspective_corrected===true],
+      ["OFF_PLANE_REVIEW",()=>!geometryPlan||q?.off_plane_geometry_review_required===true],
+      ["SOURCE_QUAD",()=>!geometryPlan||q?.source_quad_norm?.length===4],
+      ["FULL_EXTENT_OR_BORDER",()=>!geometryPlan||(Number.isFinite(q?.invalid_border_fraction)&&q.invalid_border_fraction>=0&&(q.invalid_border_fraction<=.001||fullExtentProof(q)))],
+      ["DISPLACEMENT_LIMIT",()=>!geometryPlan||(Number.isFinite(q?.max_normalized_displacement)&&q.max_normalized_displacement<=.18)],
+      ["HDR_ABSENT",()=>q?.HDR_applied===false],
+      ["NO_GENERATION",()=>q?.generative_processing===false]
+    ];
+    const failures=checks.filter(([,ok])=>!ok()).map(([name])=>name);
+    if(failures.length)throw Error("technical_QA_proof_HOLD:REVISION_PROOF:"+failures.join(","));
+  }
   return qa;
 }
 
@@ -501,7 +504,7 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
             stage:p.status==="READY"?"master_verification":p.stage||"technical_processing",
             progress:p.status==="READY"?94:typeof p.progress==="number"?Math.min(93,p.progress):null,
             message:p.status==="READY"?"Мастер готов, проверяем целостность.":"Техническая обработка без HDR."});
-          return {status:p.status,error:p.error||null};
+          return {status:p.status,error:p.error||null,stage:p.stage||null,progress:p.progress??null};
         });
         if(state.status==="READY"){ready=true;break}
         if(state.status==="FAILED")throw Error("technical_processor_failed:"+String(state.error||"unknown"));
@@ -509,7 +512,7 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
           const reason=String(state.error||"technical_correction_requires_review").slice(0,240);
           await update(env,id,{status:"HOLD",stage:"correction_hold",progress:null,
             message:"Безопасная автоматическая коррекция остановлена: "+reason,
-            error:reason});
+            error:reason,last_processing_stage:state.stage||"technical_processing",last_processing_progress:state.progress??null});
           return {job_id:id,status:"HOLD",reason,generation_started:false};
         }
         if(state.status==="NOT_FOUND")await step.do("restart-technical-"+n,()=>start(env,id,job));
@@ -520,7 +523,7 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
         qa=await step.do("validate-technical-QA",()=>proof(env,id,job));
       }catch(error){
         // Diagnostic preview only; a failed QA gate still fails the workflow.
-        if(String(error?.message||error).includes("technical_QA_proof_HOLD")){
+        if(/technical_QA_proof_HOLD|EDITORIAL_.*_HOLD|EDITORIAL_PHOTOMETRY_POLICY_MISSING/.test(String(error?.message||error))){
           try{await step.do("preserve-rejected-preview",()=>persistRejectedPreview(env,id,job));}catch{}
         }
         throw error;
@@ -546,7 +549,9 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
           error:String(error?.message||error).slice(0,500),
           message:"Превью RAW недоступно. Коррекция не запускалась."},true);
       }else{
+        const last=await env.TROPICANA_EDITORIAL_R2.get(ROOT(id)+"processing-state.json").then(o=>o?o.json():null).catch(()=>null);
         await update(env,id,{status:"FAILED",stage:"technical_failed",progress:null,
+          last_processing_stage:last?.last_processing_stage||last?.stage||null,last_processing_progress:last?.last_processing_progress??last?.progress??null,
           error:String(error?.message||error).slice(0,1000),
           message:"Техническая обработка завершилась ошибкой. Генерация заблокирована."});
       }
