@@ -270,6 +270,7 @@ async function proof(env,id,job){
          ph.evidence?.applied_exposure_ev!==ph.exposure_ev||
          JSON.stringify(ph.evidence?.applied_gain_rgb)!==JSON.stringify(ph.gain_rgb)||
          (ph.color_status==="APPLIED"&&!(ph.evidence?.neutral_vote_tiles>=6))||
+         (ph.evidence?.lighting_profile==="LOW_KEY_ARCHITECTURE_CANDIDATE"&&(ph.color_status!=="HOLD"||ph.exposure_reason!=="LOW_KEY_ARCHITECTURE_HEADROOM"||!["SOURCE_BOUND_SEMANTIC","MEASURED_ARCHITECTURE_HYPOTHESIS"].includes(ph.evidence?.scene_basis)))||
          !Array.isArray(ph.operations)||ph.operations.some(o=>!["GLOBAL_LINEAR_EXPOSURE","GLOBAL_BOUNDED_RGB_GAIN"].includes(o?.op))
        ))||
        (ph?.status==="APPLIED"&&(
