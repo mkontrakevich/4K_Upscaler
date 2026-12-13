@@ -255,3 +255,31 @@ assert abs(float(gray.mean())-canvas["background_fraction"])<.002
 assert all(0<=v<=1 for p in canvas["projected_source_corners_norm"] for v in p)
 assert proof["generative_processing"] is False
 print("FULL_EXTENT_CANVAS_FALLBACK_PASS",canvas["background_fraction"],proof["vertical_residual_after_deg"])
+
+
+# Photometry V3: controlled synthetic exposure, not a claim about real scenes.
+# Distributed detail in a dark but non-low-key architectural exposure.
+ramp=np.tile(np.linspace(.11,.53,760,dtype=np.float32),(520,1))
+cast=np.stack([ramp*1.025,ramp,ramp*.975],axis=2)
+photo=np.rint(cast*65535).astype(np.uint16)
+mask=np.ones(photo.shape[:2],np.uint8);mask[:40,:]=0
+photo[:40,:]=32768
+original=photo.copy()
+fixed,report=apply_photo(photo,"RASTER",scene={"type":"PSEUDO_FRONTAL","mode":"MAIN_PLANE"},valid_mask=mask)
+assert report["status"]=="APPLIED",report
+assert report["policy"]=="BOUNDED_SCENE_PHOTOMETRY_V3",report
+assert 0<report["exposure_ev"]<=.5 and report["clipped_pixel_fraction"]<=.001,report
+assert np.array_equal(fixed[:40],photo[:40]) and np.array_equal(photo,original)
+assert np.median(fixed[mask>0])>np.median(photo[mask>0])
+assert report["evidence"]["exposure_analysis"]["fusion"] is False
+assert [p["ev"] for p in report["evidence"]["exposure_analysis"]["probes"]]==[-2,0,2]
+for typ in ("STAGE","PORTRAIT","REPORTAGE","UNKNOWN"):
+    untouched,e=apply_photo(photo,"RASTER",scene={"type":typ},valid_mask=mask)
+    assert np.array_equal(untouched,photo) and e["status"]=="HOLD"
+    assert e["evidence"]["exposure_analysis"]["status"]=="MEASURED"
+# Bright snow and clipped sources must never be treated as underexposed.
+snow=np.full_like(photo,65535)
+unchanged,e=apply_photo(snow,"RASTER",scene={"type":"FRONTAL"})
+assert np.array_equal(snow,unchanged)
+assert e["evidence"]["exposure_analysis"]["source_clipped_fraction"]==1.
+print("SCENE_AWARE_PHOTOMETRY_AND_ANALYSIS_ONLY_PROBES_PASS")

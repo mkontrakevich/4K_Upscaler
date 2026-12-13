@@ -334,6 +334,17 @@
           <button class="btn" type="button" id="intake-geometry-submit" disabled>Создать исправленную V2 и вернуть V1 на доработку</button>
           <p class="muted" id="intake-geometry-warning" role="status">Разметку и предпросмотр можно отменить без изменения задания.</p>
         </section>
+      <section id="intake-photometry-summary" hidden aria-label="Свет и цвет" style="margin:12px 0;padding:12px 0;border-top:1px solid var(--line)">
+        <h3>Свет и цвет</h3>
+        <p id="intake-photometry-decision" role="status"></p>
+        <p id="intake-photometry-values" class="muted"></p>
+        <details id="intake-photometry-probes" hidden>
+          <summary>Анализ светов и теней</summary>
+          <p id="intake-photometry-range" class="muted"></p>
+          <div id="intake-photometry-probe-values" style="white-space:pre-line"></div>
+          <p class="muted">Виртуальные экспозиции используются только для анализа записанного сигнала. HDR-слияния нет, потерянные при съёмке детали не восстанавливаются.</p>
+        </details>
+      </section>
       <details class="qa-tech-details" id="intake-tech-details"><summary>Диагностика</summary>
       <p id="intake-technical-error" class="note" hidden></p>
       <section id="intake-source-verification" class="qa-source-review" aria-label="Протокол проверки исходного изображения" hidden>
@@ -353,6 +364,7 @@
           <div><span>Вертикальная перспектива</span><strong id="intake-source-perspective">Ожидание</strong></div>
           <div><span>Экспозиция</span><strong id="intake-source-exposure">Ожидание</strong></div>
           <div><span>Цвет / баланс белого</span><strong id="intake-source-color">Ожидание</strong></div>
+          <div><span>Анализ диапазона</span><strong id="intake-source-range">Ожидание</strong></div>
         </div>
         <div class="qa-source-boundary">
           <strong id="intake-source-visual-status">Визуальная проверка: ожидает решения</strong>
@@ -833,7 +845,7 @@ async function renderCanvasFill(data){
  e("intake-canvas-start").textContent=c?.can_reuse_donor?"Пересобрать швы без оплаты":c?.can_retry?"Повторить заполнение":"Заполнить пустые области";
  e("intake-canvas-regenerate").hidden=!(c?.can_reuse_donor&&c?.can_retry);
  e("intake-canvas-regenerate").disabled=canvasFillBusy||!(c?.can_reuse_donor&&c?.can_retry);
- e("intake-canvas-progress").hidden=!active&&typeof c?.progress!=="number";
+ e("intake-canvas-progress").hidden=studioEmbedded||(!active&&typeof c?.progress!=="number");
  if(typeof c?.progress==="number")e("intake-canvas-progress").value=c.progress;else e("intake-canvas-progress").removeAttribute("value");
  const stages={dispatch:"Запуск",verify_master:"Проверка TIFF и маски",generation:"Генерация окружения",masked_composition:"Совмещение только по маске",verification:"Проверка неизменности исходных пикселей",visual_review:"Ожидает визуальной приёмки"};
  e("intake-canvas-notice").textContent=c?.decision==="APPROVED"?"Заполнение утверждено. Технический мастер сохранён отдельно.":
@@ -988,7 +1000,7 @@ function updateIntakeActions(){
    }
    if([...receiver.options].some(x=>x.value===selected&&!x.disabled))receiver.value=selected;
  }
- e("intake-destination-panel").hidden=data.can_download!==true;
+ e("intake-destination-panel").hidden=data.can_download!==true||((data.canvas_fill_available===true||!!data.canvas_fill)&&data.canvas_fill?.can_download!==true);
  e("intake-download").textContent=data.canvas_fill?.can_download?"Скачать исходный TIFF":"Скачать TIFF";
  e("intake-handoff").textContent=data.canvas_fill?.can_download?"Передать заполненный TIFF в MG4K":"Сохранить и передать в выбранный контур";
  if(data.canvas_fill&&!data.canvas_fill.can_download&&!data.mg4k_imported)e("intake-handoff-receipt").textContent="Передача заполненного TIFF доступна после визуальной приёмки.";
@@ -1018,7 +1030,21 @@ async function loadIntakePreview(id,sha){
  intakePreviewReady=true;updateIntakeActions();
  startInlineSplit(id,sha).catch(err=>{e("intake-message").textContent=String(err)});
 }
+function renderPhotometrySummary(data){
+ const panel=e("intake-photometry-summary"),v=data.source_verification||{},p=v.photometric_evidence||{};
+ panel.hidden=!data.technical_master_ready||!v.photometric_policy;
+ const applied=v.exposure_correction==="APPLIED"||["APPLIED","CAMERA_WB_PLUS_RESIDUAL_APPLIED"].includes(v.color_correction);
+ e("intake-photometry-decision").textContent=applied?"Автоматическая коррекция выполнена · оцените в Сплит":"Анализ выполнен · тон и цвет сохранены";
+ const ev=Number.isFinite(p.applied_exposure_ev)?p.applied_exposure_ev:0;
+ const gains=Array.isArray(p.applied_gain_rgb)?p.applied_gain_rgb:[1,1,1];
+ e("intake-photometry-values").textContent="Экспозиция: "+(ev>0?"+":"")+ev+" EV · RGB: "+gains.join(" / ")+(applied?" · ограниченная оценочная коррекция, не эталон.":" · подтверждённых оснований для изменения нет.");
+ const range=p.exposure_analysis,valid=range?.status==="MEASURED"&&Array.isArray(range.probes)&&range.probes.length===3;
+ e("intake-photometry-probes").hidden=!valid;
+ e("intake-photometry-range").textContent=valid?"Насыщенные пиксели исходника: "+(100*range.source_clipped_fraction).toFixed(2)+"%.":"";
+ e("intake-photometry-probe-values").textContent=valid?range.probes.map(x=>(x.ev>0?"+":"")+x.ev+" EV: тени "+(x.dark_fraction*100).toFixed(1)+"%, яркие зоны "+(x.bright_fraction*100).toFixed(1)+"%").join("\n"):"";
+}
 function updateSourceVerification(data){
+ renderPhotometrySummary(data);
  const panel=e("intake-source-verification");
  panel.hidden=false;
  const v=data.source_verification||{};
@@ -1090,10 +1116,17 @@ function updateSourceVerification(data){
    e("intake-source-perspective").textContent="Коррекция заблокирована ограничениями кадрирования";
    e("intake-source-perspective").title="Не удалось безопасно вместить преобразованный кадр. Исходная геометрия не исправлена.";
  }
+ const range=v.photometric_evidence?.exposure_analysis;
+ e("intake-source-range").textContent=range?.status==="MEASURED"?"−2 / 0 / +2 EV · только анализ, без HDR":"Не выполнялся";
  const evidenceOnly=v.photometric_policy==="EVIDENCE_ONLY_V2";
  e("intake-source-exposure").textContent=evidenceOnly?"Сохранена · нет подтверждённой ошибки":stage(v.exposure_correction);
  e("intake-source-color").textContent=evidenceOnly?(v.source_kind==="CAMERA_RAW"?"Сохранён баланс камеры · нет эталона":"Сохранён · нет цветового эталона"):stage(v.color_correction);
  if(evidenceOnly){e("intake-source-exposure").title="Яркость сцены сама по себе не доказывает ошибку экспозиции. EV = 0.";e("intake-source-color").title="Малонасыщенный цвет не доказывает нейтральность поверхности. Усиление каналов = 1.";}else{e("intake-source-exposure").removeAttribute("title");e("intake-source-color").removeAttribute("title");}
+ if(v.photometric_policy==="BOUNDED_SCENE_PHOTOMETRY_V3"){
+   const p=v.photometric_evidence||{};
+   if(v.exposure_correction==="APPLIED")e("intake-source-exposure").textContent="Авто · "+(p.applied_exposure_ev>0?"+":"")+p.applied_exposure_ev+" EV · проверить";
+   if(v.color_correction==="APPLIED"||v.color_correction==="CAMERA_WB_PLUS_RESIDUAL_APPLIED")e("intake-source-color").textContent="Авто · RGB "+(p.applied_gain_rgb||[]).join(" / ")+" · проверить";
+ }
  const visual=e("intake-source-visual-status");
  visual.textContent=v.visual_review==="INCLUDED_IN_APPROVED_TECH_QA"?
    "Визуальная QA: утверждено человеком":
@@ -1148,18 +1181,30 @@ function renderTechnicalProgress(data){
  const finished=!!data.technical_master_ready&&!failed;
  const bar=e("intake-progress"),line=e("intake-live-stage"),out=e("intake-live-percent");
  const stages={revision_queued:"В очереди",queued:"В очереди",technical_dispatch:"Подготовка",source_receive:"Получение оригинала",waiting_for_processing_slot:"Ожидание процессора",technical_master:"Техническая обработка",source_decode:"Чтение оригинала",optics_correction:"Оптика",geometry_analysis:"Анализ геометрии",geometry_correction:"Коррекция геометрии",photometric_correction:"Свет и цвет",requested_correction:"Исправление замечаний",master_encoding:"Создание мастера",master_verification:"Проверка результата",master_storage:"Сохранение результата",technical_qa_ready:"Готово"};
- const label=pending?"Доработка V"+(revision+1)+" · отправка замечаний":
+ let label=pending?"Доработка V"+(revision+1)+" · отправка замечаний":
  (revision>1?"Доработка V"+revision+" · ":"")+(failed?"Остановлено":finished?"Готово":stages[data.stage]||"Обработка");
- const progress=pending?null:finished?100:running&&Number.isFinite(data.progress)?Math.max(0,Math.min(99,data.progress)):null;
- const visible=pending||running||finished||failed;
+ let progress=pending?null:finished?100:running&&Number.isFinite(data.progress)?Math.max(0,Math.min(99,data.progress)):null;
+ let visible=pending||running||finished||failed,canvasFailed=false;
+ const canvas=data.canvas_fill;
+ if(!pending&&!failed&&data.approval?.decision==="APPROVED"&&(data.canvas_fill_available||canvas)){
+  visible=true;
+  const labels={dispatch:"Запуск заполнения",verify_master:"Проверка TIFF и маски",generation:"Генерация окружения",masked_composition:"Совмещение по маске",verification:"Проверка исходных пикселей"};
+  canvasFailed=["HOLD","FAILED"].includes(canvas?.status);
+  if(canvas?.can_download===true&&canvas?.decision==="APPROVED"){label="Заполнение утверждено";progress=100;}
+  else if(canvasFailed){label="Заполнение остановлено";progress=null;}
+  else if(canvas?.can_review===true){label="Проверьте заполнение";progress=null;}
+  else if(canvas?.active===true){label=labels[canvas.stage]||"Заполнение окружения";progress=Number.isFinite(canvas.progress)?Math.max(0,Math.min(99,canvas.progress)):null;}
+  else{label="Геометрия утверждена · заполните окружение";progress=null;}
+ }else if(!pending&&finished&&!data.approval){label="TECH MASTER готов · требуется приёмка";}
+
  line.hidden=!visible;
  e("intake-live-action").textContent=label;
  out.textContent=progress===null?"":Math.round(progress)+"%";
  if(!visible){bar.value=0;bar.hidden=true;}
- else if(failed&&!pending){bar.hidden=true;}
+ else if((failed||canvasFailed)&&!pending){bar.hidden=true;}
  else{bar.hidden=false;if(progress===null)bar.removeAttribute("value");else bar.value=progress;}
  bar.title="Выполненные этапы, не прогноз времени";
- if(studioEmbedded)window.parent.postMessage({type:"MG4K_TECH_STATE",jobId:data.job_id||intakeId,status:pending?"REWORK_SUBMITTING":data.status,stage:data.stage,revision:pending?revision+1:revision,label,progress,indeterminate:visible&&!failed&&progress===null,canStart:data.can_start_processing===true,canApprove:data.can_approve===true,error:data.error?technicalFailureMessage(data.error):null},location.origin);
+ if(studioEmbedded)window.parent.postMessage({type:"MG4K_TECH_STATE",jobId:data.job_id||intakeId,status:pending?"REWORK_SUBMITTING":data.status,stage:data.stage,revision:pending?revision+1:revision,label,progress,indeterminate:visible&&!failed&&!canvasFailed&&progress===null&&(!canvas||canvas.active===true)&&!(finished&&!canvas),canStart:data.can_start_processing===true,canApprove:data.can_approve===true,error:data.error?technicalFailureMessage(data.error):null},location.origin);
 }
 function setIntake(data){
  intakeState=data;
@@ -1356,7 +1401,7 @@ function clearIntakeBuffer(){
  if(intakeSplitViewer)intakeSplitViewer.reset();
  e("intake-split-viewer").hidden=true;
  e("intake-image-workspace").hidden=true;
- e("intake-source-verification").hidden=true;
+ e("intake-source-verification").hidden=true;e("intake-photometry-summary").hidden=true;
  if(intakeSourceURL){URL.revokeObjectURL(intakeSourceURL);intakeSourceURL=null}
  intakeSourceFor="";
  resetComparison();e("intake-rework-form").hidden=true;e("intake-revision-panel").hidden=true;
