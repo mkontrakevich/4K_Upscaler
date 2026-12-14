@@ -255,7 +255,23 @@ def complete(master,donor,plan,out):
     dist,labels=cv2.distanceTransformWithLabels(mp.astype(np.uint8),cv2.DIST_L2,5,labelType=cv2.DIST_LABEL_PIXEL)
     table=np.zeros((int(labels.max())+1,3),np.float32)
     table[labels[~mp]]=np.clip(residual[~mp],-35,35)
-    offsets=table[labels]*np.exp(-dist[:,:,None]/32.)
+    # A short fade works for textured objects, but leaves a visible coloured strip
+    # when the entire missing wedge belongs to one flat area (typically sky).
+    # Propagate a longer fade only from bright, low-texture source and donor.
+    intensity_s=cv2.cvtColor(s,cv2.COLOR_RGB2GRAY).astype(np.float32)
+    intensity_d=cv2.cvtColor(dp,cv2.COLOR_RGB2GRAY).astype(np.float32)
+    def local_std(gray):
+        mean=cv2.GaussianBlur(gray,(0,0),3)
+        return np.sqrt(np.maximum(0,cv2.GaussianBlur(gray*gray,(0,0),3)-mean*mean))
+    smooth=(intensity_s>120)&(intensity_d>110)&(local_std(intensity_s)<5)&(local_std(intensity_d)<7)
+    support=cv2.GaussianBlur(weight*smooth,(0,0),9)/np.maximum(denom,1e-5)
+    confidence=np.zeros(table.shape[0],np.float32)
+    confidence[labels[~mp]]=np.clip((support[~mp]-.55)/.35,0,1)
+    tone_confidence=confidence[labels]*np.clip((9-local_std(intensity_d))/5,0,1)
+    fade_near=np.exp(-dist/32.)
+    fade_flat=np.exp(-dist/max(128.,min(pw,ph)*.34))
+    offsets=table[labels]*(fade_near+tone_confidence*(fade_flat-fade_near))[:,:,None]
+    seam_qa["flat_tone_extended_fade"]=bool(np.any((tone_confidence>.6)&mp))
     # Reject donors with major mismatches near the overlap seam.
     before=float(np.median(np.mean(np.abs(delta[band>0]),axis=1))) if np.any(band) else 255.
     require(before<=38,"donor_boundary_color_or_structure_mismatch")

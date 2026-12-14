@@ -9,6 +9,12 @@ const endpoint=(run,action)=>"http://container/editorial-tech/jobs/"+run+"/canva
 const json=async (bucket,key)=>{const o=await bucket.get(key);return o?o.json():null;};
 const putJSON=(b,k,v,opts={})=>b.put(k,JSON.stringify(v),{httpMetadata:{contentType:"application/json"},...opts});
 const state=(b,r,v)=>putJSON(b,r+"state.json",{...v,updated_at:new Date().toISOString()});
+export function canvasGeometryConsentValid(consent,job,q){
+ return !!(q&&job&&consent?.schema===1&&consent.policy==="MASK_ONLY_WITH_FRONTAL_WARNING"&&
+   consent.reason==="FRONTAL_AXES_UNCONFIRMED"&&consent.job_id===job.job_id&&
+   consent.owner_session_id===job.owner_session_id&&consent.source_sha256===job.source_sha256&&
+   q.source_sha256===job.source_sha256&&consent.master_sha256===q.master_sha256);
+}
 export function canvasPlan(q,job){
  const ap=[q?.correction,q?.auto_vertical_perspective_correction,q?.auto_geometry_correction].find(x=>(x?.status==="APPLIED"||x?.correction_status==="APPLIED")&&x?.canvas_review?.status==="BACKGROUND_FILLED"),c=ap?.canvas_review;
  if(!q||!ap||ap.canvas_policy_version!==3||c?.status!=="BACKGROUND_FILLED"||
@@ -176,8 +182,12 @@ export async function runCanvasFill(env,id,run,step,processor){
    const p=await json(b,r+"request.json"),qa=await json(b,"tropicana-park/editorial-jobs/"+id+"/technical/qa.json"),
     job=await json(b,"tropicana-park/editorial-jobs/"+id+"/job.json"),decision=await json(b,"tropicana-park/editorial-jobs/"+id+"/technical/decision.json");
    const expected=canvasPlan(qa,job||{});
+   const warning=p?.geometry_warning==="FRONTAL_AXES_UNCONFIRMED"?
+     await json(b,"tropicana-park/editorial-jobs/"+id+"/technical/canvas-warning.json"):null;
+   const permitted=p?.geometry_warning?canvasGeometryConsentValid(warning,job,qa):
+     decision?.decision==="APPROVED"&&decision.master_sha256===p?.master_sha256;
    if(current?.run_id!==run||!p||!expected||JSON.stringify(expected)!==JSON.stringify(Object.fromEntries(Object.keys(expected).map(k=>[k,p[k]])))||
-      (p.paid_confirmed!==true&&!ID.test(p.reuse_from_run||""))||decision?.decision!=="APPROVED"||decision.master_sha256!==p.master_sha256)throw Error("CANVAS_REQUEST_OR_APPROVAL_HOLD");
+      (p.paid_confirmed!==true&&!ID.test(p.reuse_from_run||""))||!permitted)throw Error("CANVAS_REQUEST_OR_APPROVAL_HOLD");
    return p;
   });
   // Verify new container support and verified TIFF BEFORE spending credits.

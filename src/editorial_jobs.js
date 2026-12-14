@@ -1,7 +1,7 @@
 import {readTechnicalCandidate,diagnosticStatus} from "./editorial_diagnostic_protocol.js";
 import {fullExtentProof} from "./editorial_full_extent_proof.js";
 // Per-upload Editorial Photo records. Historical DSC09818/V9/V10 artifacts are never mutated.
-import {canvasPlan,readCanvasState,canvasOutputVerified} from "./editorial_canvas_fill.js";
+import {canvasPlan,readCanvasState,canvasOutputVerified,canvasGeometryConsentValid} from "./editorial_canvas_fill.js";
 import {analyzeScene,scenePending,sceneForStatus} from "./editorial_scene_intelligence.js";
 const ROOT = "tropicana-park/editorial-jobs/";
 const idOK = id => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id||""));
@@ -316,6 +316,11 @@ function finalMaster(job,q,canvas){
 async function availability(env,job) {
   const q=await verifiedTech(env,job),d=await decision(env,job.job_id);
   const approved=!!(q&&d&&d.decision==="APPROVED"&&d.master_sha256===q.master_sha256&&d.source_sha256===q.source_sha256);
+  // Geometry warnings are not technical-integrity failures; never count a warning consent as geometry approval.
+  const canAcceptCanvasWarning=!approved&&!!canvasPlan(q,job)&&geometryHoldReason(q)==="FRONTAL_AXES_UNCONFIRMED";
+  const warningObject=canAcceptCanvasWarning?await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"technical/canvas-warning.json")):null;
+  const warning=warningObject?await warningObject.json().catch(()=>null):null;
+  const canvasWarning=canAcceptCanvasWarning&&canvasGeometryConsentValid(warning,job,q);
   const canvas=await readCanvasState(env,job);
   const output=approved?finalMaster(job,q,canvas):null;
   let imported=null;
@@ -346,7 +351,7 @@ async function availability(env,job) {
     previewHead.customMetadata?.sha256===previewState.preview_sha256&&
     previewHead.customMetadata?.source_sha256===job.source_sha256&&
     previewHead.checksums?.sha256&&hex(previewHead.checksums.sha256)===previewState.preview_sha256);
-  return {q,d,approved,imported,processing,revision,autoHold,previewReady,previewState,canvas,output};
+  return {q,d,approved,imported,processing,revision,autoHold,previewReady,previewState,canvas,output,canAcceptCanvasWarning,canvasWarning};
 }
 // A successful TIFF readback is not proof of corrected camera geometry.
 function measuredGeometryHold(q){
@@ -596,7 +601,9 @@ function state(job,a) {
     next_revision_job_id:a.revision?.job_id||null,
     canvas_fill:a.canvas||null,
     canvas_fill_available:!!canvasPlan(a.q,job),
-    can_canvas_fill:!!(a.approved&&canvasPlan(a.q,job)&&(!a.canvas||a.canvas.can_retry||a.canvas.can_reuse_donor)),
+    can_accept_canvas_warning:a.canAcceptCanvasWarning&&!a.canvasWarning,
+    canvas_geometry_warning:a.canvasWarning,
+    can_canvas_fill:!!((a.approved||a.canvasWarning)&&canvasPlan(a.q,job)&&(!a.canvas||a.canvas.can_retry||a.canvas.can_reuse_donor)),
     can_download:a.approved,can_handoff:!!a.output&&!a.imported,
     handoff_output_kind:a.output?.output_kind||null,
     mg4k_imported:!!a.imported,
@@ -676,10 +683,22 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       return json({error:"scene_analysis_requires_unprocessed_source"},409);
     return json(await analyzeScene(env,job));
   }
+  if(path==="/api/editorial/job/canvas-geometry-consent"&&method==="POST"){
+    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
+    if(!a.canAcceptCanvasWarning||input?.continue_with_warning!==true||input.master_sha256!==a.q?.master_sha256)
+      return json({error:"frontal_warning_consent_not_eligible"},409);
+    if(a.canvasWarning)return json({ok:true,idempotent:true});
+    const consent={schema:1,policy:"MASK_ONLY_WITH_FRONTAL_WARNING",job_id:id,
+      owner_session_id:job.owner_session_id,source_sha256:job.source_sha256,master_sha256:a.q.master_sha256,
+      reason:"FRONTAL_AXES_UNCONFIRMED",at:new Date().toISOString()};
+    const result=await env.TROPICANA_EDITORIAL_R2.put(key(id,"technical/canvas-warning.json"),JSON.stringify(consent),
+      {onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
+    return result?json({ok:true}):json({error:"canvas_warning_conflict"},409);
+  }
   if(path==="/api/editorial/job/canvas-fill"&&method==="POST"){
     let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
     const plan=canvasPlan(a.q,job);
-    if(!a.approved||!plan||measuredGeometryHold(a.q))return json({error:"approved_canvas_master_required"},409);
+    if(!plan||(!a.approved&&!a.canvasWarning)||measuredGeometryHold(a.q)&&!a.canvasWarning)return json({error:"approved_canvas_master_required"},409);
     const reuse=input?.reuse_donor===true;
     if(input?.master_sha256!==plan.master_sha256||(!reuse&&input?.paid_confirmed!==true))return json({error:"explicit_paid_canvas_confirmation_required"},422);
     if(reuse&&!a.canvas?.can_reuse_donor)return json({error:"canvas_recovery_donor_unavailable"},409);
@@ -690,7 +709,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     const current=await env.TROPICANA_EDITORIAL_R2.get(base+"current.json");
     if((!!current)!==!!a.canvas)return json({error:"canvas_state_conflict"},409);
     if(current){const existing=await current.json();if(existing.run_id!==a.canvas.run_id)return json({error:"canvas_state_changed"},409)}
-    await env.TROPICANA_EDITORIAL_R2.put(r+"request.json",JSON.stringify({...plan,run_id:run,paid_confirmed:!reuse,...(reuse?{reuse_from_run:a.canvas.run_id}:{}),at:new Date().toISOString()}),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
+    await env.TROPICANA_EDITORIAL_R2.put(r+"request.json",JSON.stringify({...plan,run_id:run,paid_confirmed:!reuse,...(a.canvasWarning?{geometry_warning:"FRONTAL_AXES_UNCONFIRMED"}:{}),...(reuse?{reuse_from_run:a.canvas.run_id}:{}),at:new Date().toISOString()}),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
     const lock=await env.TROPICANA_EDITORIAL_R2.put(base+"current.json",JSON.stringify({run_id:run,master_sha256:plan.master_sha256}),{
       onlyIf:current?{etagMatches:current.etag}:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
     if(!lock)return json({error:"canvas_attempt_race_conflict"},409);
@@ -707,7 +726,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
   if(path==="/api/editorial/job/canvas-decision"&&method==="POST"){
     let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
     const c=a.canvas;
-    if(!a.approved||!c?.can_review||input?.run_id!==c.run_id||input.output_sha256!==c.proof?.output_sha256||
+    if((!a.approved&&!a.canvasWarning)||!c?.can_review||input?.run_id!==c.run_id||input.output_sha256!==c.proof?.output_sha256||
       !["APPROVED","REJECTED"].includes(input.decision)||input.decision==="APPROVED"&&input.seam_reviewed!==true)
       return json({error:"canvas_visual_review_required"},409);
     const ok=await env.TROPICANA_EDITORIAL_R2.put(key(id,"canvas-fill/"+c.run_id+"/decision.json"),JSON.stringify({decision:input.decision,output_sha256:input.output_sha256,at:new Date().toISOString(),seam_reviewed:input.seam_reviewed===true}),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
@@ -715,12 +734,12 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
   }
   if((path==="/api/editorial/job/canvas-preview"||path==="/api/editorial/job/canvas-download")&&method==="GET"){
     const c=a.canvas,download=path.endsWith("download");
-    if(!a.approved||!c?.can_preview||download&&!c.can_download)return json({error:"canvas_review_or_output_not_ready"},409);
+    if((!a.approved&&!a.canvasWarning)||!c?.can_preview||download&&!c.can_download)return json({error:"canvas_review_or_output_not_ready"},409);
     const proof=c.proof,mime=download?"image/tiff":"image/jpeg",digest=download?proof.output_sha256:proof.preview_sha256,
       bytes=download?proof.output_bytes:proof.preview_bytes;
     const o=await env.TROPICANA_EDITORIAL_R2.get(key(id,"canvas-fill/"+c.run_id+"/"+(download?"filled16.tif":"preview.jpg")));
     if(!o||o.size!==bytes||o.httpMetadata?.contentType!==mime||!o.checksums?.sha256||hex(o.checksums.sha256)!==digest)return json({error:"canvas_output_integrity_HOLD"},409);
-    return new Response(o.body,{headers:{"content-type":mime,"content-length":String(bytes),"cache-control":"private,no-store","x-content-type-options":"nosniff",...(download?{"content-disposition":'attachment; filename="MG4K_CANVAS_'+id+'.tif"'}:{})}});
+    return new Response(o.body,{headers:{"content-type":mime,"content-length":String(bytes),"cache-control":"private,no-store","x-content-type-options":"nosniff",...(download?{"content-disposition":'attachment; filename="MG4K_CANVAS_'+(a.canvasWarning?"GEOMETRY_UNCONFIRMED_":"")+id+'.tif"',...(a.canvasWarning?{"x-editorial-geometry":"FRONTAL_AXES_UNCONFIRMED"}:{})}:{})}});
   }
   let retrySelection=null;
   // Retry an unlaunched return with an explicitly selected supported correction.

@@ -185,7 +185,7 @@ test("geometry HOLD explains blocked approval and provides an eligible next acti
  api.renderGeometryHold({geometry_hold:true});assert.equal(e("intake-hold-unavailable").hidden,false);
  api.renderGeometryHold({geometry_hold:false,can_approve:true});assert.equal(e("intake-geometry-hold").hidden,true);assert.equal(e("intake-check-geometry").disabled,false);
  assert.match(html,/id="intake-approve" disabled type="button">Утвердить геометрию/);
- assert.match(html,/e\("intake-canvas-start"\).hidden=!c&&data.geometry_hold===true/);
+ assert.match(html,/e\("intake-canvas-start"\).hidden=!c&&data.geometry_hold===true&&!data.canvas_geometry_warning/);
 });
 
 
