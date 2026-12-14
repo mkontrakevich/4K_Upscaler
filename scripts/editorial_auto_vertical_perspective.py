@@ -592,3 +592,68 @@ def apply(rgb16, analysis, semantic_advice=None):
         }] + refinements,
     })
     return corrected, base
+
+
+def retry_geometry(rgb16, analysis, perspective, roll, semantic_advice=None):
+    """Retry once on the same unwarped input, never relax the pixel QA gates.
+
+    New proxy resolution/contrast is used only to detect lines. A new
+    candidate is selected only when an existing solver proves an applied
+    correction. An unknown scene cannot become a forced frontal warp
+    solely on the strength of the retry proxy.
+    """
+    from editorial_auto_perspective_analysis import analyze
+    from editorial_auto_roll_correction import apply as apply_roll
+    from editorial_auto_roll_correction import _evidence as roll_evidence
+    perspective=perspective or {}
+    roll=roll or {}
+    scene=analysis.get("scene") or {}
+    advice=semantic_advice or {}
+    proof={"policy":"AUTO_GEOMETRY_RETRY_V1","attempts":0,
+           "status":"NOT_REQUIRED","selected_pass":"PRIMARY",
+           "primary":{"perspective_status":perspective.get("status"),"perspective_reason":perspective.get("reason"),
+                      "roll_status":roll.get("status"),"roll_reason":roll.get("reason"),
+                      "scene":scene,"verticals":analysis.get("verticals")}}
+    if "APPLIED" in (perspective.get("status"),roll.get("status")):
+        return rgb16,analysis,perspective,roll,proof
+    if advice.get("mode")=="PRESERVE_DEPTH" and advice.get("type") in ("PORTRAIT","REPORTAGE","PANORAMA"):
+        proof["status"]="PROTECTED_SCENE"
+        return rgb16,analysis,perspective,roll,proof
+    vertical=analysis.get("verticals") or {}
+    uncertain=(perspective.get("status")=="HOLD" or roll.get("status")=="HOLD")
+    weak=(scene.get("intent")=="UNKNOWN" or (scene.get("confidence") or 0)<.80 or vertical.get("status")=="HOLD")
+    if not (uncertain and weak or (perspective.get("frontality_review") or {}).get("status")=="HOLD"):
+        return rgb16,analysis,perspective,roll,proof
+    proof.update(attempts=1,status="NO_SAFE_CORRECTION",method="EXTENDED_RESOLUTION_CONTRAST_DISTINCT_TRACKS")
+    try:
+        extra=analyze(rgb16,retry=True)
+        for key in ("semantic_advice","semantic_input_sha256","semantic_policy"):
+            if key in analysis:extra[key]=analysis[key]
+        retry_advice=semantic_advice
+        if not retry_advice and scene.get("intent")!="FRONT_CANDIDATE":
+            retry_advice={"mode":"PRESERVE_DEPTH","type":"UNKNOWN","reason":"SEMANTIC_UNCERTAIN"}
+        candidate,p=apply(rgb16,extra,semantic_advice=retry_advice)
+        r=roll_evidence("HOLD","SINGLE_SPATIAL_WARP_POLICY",extra)
+        if p.get("status")!="APPLIED" and (p.get("frontality_review") or {}).get("status")!="HOLD":
+            candidate,r=apply_roll(rgb16,extra)
+        proof["retry"]={"scene":extra.get("scene"),"verticals":extra.get("verticals"),
+                         "distinct_tracks":extra.get("vertical_track_count"),"analysis_dimensions":extra.get("analysis_dimensions"),
+                         "perspective_status":p.get("status"),"perspective_reason":p.get("reason"),
+                         "roll_status":r.get("status"),"roll_reason":r.get("reason"),
+                         "depth_preservation_requested":bool(retry_advice and retry_advice.get("mode")=="PRESERVE_DEPTH")}
+        if "APPLIED" in (p.get("status"),r.get("status")):
+            # Unknown or perspective views cannot receive a new frontal
+            # transform just because the alternate detector found flat lines.
+            if retry_advice and retry_advice.get("mode")=="PRESERVE_DEPTH" and p.get("facade_frontality_changed"):
+                proof["status"]="REJECTED_DEPTH_CHANGE"
+            else:
+                proof.update(status="APPLIED",selected_pass="RETRY")
+                # Do not advertise newly inferred frontal scene when the
+                # candidate was intentionally restricted to vertical geometry.
+                if retry_advice and retry_advice.get("mode")=="PRESERVE_DEPTH":
+                    extra["scene"]={**extra.get("scene",{}),"intent":scene.get("intent","UNKNOWN"),
+                                    "reason":"RETRY_VERTICAL_ONLY_PRESERVE_DEPTH"}
+                return candidate,extra,p,r,proof
+    except Exception as error:
+        proof.update(status="RETRY_FAILED",reason=type(error).__name__)
+    return rgb16,analysis,perspective,roll,proof
