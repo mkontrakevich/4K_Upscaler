@@ -1,4 +1,5 @@
 import {readTechnicalCandidate,diagnosticStatus} from "./editorial_diagnostic_protocol.js";
+import {geometryExperienceStatus,geometryExperiencePreview,recordGeometryExperienceFeedback} from "./editorial_geometry_experience.js";
 import {fullExtentProof} from "./editorial_full_extent_proof.js";
 // Per-upload Editorial Photo records. Historical DSC09818/V9/V10 artifacts are never mutated.
 import {canvasPlan,readCanvasState,canvasOutputVerified,canvasGeometryConsentValid} from "./editorial_canvas_fill.js";
@@ -849,6 +850,21 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     request=new Request(request.url,{method:"POST",headers:request.headers,body:JSON.stringify({anchor_mode:"AUTO_FRONT",frontality_requested:true,photometric_parameters:input.photometric_parameters})});
   }
 
+  if(path==="/api/editorial/job/geometry-experience"&&method==="GET"){
+    return json(await geometryExperienceStatus(env,job));
+  }
+  if(path==="/api/editorial/job/geometry-experience-preview"&&method==="GET"){
+    const raw=url.searchParams.get("attempt")||"";
+    if(!/^[0-3]$/.test(raw))return json({error:"invalid_geometry_attempt"},400);
+    const object=await geometryExperiencePreview(env,job,Number(raw));
+    if(!object)return json({error:"geometry_attempt_missing_or_integrity_HOLD"},404);
+    return new Response(object.body,{headers:{"content-type":"image/jpeg","cache-control":"private,no-store","x-content-type-options":"nosniff"}});
+  }
+  if(path==="/api/editorial/job/geometry-experience-feedback"&&method==="POST"){
+    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
+    const event=await recordGeometryExperienceFeedback(env,job,input);
+    return event?json({ok:true,event},201):json({error:"candidate_feedback_invalid_or_integrity_HOLD"},422);
+  }
   if(path==="/api/editorial/job/status"&&method==="GET"){
     const out=state(job,a);
     out.rejected_preview_available=out.status==="FAILED"&&!a.q&&rejectedPreviewVerified(await env.TROPICANA_EDITORIAL_R2.head(key(id,"diagnostics/rejected-preview.jpg")),job);
@@ -1341,6 +1357,8 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     if(!draft||input.master_sha256!==draft.q.master_sha256)return json({error:"draft_version_mismatch"},409);
     const value={schema:1,source_sha256:job.source_sha256,owner_session_id:job.owner_session_id,
       job_id:id,reviewed_job_id:draft.job.job_id,master_sha256:draft.q.master_sha256,label:input.label,at:new Date().toISOString()};
+    // Preserve each observation, even though the latest label remains available for legacy rework UI.
+    await env.TROPICANA_EDITORIAL_R2.put(key(id,"diagnostics/geometry-feedback-history/"+crypto.randomUUID()+".json"),JSON.stringify(value),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
     await env.TROPICANA_EDITORIAL_R2.put(geometryFeedbackKey(job),JSON.stringify(value),{httpMetadata:{contentType:"application/json"}});
     return json({ok:true,label:value.label});
   }
