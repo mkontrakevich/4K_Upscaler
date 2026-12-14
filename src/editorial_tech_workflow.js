@@ -306,6 +306,12 @@ async function proof(env,id,job){
       ["AUTO_FRONT_EVIDENCE",()=>p.anchor_mode!=="AUTO_FRONT"||(q?.anchor_mode==="AUTO_FRONT"&&q?.correction_class==="AUTO_INFERRED_PROJECTIVE"&&!!q?.automatic_anchor_evidence?.residual_QA)],
       ["GEOMETRY_TRANSFORM",()=>q?.geometry_transform===(geometryPlan?"CONTROLLED_PROJECTIVE_WARP":"IDENTITY")],
       ["PERSPECTIVE_CORRECTED",()=>!geometryPlan||q?.perspective_corrected===true],
+      ["HORIZONTAL_BANDS",()=>p.frontal_review_focus!=="UPPER_AND_LOWER_HORIZONTALS"||["upper","lower"].every(band=>{
+        const v=q?.automatic_anchor_evidence?.residual_QA?.horizontal_bands?.[band];
+        return Number.isInteger(v?.support)&&v.support>=3&&Number.isFinite(v.before_p90_deg)&&
+          v.before_p90_deg>=0&&Number.isFinite(v.after_p90_deg)&&v.after_p90_deg>=0&&
+          v.after_p90_deg<=Math.min(.70,Math.max(.35,v.before_p90_deg+.15));
+      })],
       ["OFF_PLANE_REVIEW",()=>!geometryPlan||q?.off_plane_geometry_review_required===true],
       ["SOURCE_QUAD",()=>!geometryPlan||q?.source_quad_norm?.length===4],
       ["FULL_EXTENT_OR_BORDER",()=>!geometryPlan||(Number.isFinite(q?.invalid_border_fraction)&&q.invalid_border_fraction>=0&&(q.invalid_border_fraction<=.001||fullExtentProof(q)))],
