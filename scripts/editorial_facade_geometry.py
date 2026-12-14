@@ -452,7 +452,10 @@ def final_frontal_lock(rgb16, source_analysis, correction, auto_perspective, aut
         output_quad=(cv2.perspectiveTransform(q,matrix).reshape(4,2)/[width-1,height-1]).tolist()
     from editorial_auto_perspective_analysis import analyze
     analysis=analyze(rgb16,valid_mask)
-    axes=review_frontal_bands(analysis,width,height,output_quad)
+    # An inferred line-grid quad is not a verified full facade boundary.
+    # Do not silently exclude roof/base evidence outside that grid.
+    bands_quad=None if explicit and correction.get("anchor_mode")=="AUTO_FRONT" else output_quad
+    axes=review_frontal_bands(analysis,width,height,bands_quad)
     distortion=review_projective_deformation(matrix,width,height,source_quad)
     warnings=[]
     if axes["status"]=="WARNING":warnings.append("REGIONAL_HORIZONTAL_RESIDUAL")
