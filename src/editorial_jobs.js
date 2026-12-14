@@ -563,6 +563,7 @@ function processingSummary(job,a){
   const front=p.frontality_review||{},regional=q.final_frontal_review||{};
   const partial=front.status==="HOLD"||regional.status==="WARNING";
   const perspectiveStatus=inherited?"PRESERVED":(explicit||p.status==="APPLIED")?(partial?"PARTIAL":"APPLIED"):
+    partial&&p.status==="NO_CHANGE_NEEDED"?"PARTIAL":
     adaptive?.status==="PROTECTED"?"PRESERVED":p.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":p.status==="HOLD"?"UNCONFIRMED":"NOT_PERFORMED";
   add("perspective","Перспектива",perspectiveStatus,inherited?"Без изменения ракурса":
     partial?"Не все геометрические критерии подтверждены":explain(p.reason,perspectiveStatus==="UNCONFIRMED"?"Безопасная трансформация не подтверждена":intent==="ANGLE"?"Глубинная перспектива сохранена":""));
@@ -586,7 +587,7 @@ function processingSummary(job,a){
   const incomplete=rows.some(x=>x.status==="UNCONFIRMED"||x.status==="PARTIAL");
   return {policy:"TECH_STAGE_REPORT_V1",processing_complete:true,
           quality:hold?"GEOMETRY_REVIEW_REQUIRED":incomplete?"REVIEW_REQUIRED":"VISUAL_REVIEW_REQUIRED",
-          geometry_confirmed:!hold&&["APPLIED","NO_CHANGE_NEEDED","PRESERVED"].includes(perspectiveStatus),
+          geometry_confirmed:!hold&&["APPLIED","NO_CHANGE_NEEDED"].includes(perspectiveStatus),
           attempts:adaptive?.attempts||[],rows};
 }
 
