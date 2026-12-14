@@ -276,3 +276,14 @@ test("completed but unresolved geometry uses a full progress bar and a separate 
  assert.match(html,/e\("intake-rework-action"\)\.hidden=data\.frontal_rework_available!==true/);
  assert.doesNotMatch(html,/\.qa-progress\{max-width:500px\}/);
 });
+
+
+test("geometry experience panel compares actual protected artifacts and does not approve the master",()=>{
+ for(const id of ["intake-experience","intake-experience-reference","intake-experience-image","intake-experience-attempts","intake-experience-history","intake-experience-feedback-history","intake-experience-save"])assert.ok(ids.includes(id),id);
+ assert.match(html,/base\+"\/job\/geometry-experience-preview\?job="/);
+ assert.match(html,/base\+"\/job\/geometry-experience-feedback\?job="/);
+ assert.match(html,/preview_sha256:a\.preview_sha256/);
+ assert.match(html,/function clearIntakeBuffer\(\)\{\s*resetExperience\(\)/);
+ assert.match(html,/local\.forEach\(URL\.revokeObjectURL\)/);
+ assert.match(html,/Мастер не утверждён этой оценкой/);
+});
