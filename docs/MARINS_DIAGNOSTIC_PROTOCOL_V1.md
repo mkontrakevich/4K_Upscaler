@@ -31,3 +31,18 @@ Historical records may omit this extension. Existing immutable
 `frontal_review_context` alongside source SHA-256, master SHA-256, revision,
 decision and structured feedback. No extra access rights, mutable approvals,
 automatic training or paid processing are granted by the extension.
+
+
+## Adaptive geometry and visible stage report
+
+Optional processor field `adaptive_geometry_review` records policy,
+max_attempts, actual attempt_count, selected_attempt, candidate profiles,
+scene hypotheses, vertical track count, measured tilt, solver decisions
+and residuals, primary-track cross-check and selection reasons. Every
+retry starts from the same post-optics image. A selected initial
+unchanged draft is not represented as a successful correction. The
+owner-only status API exposes `processing_summary` with operation-specific
+statuses and human-readable reasons; progress and quality are separate.
+Records produced by older processors without retry history must not
+claim retries were executed. Existing checksummed diagnostic archives
+remain the forensic source; the visible report does not replace them.

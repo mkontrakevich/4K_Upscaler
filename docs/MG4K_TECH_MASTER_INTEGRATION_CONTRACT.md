@@ -180,3 +180,37 @@ backed by an explicit measured acceptance ledger.
   frontal review with human decisions. This is a labelled observation archive,
   not automatic retraining, and not a cross-project search/index service.
 - Actual facade and known-dimension visual acceptance remain required.
+
+
+## Adaptive TECH MASTER — 2026-12-14
+
+- Initial automatic geometry processing uses at most three candidate analyses:
+  STANDARD, SHADOW_DETAIL and LONG_STRUCTURAL_LINES. Additional profiles use
+  analysis-only luminance/contrast and detector parameters. All spatial
+  candidates start from the same post-optics pixels; no cumulative warps,
+  no generated detail, no HDR fusion.
+- Retry on unsafe, inconclusive or partially corrected geometry where eligible.
+  Protect declared non-architectural scenes. If frontal intent was not
+  confirmed, additional candidates may not force frontal rectification.
+  Existing solver safety/QA limits are not relaxed.
+- Select the first candidate that passes existing solver checks and an
+  additional cross-check against the primary set of at least six distributed
+  independent vertical tracks. Require median residual <= 0.65 degrees and
+  at least 30% improvement, with no material p90 deterioration. If a
+  previous partial frontal result exists, do not replace it with a merely
+  vertical-only or inferior result. If no candidate passes, preserve the
+  previous safe result and explain why. An independent physical scene
+  classification or guaranteed recovery is not inferred from these profiles.
+- Publish a visible per-operation report: source integrity, RAW development,
+  lens correction, chromatic aberration, vignette, scene, verticals,
+  perspective, retry outcome, light, color, TIFF, Canvas Fill, visual review.
+  Workflow progress is completion, not a quality grade. A geometrically
+  unconfirmed but valid TIFF is a draft available for review/download, not a
+  verified final master or a grant of MG4K handoff. Preserve all existing
+  authorization, visual review and generation gates.
+- Do not display a frontal rework control for ANGLE or UNKNOWN. On a
+  supported perspective shot, reprocess without forcing frontal alignment.
+- Control case DSC09818.ARW: historical measured 4.7187-degree tilt,
+  UNKNOWN classification, unstable VP, lens correction applied; 0 EV
+  additional photometric correction. A new real-image run and visual
+  acceptance are required; synthetic tests cannot establish actual recovery.

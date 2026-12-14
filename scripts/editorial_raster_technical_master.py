@@ -125,6 +125,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
     auto_geometry = None
     auto_perspective = None
     auto_photometry = None
+    adaptive_geometry = None
 
     # Initial TECH MASTER is an active technical-development pipeline:
     # verified optics -> camera geometry -> neutral exposure/color.
@@ -181,13 +182,12 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         # Explicit facade correction below must not warp an already padded raster.
         post_roll_analysis=scene_analysis
         try:
-            from editorial_auto_vertical_perspective import apply as auto_vertical
             if automatic_front:
                 auto_perspective={"status":"HOLD","reason":"EXPLICIT_FACADE_SINGLE_WARP"}
             else:
-                rgb16, auto_perspective = auto_vertical(rgb16, post_roll_analysis, semantic_advice=semantic_advice)
-                if auto_perspective.get("status")!="APPLIED" and (auto_perspective.get("frontality_review") or {}).get("status")!="HOLD":
-                    rgb16,auto_geometry=auto_roll(rgb16,scene_analysis)
+                from editorial_adaptive_geometry import run as adaptive_run
+                rgb16,auto_perspective,auto_geometry,adaptive_geometry=adaptive_run(
+                    rgb16,post_roll_analysis,semantic_advice,report)
         except Exception as error:
             auto_perspective = {
                 "schema":1, "engine":"AUTO_VERTICAL_PERSPECTIVE_V1", "status":"HOLD",
@@ -327,6 +327,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         "auto_optics_correction": auto_optics,
         "final_plumb_line_review":final_plumb,
         "final_frontal_review":final_front,
+        "adaptive_geometry_review":adaptive_geometry,
         "auto_geometry_analysis": scene_analysis,
         "auto_geometry_analysis_status": scene_analysis["status"],
         "auto_geometry_correction": auto_geometry,
