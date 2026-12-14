@@ -367,6 +367,9 @@ function measuredGeometryHold(q){
   const intent=a?.scene?.intent;
   // Strong distributed evidence of residual tilt must not be hidden by UNKNOWN scene classification.
   const uncorrected=q.auto_geometry_correction?.status!=="APPLIED"&&vp?.status!=="APPLIED";
+  if(uncorrected&&vp?.status==="HOLD"&&q.auto_geometry_correction?.status==="HOLD"&&
+      (a?.vertical_track_count||0)>=6&&v?.spatial_x_span>=.30&&v?.spatial_y_span>=.25&&
+      Number.isFinite(v?.median_tilt_deg)&&Math.abs(v.median_tilt_deg)>=.55)return true;
   if(uncorrected&&a?.evidence_ensemble&&
       (a.vertical_track_count||0)>=6&&v?.spatial_x_span>=.30&&v?.spatial_y_span>=.25&&
       ((v?.status==="CANDIDATE_FOR_VALIDATION"&&Math.abs(v.median_tilt_deg)>=.55)||
@@ -385,6 +388,8 @@ function geometryHoldReason(q){
 }
 // The pre-roll scene label is not authoritative after projective correction.
 function effectiveGeometryIntent(q){
+  const semantic=q?.auto_geometry_analysis?.semantic_advice;
+  if(semantic?.mode==="PRESERVE_DEPTH")return semantic.type==="ANGLE"||["AXIAL_INTERIOR","PERSPECTIVE_INTERIOR"].includes(semantic.type)?"ANGLE":"UNKNOWN";
   const before=q?.auto_geometry_analysis?.scene?.intent||"UNKNOWN";
   const pitch=q?.auto_vertical_perspective_correction;
   const after=pitch?.status==="APPLIED"?pitch.frontality_review?.intent:null;
@@ -505,6 +510,30 @@ async function geometryFeedback(env,job){
   const value=obj?await obj.json().catch(()=>null):null;
   return value?.source_sha256===job.source_sha256&&value.owner_session_id===job.owner_session_id&&FRONT_FEEDBACK.has(value.label)?value:null;
 }
+function stageResults(q){
+  if(!q)return null;
+  const checks=q.qa_checks||{},a=q.auto_geometry_analysis||{},p=q.auto_vertical_perspective_correction||{},r=q.auto_geometry_correction||{},ph=q.auto_photometric_correction||{},o=q.auto_optics_correction||{};
+  const stage=(id,status,reason=null,value=null)=>({id,status:status||"NOT_PERFORMED",reason,value});
+  const spatial=q.correction?.perspective_corrected===true;
+  const vertical=spatial||p.status==="APPLIED"||r.status==="APPLIED"?"APPLIED":p.status==="NO_CHANGE_NEEDED"||r.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":p.status==="HOLD"||r.status==="HOLD"?"HOLD":"NOT_PERFORMED";
+  const tilt=vertical==="APPLIED"?(p.vertical_residual_after_deg??r.vertical_residual_after_deg??null):(a.verticals?.median_tilt_deg??null);
+  return [
+    stage("source",checks.SOURCE_SHA256==="PASS"?"VERIFIED":"UNVERIFIED"),
+    stage("raw",q.source_kind==="CAMERA_RAW"?(checks.RAW_CAMERA_WB_APPLIED==="PASS"?"APPLIED":"HOLD"):"NOT_APPLICABLE"),
+    stage("optics",o.distortion?.status,o.distortion?.reason),
+    stage("aberration",o.chromatic_aberration?.status,o.chromatic_aberration?.reason),
+    stage("vignette",o.vignetting?.status,o.vignetting?.reason),
+    stage("scene",effectiveGeometryIntent(q)==="UNKNOWN"?"UNVERIFIED":"MEASURED",effectiveGeometryIntent(q),a.scene?.confidence??null),
+    stage("retry",q.geometry_retry?.status||"NOT_RECORDED",q.geometry_retry?.retry?.perspective_reason||q.geometry_retry?.reason,q.geometry_retry?.attempts??null),
+    stage("vertical",vertical,p.reason||r.reason,tilt),
+    stage("perspective",spatial?"APPLIED":p.status,p.reason),
+    stage("frontal",q.final_frontal_review?.status||"NOT_RECORDED"),
+    stage("range",ph.evidence?.exposure_analysis?.status||"NOT_PERFORMED"),
+    stage("exposure",ph.exposure_status,ph.exposure_reason,ph.exposure_ev??null),
+    stage("color",ph.color_status,ph.color_reason,ph.gain_rgb??null),
+    stage("tiff",checks.TIFF_READBACK==="PASS"&&checks.BIT_DEPTH_16==="PASS"?"VERIFIED":"UNVERIFIED")
+  ];
+}
 function state(job,a) {
   // The producer may finish its work before the receiver verifies its R2 proof.
   // Never display "awaiting human QA" until the strict technical gate actually passes.
@@ -518,6 +547,8 @@ function state(job,a) {
     root_job_id:job.root_job_id||job.job_id,
     source_sha256:job.source_sha256,source_bytes:job.source_bytes,
     source_verification:sourceVerification(job,a),
+    geometry_retry:a.q?.geometry_retry||null,
+    stage_results:stageResults(a.q),
     automatic_geometry_analysis:a.q?.auto_geometry_analysis?{
       status:a.q.auto_geometry_analysis.status,
       intent:effectiveGeometryIntent(a.q),
@@ -569,7 +600,7 @@ function state(job,a) {
     message:a.q?.final_plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED"||a.q?.auto_optics_correction?.plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED"?"Обнаружена остаточная кривизна архитектурных линий. Мастер не допускается к утверждению.":
     a.d?.decision==="REWORK_REQUESTED"?
       "Мастер возвращён на доработку. Для фронтального фасада запустите автоисправление перспективы либо укажите 4 угла; для света и цвета доступен отдельный корректор.":
-      measuredGeometryHold(a.q)?"Геометрия требует доработки: автоматическая коррекция не подтвердила обе оси.":
+      measuredGeometryHold(a.q)?"Обработка завершена с предупреждением: геометрия не подтверждена. Доступен черновик.":
       a.q&&job.geometry_retry_reference_sha256===a.q.master_sha256?"Повторная коррекция не изменила мастер. Нового подтверждённого геометрического преобразования нет; проверьте остаточный дефект.":
       a.q?"Технический мастер готов; требуется визуальное утверждение QA.":
       qaIntegrityHold?"HOLD: технический TIFF сохранён, но проверка целостности не подтверждена. Откройте диагностику задания.":
