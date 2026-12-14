@@ -418,6 +418,20 @@
         
       </figure>
       </div>
+      <section id="intake-draft-panel" class="source-state" hidden aria-label="Черновик без утверждения">
+        <strong>Черновик для просмотра</strong>
+        <p id="intake-draft-summary">Геометрия не утверждена. Не используйте для финальной передачи.</p>
+        <button class="btn mutebtn" id="intake-draft-download" type="button">Скачать черновой TIFF</button>
+        <label for="intake-draft-label">Замечание к горизонталям фронтального фасада</label>
+        <select id="intake-draft-label">
+          <option value="">Не выбрано</option>
+          <option value="UPPER_RIGHT_DOWN">Верхние линии опускаются вправо</option>
+          <option value="UPPER_LEFT_DOWN">Верхние линии опускаются влево</option>
+          <option value="UPPER_RESIDUAL">Верх и низ выровнены неодинаково</option>
+        </select>
+        <button class="btn mutebtn" id="intake-draft-feedback" type="button" disabled>Сохранить замечание для следующей коррекции</button>
+        <p id="intake-draft-notice" role="status"></p>
+      </section>
       <section id="intake-geometry-hold" class="source-state" data-phase="error" hidden role="status">
         <strong>Геометрия требует исправления</strong>
         <p id="intake-geometry-hold-reason"></p>
@@ -985,6 +999,18 @@ function updateIntakeActions(){
  e("intake-reject").hidden=data.can_rework!==true;
  e("intake-reject").textContent=data.can_retry_rework?"Повторить доработку":"На доработку";
  renderGeometryHold(data);
+ const draft=data.draft_result, picker=e("intake-draft-label"), draftPanel=e("intake-draft-panel");
+ draftPanel.hidden=!draft;
+ if(draftPanel.dataset.job!==(data.job_id||"")){
+   draftPanel.dataset.job=data.job_id||"";
+   picker.value=data.geometry_feedback||"";
+   e("intake-draft-notice").textContent="";
+ }
+ e("intake-draft-download").disabled=!draft||intakeBusy;
+ e("intake-draft-feedback").disabled=!draft||intakeBusy||!picker.value;
+ e("intake-draft-summary").textContent=draft?.previous?
+   "Доступен черновик V"+draft.revision+" предыдущей версии. Новая коррекция не завершилась. Не для финальной передачи.":
+   "Геометрия не утверждена. Маска остаётся незаполненной, если в кадре есть пустые области.";
  e("intake-process").disabled=intakeBusy||data.can_start_processing!==true||
    intakeStagePreviewFor!==data.job_id;
  e("intake-process").hidden=data.can_start_processing!==true||intakeStagePreviewFor!==data.job_id;
@@ -1184,10 +1210,11 @@ function renderTechnicalProgress(data){
  const running=["QUEUED","PROCESSING","UPLOADING","TECHNICAL_QA_PENDING"].includes(data.status);
  const failed=["HOLD","FAILED","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(data.status);
  const finished=!!data.technical_master_ready&&!failed;
+ const draftIsResult=!!data.draft_result&&!pending&&failed;
  const bar=e("intake-progress"),line=e("intake-live-stage"),out=e("intake-live-percent");
  const stages={revision_queued:"В очереди",queued:"В очереди",technical_dispatch:"Подготовка",source_receive:"Получение оригинала",waiting_for_processing_slot:"Ожидание процессора",technical_master:"Техническая обработка",source_decode:"Чтение оригинала",optics_correction:"Оптика",geometry_analysis:"Анализ геометрии",geometry_correction:"Коррекция геометрии",photometric_correction:"Свет и цвет",requested_correction:"Исправление замечаний",master_encoding:"Создание мастера",master_verification:"Проверка результата",master_storage:"Сохранение результата",technical_qa_ready:"Готово"};
  let label=pending?"Доработка V"+(revision+1)+" · отправка замечаний":
- (revision>1?"Доработка V"+revision+" · ":"")+(failed?"Остановлено":finished?"Готово":stages[data.stage]||"Обработка");
+ (revision>1?"Доработка V"+revision+" · ":"")+(draftIsResult?"Черновик доступен · геометрия не утверждена":failed?"Остановлено":finished?"Готово":stages[data.stage]||"Обработка");
  let progress=pending?null:finished?100:running&&Number.isFinite(data.progress)?Math.max(0,Math.min(99,data.progress)):null;
  let visible=pending||running||finished||failed,canvasFailed=false;
  const canvas=data.canvas_fill;
@@ -1684,6 +1711,33 @@ async function intakeDecision(decision){
  }catch(err){e("intake-message").textContent=String(err)}
  finally{intakeBusy=false}
 }
+async function draftAction(saveFeedback){
+ const id=intakeId,draft=intakeState?.draft_result;
+ if(!id||!draft||intakeBusy)return;
+ const notice=e("intake-draft-notice"),label=e("intake-draft-label").value;
+ if(saveFeedback&&!label)return;
+ intakeBusy=true;updateIntakeActions();
+ notice.textContent=saveFeedback?"Сохраняем замечание…":"Готовим черновой TIFF…";
+ try{
+  const path=saveFeedback?"geometry-feedback":"draft-download";
+  const request=saveFeedback?{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),
+    body:JSON.stringify({label,master_sha256:draft.sha256})}:{headers:sessionHeaders()};
+  const r=await fetch(base+"/job/"+path+"?job="+encodeURIComponent(id),{...request,cache:"no-store"});
+  if(!r.ok)throw Error("Проверьте состояние задачи и повторите.");
+  if(intakeId!==id)return;
+  if(saveFeedback)notice.textContent="Замечание сохранено. При следующей фронтальной коррекции верхние и нижние линии будут проверены отдельно.";
+  else{
+   const blob=await r.blob();if(blob.type!=="image/tiff")throw Error("Сервер не вернул TIFF.");
+   if(intakeId!==id)return;
+   const url=URL.createObjectURL(blob),a=document.createElement("a");
+   a.href=url;a.download="MG4K_ЧЕРНОВИК_V"+draft.revision+"_"+id+".tif";
+   document.body.append(a);a.click();a.remove();
+   setTimeout(()=>URL.revokeObjectURL(url),60000);
+   notice.textContent="Черновик передан браузеру для скачивания.";
+  }
+ }catch(err){if(intakeId===id)notice.textContent=String(err.message||err);}
+ finally{intakeBusy=false;updateIntakeActions();}
+}
 async function intakeDownload(){
  if(!intakeId)return;
  e("intake-download").disabled=true;
@@ -2049,6 +2103,9 @@ e("intake-next-revision-link").addEventListener("click",evt=>{
  }
 });
 e("intake-download").addEventListener("click",intakeDownload);
+e("intake-draft-download").addEventListener("click",()=>draftAction(false));
+e("intake-draft-feedback").addEventListener("click",()=>draftAction(true));
+e("intake-draft-label").addEventListener("change",updateIntakeActions);
 e("intake-handoff").addEventListener("click",intakeHandoff);
 e("intake-canvas-start").addEventListener("click",()=>launchCanvasFill());
 e("intake-canvas-regenerate").addEventListener("click",()=>launchCanvasFill(true));
