@@ -303,15 +303,19 @@ def route(handler,method:str)->bool:
         if action=="status":
             _json(handler,200,state if state else {"status":"NOT_FOUND","job_id":job_id})
             return True
+        if state.get("status") in ("READY","FAILED","HOLD"):
+            if action=="geometry-experience-checkpoint":
+                _send_file(handler,_path(job_id)/"technical"/"geometry-experience-checkpoint.json","application/json")
+                return True
+            if re.fullmatch(r"geometry-attempt-[0-3]",action):
+                _send_file(handler,_path(job_id)/"technical"/(action+".jpg"),"image/jpeg")
+                return True
         if state.get("status")!="READY":
             _json(handler,409,{"error":"technical_master_not_ready"})
             return True
         files={"master":("master16.tif","image/tiff"),"qa":("qa.json","application/json"),
                "preview":("fullres-preview.jpg","image/jpeg"),
                "source-preview":("source-preview.jpg","image/jpeg")}
-        if re.fullmatch(r"geometry-attempt-[0-3]",action):
-            _send_file(handler,_path(job_id)/"technical"/(action+".jpg"),"image/jpeg")
-            return True
         if action not in files:
             _json(handler,404,{"error":"editorial_action_not_found"})
             return True
