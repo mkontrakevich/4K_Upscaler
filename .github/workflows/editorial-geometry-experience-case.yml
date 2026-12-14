@@ -1,0 +1,66 @@
+name: TECH MASTER real geometry experience GEO-001
+on:
+  pull_request:
+    paths:
+      - 'scripts/editorial_adaptive_geometry.py'
+      - 'scripts/editorial_geometry_experience.py'
+      - 'scripts/editorial_geometry_regression_case.py'
+      - 'scripts/editorial_auto_perspective_analysis.py'
+      - 'scripts/editorial_auto_vertical_perspective.py'
+      - 'scripts/editorial_auto_roll_correction.py'
+      - 'scripts/editorial_auto_optics.py'
+      - 'scripts/editorial_facade_geometry.py'
+      - 'scripts/editorial_raster_technical_master.py'
+      - '.github/workflows/editorial-geometry-experience-case.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  geo-001:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install existing processor dependencies
+        run: |
+          npm ci || npm install
+          python -m pip install -r requirements.txt
+      - name: Retrieve protected immutable source and reference
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/geo-001/out
+          npx wrangler r2 object get "marins-tropicana-photo-originals/originals/DSC09818.ARW" --file /tmp/geo-001/DSC09818.ARW --remote
+          npx wrangler r2 object get "marins-tropicana-editorial-photo/tropicana-park/DSC09818/technical-v10/fullres-review-de64ae82d1ef3796.jpg" --file /tmp/geo-001/reference.jpg --remote
+      - name: Real RAW technical processing without paid generation
+        run: |
+          set -euo pipefail
+          python scripts/editorial_raster_technical_master.py --input /tmp/geo-001/DSC09818.ARW --out /tmp/geo-001/out --job-id 00000000-0000-4000-8000-000000000001 --source-sha256 1b4344f4b8ca629830254850fbcbaf2931c83c00a158ab87d84e5ee7722046d5 > /tmp/geo-001/processor.json
+          python scripts/editorial_geometry_regression_case.py --source /tmp/geo-001/DSC09818.ARW --reference /tmp/geo-001/reference.jpg --output /tmp/geo-001/out --commit "$GITHUB_SHA"
+      - name: Preserve diagnostic previews and report in private R2 only
+        if: always()
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          ROOT="marins-tropicana-editorial-photo/tropicana-park/geometry-regression/GEO-001/$GITHUB_SHA/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          shopt -s nullglob
+          for f in /tmp/geo-001/out/geometry-attempt-*.jpg; do
+            npx wrangler r2 object put "$ROOT/$(basename "$f")" --file "$f" --remote --content-type image/jpeg
+          done
+          for f in /tmp/geo-001/out/geometry-experience-checkpoint.json /tmp/geo-001/out/GEO-001-regression.json /tmp/geo-001/out/qa.json; do
+            if [[ -f "$f" ]]; then
+              npx wrangler r2 object put "$ROOT/$(basename "$f")" --file "$f" --remote --content-type application/json
+            fi
+          done
+          echo "Private diagnostic archive saved; no RAW, image or private report uploaded to public GitHub artifacts."
