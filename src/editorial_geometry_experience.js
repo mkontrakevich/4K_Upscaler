@@ -100,9 +100,16 @@ async function authorizedHistoryJob(env,job,id){
 async function previousRecords(env,job){
  const bucket=env.TROPICANA_EDITORIAL_R2;
  if(!shaOK(job.source_sha256)||typeof bucket.list!=="function")return [];
- const found=await bucket.list({prefix:prefix(job.source_sha256),limit:100});
+ const objects=[];
+ let cursor;
+ for(let page=0;page<3;page++){
+  const found=await bucket.list({prefix:prefix(job.source_sha256),limit:100,...(cursor?{cursor}:{})});
+  objects.push(...(found.objects||[]));
+  if(!found.truncated||!found.cursor)break;
+  cursor=found.cursor;
+ }
  const result=[];
- for(const obj of found.objects||[]){
+ for(const obj of objects){
   const id=obj.key.slice(prefix(job.source_sha256).length,-5);
   const other=await authorizedHistoryJob(env,job,id);
   if(!other)continue;
@@ -136,6 +143,7 @@ export async function geometryHistoryHint(env,job){
 }
 export async function geometryExperienceStatus(env,job){
  const record=await readRecord(env,job);
+ const feedback=await experienceFeedback(env,job);
  const previous=(await previousRecords(env,job)).slice(0,12).map(({record:r,decision:d})=>({
   job_id:r.job_id,revision_num:r.revision_num,captured_at:r.captured_at,status:r.status,
   technical_version:r.technical_version,selected_profile:r.attempts.find(a=>a.attempt_number===r.selected_attempt)?.profile||null,
@@ -143,7 +151,7 @@ export async function geometryExperienceStatus(env,job){
   selected_residual_deg:r.attempts.find(a=>a.attempt_number===r.selected_attempt)?.residual_deg??null,
   note:d?.note||null}));
  if(!record&&!previous.length)return null;
- return {current:record,previous,
+ return {current:record,previous,feedback,
   comparison_warning:previous.some(p=>p.decision==="APPROVED")&&record&&["UNCONFIRMED","PARTIAL"].includes(record.status)?
    "PREVIOUS_APPROVED_CURRENT_UNCONFIRMED":null};
 }
@@ -155,4 +163,40 @@ export async function geometryExperiencePreview(env,job,n){
  if(!available||!candidateArtifactValid(a,job,n))return null;
  const o=await env.TROPICANA_EDITORIAL_R2.get(artifactKey(job.job_id,n));
  return headValid(o,job,n,a)?o:null;
+}
+
+
+export async function recordGeometryExperienceFeedback(env,job,input){
+ const n=input?.attempt_number;
+ if(!Number.isInteger(n)||n<1||n>3||!["REFERENCE_GOOD","REJECTED","UNCERTAIN"].includes(input?.assessment)||
+  typeof input.note!=="string"||input.note.trim().length<3||input.note.trim().length>1000)return null;
+ const r=await readRecord(env,job);
+ const a=r?.attempts.find(t=>t.attempt_number===n);
+ if(!a?.artifact_available||a.artifact?.sha256!==input.preview_sha256||
+  !await geometryExperiencePreview(env,job,n))return null;
+ const event={policy:"GEOMETRY_EXPERIENCE_FEEDBACK_V1",event_id:crypto.randomUUID(),
+   job_id:job.job_id,source_sha256:job.source_sha256,attempt_number:n,preview_sha256:a.artifact.sha256,
+   assessment:input.assessment,note:input.note.trim(),at:new Date().toISOString(),
+   effect:"REFERENCE_ONLY_NO_APPROVAL_OR_HANDOFF"};
+ const bytes=new TextEncoder().encode(JSON.stringify(event));
+ const digest=await crypto.subtle.digest("SHA-256",bytes);
+ const saved=await env.TROPICANA_EDITORIAL_R2.put(root(job.job_id)+"diagnostics/geometry-experience-feedback/"+event.event_id+".json",
+   bytes,{...jsonOptions,sha256:digest,customMetadata:{sha256:hex(digest),source_sha256:job.source_sha256,job_id:job.job_id}});
+ return saved?event:null;
+}
+async function experienceFeedback(env,job){
+ const bucket=env.TROPICANA_EDITORIAL_R2;
+ if(typeof bucket.list!=="function")return [];
+ const p=root(job.job_id)+"diagnostics/geometry-experience-feedback/";
+ const objects=await bucket.list({prefix:p,limit:100});
+ const result=[];
+ for(const item of objects.objects||[]){
+  const o=await bucket.get(item.key);if(!o||o.size>8192)continue;
+  const bytes=await o.arrayBuffer();
+  const sha=hex(await crypto.subtle.digest("SHA-256",bytes));
+  if(!o.checksums?.sha256||hex(o.checksums.sha256)!==sha||o.customMetadata?.sha256!==sha)continue;
+  let event;try{event=JSON.parse(new TextDecoder().decode(bytes))}catch{continue}
+  if(event?.job_id===job.job_id&&event.source_sha256===job.source_sha256&&event.policy==="GEOMETRY_EXPERIENCE_FEEDBACK_V1")result.push(event);
+ }
+ return result.sort((a,b)=>a.at.localeCompare(b.at)).slice(-30);
 }
