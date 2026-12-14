@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createEditorialIntakeJob,editorialJobApi,verifyEditorialArtisticInput} from "../src/editorial_jobs.js";
+import {persistGeometryExperience,geometryHistoryHint,geometryExperienceStatus} from "../src/editorial_geometry_experience.js";
 
 function mockR2(){
  const map=new Map();
@@ -20,6 +21,7 @@ function mockR2(){
      return {key,size:bytes.length};
    },
    async delete(keys){for(const key of Array.isArray(keys)?keys:[keys])map.delete(key)},
+   async list({prefix="",limit=100,cursor}={}){const keys=[...map.keys()].filter(k=>k.startsWith(prefix)).sort();const start=Number(cursor||0),next=start+limit;return {objects:keys.slice(start,next).map(key=>({key})),truncated:next<keys.length,cursor:next<keys.length?String(next):undefined}},
    async head(key){const obj=map.get(key);return obj?{size:obj.bytes.length,httpMetadata:obj.httpMetadata,customMetadata:obj.customMetadata,checksums:obj.checksums}:null},
    async get(key,opts={}){const obj=map.get(key);if(!obj)return null;
      const part=opts.range?obj.bytes.subarray(opts.range.offset||0,(opts.range.offset||0)+(opts.range.length||obj.bytes.length)):obj.bytes;
@@ -1346,4 +1348,73 @@ test("low-confidence night RAW with strong residual tilt is a downloadable draft
  assert.equal(rows.retry.status,"MEASURED");
  assert.equal(s.processing_summary.attempts.length,3);
  assert.equal(rows.master.status,"APPLIED");
+});
+
+
+test("source-indexed geometry experience keeps real rejected preview, checksum, owner and immutable feedback",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ const root="tropicana-park/editorial-jobs/"+job.job_id+"/";
+ const proof=await (await h.r2.get(root+"technical/qa.json")).json();
+ const image=Uint8Array.from([255,216,255,217]);
+ const digest=[...new Uint8Array(await crypto.subtle.digest("SHA-256",image))].map(x=>x.toString(16).padStart(2,"0")).join("");
+ const artifact={sha256:digest,bytes:image.length,width:640,height:480,native_width:640,native_height:480,source_sha256:job.source_sha256,kind:"ACTUAL_SOLVER_OUTPUT_PREVIEW"};
+ const qa={...proof,geometry_experience:{policy:"GEOMETRY_EXPERIENCE_V1",source_sha256:job.source_sha256,coordinate_basis:"POST_OPTICS_PRE_WARP",native_dimensions:[640,480],optics_proof_sha256:"d".repeat(64),reference:{...artifact,kind:"POST_OPTICS_REFERENCE_PREVIEW"}},
+  adaptive_geometry_review:{policy:"ADAPTIVE_GEOMETRY_V2",status:"UNCONFIRMED",selected_attempt:1,attempts:[
+   {attempt_number:1,profile:"STANDARD",rendered_candidate:false,selected_for_output:true},
+   {attempt_number:2,profile:"SHADOW_DETAIL",rendered_candidate:true,selection:"PRIMARY_TRACK_QA_UNCONFIRMED",artifact}]}};
+ const preview=async()=>new Response(image,{headers:{"content-type":"image/jpeg","content-length":String(image.length)}});
+ assert.equal(await persistGeometryExperience(h.env,job.job_id,job,qa,preview),true);
+ assert.equal(await persistGeometryExperience(h.env,job.job_id,job,qa,()=>{throw Error("must not overwrite")}),true);
+ const uri="/api/editorial/job/geometry-experience?job="+job.job_id;
+ assert.equal((await h.call(uri,"GET",undefined,false)).status,404);
+ const history=await(await h.call(uri)).json();
+ assert.equal(history.current.reference.available,true);
+ assert.equal(history.current.attempts[0].artifact_available,false);
+ assert.equal(history.current.attempts[1].artifact_available,true);
+ assert.equal(history.current.trust,"UNVERIFIED_PROCESSOR_MEASUREMENTS");
+ const view="/api/editorial/job/geometry-experience-preview?job="+job.job_id+"&attempt=2";
+ assert.equal((await h.call(view,"GET",undefined,false)).status,404);
+ assert.deepEqual(new Uint8Array(await(await h.call(view)).arrayBuffer()),image);
+ assert.equal((await h.call(view.replace("attempt=2","attempt=1"))).status,404);
+ const feedback="/api/editorial/job/geometry-experience-feedback?job="+job.job_id;
+ const assessment={attempt_number:2,preview_sha256:digest,assessment:"REFERENCE_GOOD",note:"Вертикали выглядят лучше"};
+ assert.equal((await h.call(feedback,"POST",assessment,false)).status,404);
+ assert.equal((await h.call(feedback,"POST",{...assessment,preview_sha256:"f".repeat(64)})).status,422);
+ assert.equal((await h.call(feedback,"POST",assessment)).status,201);
+ assert.equal((await h.call(feedback,"POST",{...assessment,assessment:"UNCERTAIN",note:"Проверить перила"})).status,201);
+ assert.equal((await(await h.call(uri)).json()).feedback.length,2);
+ assert.equal(await h.r2.get(root+"technical/decision.json"),null);
+ assert.equal(await geometryHistoryHint(h.env,await intake(h)),null);
+ const other=await createEditorialIntakeJob(h.env,{id:"another-owner"},{filename:"same.jpg",mime:"image/jpeg",source_key:job.source_key,source_sha256:job.source_sha256,bytes:job.source_bytes});
+ assert.equal(await geometryExperienceStatus(h.env,other),null);
+ const saved=h.r2.map.get(root+"diagnostics/geometry-attempt-2.jpg");
+ saved.checksums={sha256:new Uint8Array(32).buffer};
+ assert.equal((await h.call(view)).status,404);
+ assert.equal((await h.call(feedback,"POST",assessment)).status,422);
+});
+
+test("only owner-approved same-source verified technical experience prioritizes a detector",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ const root="tropicana-park/editorial-jobs/"+job.job_id+"/";
+ const proof=await(await h.r2.get(root+"technical/qa.json")).json();
+ proof.generative_processing=false;
+ await h.r2.put(root+"technical/qa.json",JSON.stringify(proof));
+ const image=Uint8Array.from([255,216,255,217]);
+ const digest=[...new Uint8Array(await crypto.subtle.digest("SHA-256",image))].map(x=>x.toString(16).padStart(2,"0")).join("");
+ const artifact={sha256:digest,bytes:4,width:640,height:480,source_sha256:job.source_sha256,kind:"ACTUAL_SOLVER_OUTPUT_PREVIEW"};
+ const qa={...proof,geometry_experience:{policy:"GEOMETRY_EXPERIENCE_V1",source_sha256:job.source_sha256,coordinate_basis:"POST_OPTICS_PRE_WARP",native_dimensions:[640,480],optics_proof_sha256:"d".repeat(64)},
+ adaptive_geometry_review:{status:"APPLIED",selected_attempt:2,attempts:[{attempt_number:1,profile:"STANDARD",rendered_candidate:false},
+ {attempt_number:2,profile:"LONG_STRUCTURAL_LINES",rendered_candidate:true,artifact}]}};
+ await persistGeometryExperience(h.env,job.job_id,job,qa,async()=>new Response(image,{headers:{"content-type":"image/jpeg","content-length":"4"}}));
+ const next=await intake(h);
+ assert.equal(await geometryHistoryHint(h.env,next),null);
+ // Use the ordinary authenticated final-decision endpoint and existing gates.
+ assert.equal((await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS})).status,200);
+ const hint=await geometryHistoryHint(h.env,next);
+ assert.equal(hint.profile,"LONG_STRUCTURAL_LINES");
+ assert.equal(hint.source_sha256,job.source_sha256);
+ assert.equal(hint.optics_proof_sha256,"d".repeat(64));
+ assert.equal(hint.homography,undefined);
+ const prev=await geometryExperienceStatus(h.env,next);
+ assert.equal(prev.previous[0].decision,"APPROVED");
 });
