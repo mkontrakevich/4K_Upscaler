@@ -31,3 +31,14 @@ Historical records may omit this extension. Existing immutable
 `frontal_review_context` alongside source SHA-256, master SHA-256, revision,
 decision and structured feedback. No extra access rights, mutable approvals,
 automatic training or paid processing are granted by the extension.
+
+
+## AUTO_GEOMETRY_RETRY_V1 extension
+
+Technical measurements optionally include geometry_retry with primary and
+alternate scene/vertical observations, solver status/reason, attempt count
+(0 or 1), selected pass and result. Historical measurements lacking this
+field are not assumed to have run a retry. The owner-visible stage_results
+projection is derived from the verified technical record, never substitutes
+for approval, and labels unavailable evidence separately. A measured
+unresolved tilt is not hidden by UNKNOWN scene classification.
