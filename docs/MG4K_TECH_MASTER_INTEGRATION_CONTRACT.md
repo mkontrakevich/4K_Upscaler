@@ -214,3 +214,62 @@ backed by an explicit measured acceptance ledger.
   UNKNOWN classification, unstable VP, lens correction applied; 0 EV
   additional photometric correction. A new real-image run and visual
   acceptance are required; synthetic tests cannot establish actual recovery.
+
+
+## Mandatory geometry experience ledger — 2026-12-14
+
+Owner requirement: every successful and unsuccessful processing experience
+must become a durable, source-bound case; do not repeat known failures or
+lose working solutions after an engine change. Implementation tracked in
+[#125](https://github.com/mkontrakevich/4K_Upscaler/issues/125).
+
+**Required release behavior (implementation pending):**
+
+1. Retain the actual preview of every rendered candidate, including rejected
+   candidates, and record when a failed solver produced no image. Bind each
+   attempt to source SHA-256, revision, engine commit, optical profile and
+   coordinate basis, detector, matrix, validity mask evidence, candidate
+   dimensions, checksums, measured tracks, before/after metrics and reason.
+   Private owner-only comparison; do not confuse draft with final master.
+2. Keep an append-only case ledger: previous result, successful technique or
+   failure, verified cause or hypothesis, correction, user decision,
+   regression fixture and outcome of the next test. Compare new and previous
+   revisions for the same source hash before acceptance. A failure is an
+   input to diagnosis, not automatic permission to relax the QA threshold.
+3. Learn transferable structural rules and validated detector improvements,
+   not universal per-photo homographies. Reuse an existing source-specific
+   matrix only with verified matching optical/coordinate basis, full-extent
+   policy and new measured/visual QA. Preserve earlier records and rollback
+   references. Human decisions do not by themselves constitute model training.
+4. Regression cases must include the actual difficult source when available
+   under private authorized access; synthetic fixtures supplement, not
+   replace, real-image visual acceptance. No automatic training, new
+   generative processing, paid activity or final handoff implied by logging.
+
+### Regression case GEO-001 — DSC09818.ARW
+
+Original SHA-256:
+`1b4344f4b8ca629830254850fbcbaf2931c83c00a158ab87d84e5ee7722046d5`.
+
+- Historical R2 evidence: `tropicana-park/DSC09818/optically_locked_geometry_QA.json`
+  (2026-11-08) records PASS against approved RAW PerspectiveLock V3, SIFT+USAC_MAGSAC
+  732/771, natural rail convergence preserved. V10 QA and full-resolution
+  preview (2026-11-09) retain a single-RAW NO HDR corrected master and matrix.
+  V10 human acceptance remains pending. Earlier crop (6536×4360) and
+  third-party optical basis must not be blindly substituted for the current
+  full-extent 7028×4688 workflow.
+- Current production #124, job `469a1fca-d447-4f4b-bcdd-328d1ec35e01`, revision 2:
+  STANDARD 4.7187° HOLD; SHADOW_DETAIL 4.7839° HOLD; LONG_STRUCTURAL_LINES
+  4.735° with solver residual -0.0424°, rejected by primary-track check
+  (60 tracks; median absolute angle 6.0860° → 8.1918°, p90 16.5509° →
+  16.8313°). Actual discarded image and matrix were not retained.
+- Source code explains a measurement-population discrepancy:
+  `vertical_track_count` measures `_vertical_tracks(verts)` (10 tracks),
+  whereas `vertical_candidate_lines` includes `_vertical_tracks(verts+rescue)`.
+  Adaptive QA uses the broader pool. The discrepancy is verified; the claim
+  that unwanted depth/diagonal/reflection lines caused rejection remains a
+  hypothesis requiring inspection of real candidate and tracks.
+- Acceptance: preserve and show real candidate, compare against historical
+  reference, validate structural verticals separately from other lines,
+  retain safe depth/extent and no-HDR/no-generation guarantees; record
+  visual acceptance and regression outcome. Current status: OPEN.
