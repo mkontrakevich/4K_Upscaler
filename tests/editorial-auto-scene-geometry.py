@@ -166,3 +166,47 @@ with tempfile.TemporaryDirectory() as directory:
     assert q["HDR_applied"] is False
     assert hashlib.sha256(source.read_bytes()).hexdigest()==digest
 print("SEMANTIC_MAIN_PLANE_AND_PROTECTED_COMPOSITION_PASS")
+
+
+# Adaptive retry contract: profiles are analysis-only and bounded.
+from editorial_adaptive_geometry import run as adaptive_run, _matched_verticals
+from unittest.mock import patch
+sample=tilted.astype(np.uint16)*257
+snapshot=sample.copy()
+for profile in ("SHADOW_DETAIL","LONG_STRUCTURAL_LINES"):
+    observed=analyze(sample,profile=profile)
+    assert observed["analysis_proxy"]["profile"]==profile
+    assert observed["analysis_proxy"]["source_pixels_modified"] is False
+    assert np.array_equal(sample,snapshot)
+
+# Known projective shear: independent primary tracks must improve, not just
+# the newly detected subset. Mock solver only to exercise orchestration.
+tracks=[]
+for x in np.linspace(.10,.85,9):
+    tracks.append({"xyxy_norm":[float(x),.1,float(x+.04),.9]})
+primary={"status":"OBSERVATION_ONLY","scene":{"intent":"UNKNOWN","confidence":.69},
+         "vertical_candidate_lines":tracks,"vertical_track_count":9,
+         "verticals":{"status":"HOLD","median_tilt_deg":3.0}}
+matrix=np.array([[1.,-.05*w/h,0.],[0.,1.,0.],[0.,0.,1.]])
+assert _matched_verticals(primary,matrix,w,h)["passed"]
+assert not _matched_verticals(primary,np.eye(3),w,h)["passed"]
+hold={"status":"HOLD","reason":"VERTICAL_VP_UNSTABLE"}
+accepted={"status":"APPLIED","homography":matrix.tolist(),"vertical_residual_after_deg":.1}
+stages=[]
+def solve_for_retry(im,obs,semantic_advice=None):
+    if obs is primary:return im,hold
+    assert semantic_advice["mode"]=="PRESERVE_DEPTH"
+    return im.copy(),accepted
+with patch("editorial_auto_vertical_perspective.apply",side_effect=solve_for_retry),patch("editorial_auto_roll_correction.apply",return_value=(sample,hold)),patch("editorial_auto_perspective_analysis.analyze",return_value=primary.copy()):
+    out,p,r,log=adaptive_run(sample,primary,report=lambda stage,percent:stages.append((stage,percent)))
+assert log["attempt_count"]==2 and log["selected_attempt"]==2 and log["status"]=="APPLIED",log
+assert stages==[("geometry_retry_1",60)]
+assert log["attempts"][1]["independent_primary_track_QA"]["passed"]
+with patch("editorial_auto_vertical_perspective.apply",return_value=(sample,hold)),patch("editorial_auto_roll_correction.apply",return_value=(sample,hold)),patch("editorial_auto_perspective_analysis.analyze",return_value=primary.copy()):
+    out,p,r,log=adaptive_run(sample,primary)
+assert log["attempt_count"]==3 and log["status"]=="UNCONFIRMED" and log["selected_attempt"]==1
+assert np.array_equal(out,snapshot) and np.array_equal(sample,snapshot)
+with patch("editorial_auto_vertical_perspective.apply",return_value=(sample,hold)):
+    out,p,r,log=adaptive_run(sample,primary,{"mode":"PRESERVE_DEPTH","type":"PORTRAIT"})
+assert log["attempt_count"]==1 and log["status"]=="PROTECTED"
+print("ADAPTIVE_GEOMETRY_PROFILES_RETRY_AND_PRIMARY_QA_PASS")
