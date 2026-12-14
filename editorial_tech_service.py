@@ -72,6 +72,9 @@ def _start_worker(job_id: str,filename: str,expected_sha: str)->None:
             semantic_path=jobdir/"scene-intelligence.json"
             if semantic_path.exists() and not correction_path.exists():
                 cmd+=["--scene-intelligence",str(semantic_path)]
+            history_path=jobdir/"geometry-history.json"
+            if history_path.exists() and not correction_path.exists():
+                cmd+=["--geometry-history",str(history_path)]
             outcome=subprocess.run(cmd,capture_output=True,text=True,timeout=480,check=False)
             if outcome.returncode!=0:
                 reason=outcome.stderr[-1200:]
@@ -306,6 +309,9 @@ def route(handler,method:str)->bool:
         files={"master":("master16.tif","image/tiff"),"qa":("qa.json","application/json"),
                "preview":("fullres-preview.jpg","image/jpeg"),
                "source-preview":("source-preview.jpg","image/jpeg")}
+        if re.fullmatch(r"geometry-attempt-[0-3]",action):
+            _send_file(handler,_path(job_id)/"technical"/(action+".jpg"),"image/jpeg")
+            return True
         if action not in files:
             _json(handler,404,{"error":"editorial_action_not_found"})
             return True
@@ -376,6 +382,14 @@ def route(handler,method:str)->bool:
         _json(handler,400,{"error":"invalid_scene_intelligence"});return True
     if semantic is not None and (not isinstance(semantic,dict) or semantic.get("source_sha256")!=source_sha or semantic.get("status")!="READY" or plan is not None):
         _json(handler,400,{"error":"scene_lineage_invalid"});return True
+    history_header=str(handler.headers.get("x-mg4k-geometry-history") or "")
+    if len(history_header)>2048:
+        _json(handler,400,{"error":"geometry_history_header_too_large"});return True
+    try: history=json.loads(unquote(history_header)) if history_header else None
+    except (ValueError,TypeError):
+        _json(handler,400,{"error":"invalid_geometry_history"});return True
+    if history is not None and (not isinstance(history,dict) or history.get("source_sha256")!=source_sha or plan is not None or not ID.fullmatch(str(history.get("job_id") or "")) or not SHA.fullmatch(str(history.get("optics_proof_sha256") or "")) or history.get("profile") not in ("SHADOW_DETAIL","LONG_STRUCTURAL_LINES")):
+        _json(handler,400,{"error":"geometry_history_lineage_invalid"});return True
     parent_photo=bool(plan and plan.get("photometric_policy")=="EXPLICIT_PARENT_MASTER_V2")
     if parent_photo and (plan.get("type")!="DETERMINISTIC_TECH_REWORK" or source_sha!=plan.get("parent_master_sha256") or length!=plan.get("parent_master_bytes") or not SHA.fullmatch(str(plan.get("original_source_sha256") or "")) or handler.headers.get("content-type")!="image/tiff"):
         _json(handler,400,{"error":"parent_master_input_contract_invalid"})
@@ -413,6 +427,8 @@ def route(handler,method:str)->bool:
         (folder/"correction-plan.json").write_text(json.dumps(plan,sort_keys=True),encoding="utf-8")
     if semantic is not None:
         (folder/"scene-intelligence.json").write_text(json.dumps(semantic,sort_keys=True),encoding="utf-8")
+    if history is not None:
+        (folder/"geometry-history.json").write_text(json.dumps(history,sort_keys=True),encoding="utf-8")
     name=Path(unquote(handler.headers.get("x-source-filename") or "source.jpg")).name
     _set(job_id,status="QUEUED",stage="queued",progress=0,filename=name)
     threading.Thread(target=_start_worker,args=(job_id,name,source_sha),daemon=True,
