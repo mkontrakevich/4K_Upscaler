@@ -181,7 +181,7 @@ test("geometry HOLD explains blocked approval and provides an eligible next acti
  assert.equal(e("intake-hold-retry").hidden,false);assert.equal(e("intake-hold-retry").disabled,false);
  assert.equal(e("intake-check-geometry").checked,false);assert.equal(e("intake-check-geometry").disabled,true);
  api.renderGeometryHold({geometry_hold:true,can_geometry_rework:true,can_auto_geometry_reprocess:true});
- assert.equal(e("intake-hold-front").hidden,false);
+ assert.equal(e("intake-hold-front").hidden,true);
  api.renderGeometryHold({geometry_hold:true});assert.equal(e("intake-hold-unavailable").hidden,false);
  api.renderGeometryHold({geometry_hold:false,can_approve:true});assert.equal(e("intake-geometry-hold").hidden,true);assert.equal(e("intake-check-geometry").disabled,false);
  assert.match(html,/id="intake-approve" disabled type="button">Утвердить геометрию/);
@@ -259,4 +259,20 @@ test("diagnostic report is available independently of technical acceptance",()=>
  const worker=readFileSync("src/editorial_tech_workflow.js","utf8");
  assert.ok(worker.indexOf("await archiveTechnicalCandidate(env,id,job,qa)")<worker.indexOf("technical_QA_proof_HOLD:JOB_LINEAGE"));
  assert.ok(worker.includes("![2,3].includes(ph?.policy_version)"));
+});
+
+
+test("completed but unresolved geometry uses a full progress bar and a separate warning",()=>{
+ const code=between("function renderTechnicalProgress(data){","function setIntake(data){");
+ const nodes=new Map();const e=id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,value:0,textContent:"",dataset:{},removeAttribute(name){if(name==="value")delete this.value;}});return nodes.get(id)};
+ const run=new Script("let reworkSubmitting=false;"+code+";renderTechnicalProgress").runInNewContext({e,studioEmbedded:false});
+ run({status:"GEOMETRY_HOLD",technical_master_ready:true,geometry_hold:true,progress:100,draft_result:{revision:1},processing_summary:{quality:"GEOMETRY_REVIEW_REQUIRED"}});
+ assert.equal(e("intake-progress").hidden,false);
+ assert.equal(e("intake-progress").value,100);
+ assert.equal(e("intake-live-percent").textContent,"100%");
+ assert.equal(e("intake-progress").dataset.quality,"review");
+ assert.match(e("intake-live-action").textContent,/геометрия не подтверждена/);
+ assert.match(html,/id="intake-stage-report" hidden/);
+ assert.match(html,/e\("intake-rework-action"\)\.hidden=data\.frontal_rework_available!==true/);
+ assert.doesNotMatch(html,/\.qa-progress\{max-width:500px\}/);
 });
