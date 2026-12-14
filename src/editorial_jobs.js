@@ -989,7 +989,8 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
         source_sha256:job.source_sha256,master_sha256:a.q.master_sha256,
         at:new Date().toISOString(),owner_session_id:owner.session.id,
         visual_qa_checks:null,categories:["geometry"],note,
-        revision_num:job.revision_num||1
+        revision_num:job.revision_num||1,
+        frontal_review_context:a.q.final_frontal_review?{root_job_id:job.root_job_id||id,technical_version:a.q.technical_version,review:a.q.final_frontal_review}:null
       };
       const saved=await env.TROPICANA_EDITORIAL_R2.put(
         key(id,"technical/decision.json"),JSON.stringify(returnRecord),{
@@ -1237,7 +1238,8 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       visual_qa_checks:input.decision==="APPROVED"?input.checks:null,
       categories:input.decision==="REWORK_REQUESTED"?categories:null,
       note:input.decision==="REWORK_REQUESTED"?input.note.trim():null,
-      revision_num:job.revision_num||1};
+      revision_num:job.revision_num||1,
+      frontal_review_context:a.q.final_frontal_review?{root_job_id:job.root_job_id||id,technical_version:a.q.technical_version,review:a.q.final_frontal_review}:null};
     const result=await env.TROPICANA_EDITORIAL_R2.put(key(id,"technical/decision.json"),JSON.stringify(d),{
       onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}
     });
