@@ -232,6 +232,14 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         final_plumb=review_image(rgb16,mask)
     except Exception as error:
         final_plumb["reason"]="FINAL_PLUMB_LINE_ENGINE_FAILED_"+type(error).__name__
+    # Final frontality diagnostics observe the actual rendered candidate,
+    # never the padding or only the estimated support lines.
+    try:
+        from editorial_facade_geometry import final_frontal_lock
+        final_front = final_frontal_lock(rgb16,scene_analysis,correction,auto_perspective,auto_geometry,mask)
+    except Exception as error:
+        final_front = {"policy":"FRONTAL_LOCK_V2","status":"UNVERIFIED",
+                       "physical_proportions":"UNVERIFIED","reason":"FRONTAL_REVIEW_FAILED_"+type(error).__name__}
     report("master_encoding", 82)
     out.mkdir(parents=True, exist_ok=True)
     master = out / "master16.tif"
@@ -318,6 +326,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         "correction_status": correction["correction_status"] if correction else "NOT_REQUESTED",
         "auto_optics_correction": auto_optics,
         "final_plumb_line_review":final_plumb,
+        "final_frontal_review":final_front,
         "auto_geometry_analysis": scene_analysis,
         "auto_geometry_analysis_status": scene_analysis["status"],
         "auto_geometry_correction": auto_geometry,
