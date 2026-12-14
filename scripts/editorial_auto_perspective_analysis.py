@@ -169,7 +169,7 @@ def _rescue_verticals(rgb8,gray,initial,valid=None):
         "distinct_tracks":len(tracks),"consensus_tracks":len(agree),"consensus_ratio":round(support,4),
         "spatial_bins":bins,"candidate_tilt_deg":round(tilt,4),"accepted":bool(accepted)}
 
-def analyze(rgb16, valid_mask=None):
+def analyze(rgb16, valid_mask=None, retry=False):
     if not isinstance(rgb16, np.ndarray) or rgb16.ndim != 3 or rgb16.shape[2] != 3:
         raise ValueError("invalid_geometry_analysis_rgb")
     if rgb16.dtype not in (np.uint16, np.uint8):
@@ -178,7 +178,7 @@ def analyze(rgb16, valid_mask=None):
     if min(h, w) < 320 or h*w > 50_000_000:
         raise ValueError("invalid_geometry_analysis_dimensions")
 
-    scale = min(1., MAX_EDGE / max(h, w))
+    scale = min(1., (2400 if retry else MAX_EDGE) / max(h, w))
     dst = cv2.resize(rgb16, (max(1, round(w*scale)), max(1, round(h*scale))),
                      interpolation=cv2.INTER_AREA) if scale < 1 else rgb16
 
@@ -199,7 +199,7 @@ def analyze(rgb16, valid_mask=None):
         rgb8 = dst
     gray = cv2.cvtColor(rgb8, cv2.COLOR_RGB2GRAY)
     # Contrast normalization is analysis-only and keeps geometric positions fixed.
-    gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8)).apply(gray)
+    gray = cv2.createCLAHE(clipLimit=2.5 if retry else 2.0, tileGridSize=(12,12) if retry else (8,8)).apply(gray)
     detected = _line_features(gray)
     mask=None
     if valid_mask is not None:
@@ -253,7 +253,7 @@ def analyze(rgb16, valid_mask=None):
     rescue=[]
     # Preserve the established detector on well-supported architectural grids.
     # Otherwise collect extra evidence, without assuming the scene is a facade.
-    if len(primary_tracks)<6 or primary_span<.30 or primary_mad is None or primary_mad>1.1:
+    if retry or len(primary_tracks)<6 or primary_span<.30 or primary_mad is None or primary_mad>1.1:
         rescue,extra=_rescue_verticals(rgb8,gray,detected,mask)
         ensemble.update(extra)
         if extra.get("accepted") and not primary_reliable:
@@ -345,6 +345,7 @@ def analyze(rgb16, valid_mask=None):
         "gamma": round(1.0/2.2, 7) if rgb16.dtype == np.uint16 else None,
       },
       "evidence_ensemble":ensemble,
+      "analysis_pass":"EXTENDED_RESOLUTION_CONTRAST" if retry else "PRIMARY",
       "vertical_track_count":len(_vertical_tracks(verts)),
       "vertical_p90_abs_deg":round(float(np.percentile([abs(v["vertical_tilt_deg"]) for v in verts],90)),4) if verts else None,
       "vertical_candidate_lines":diagnostic(_vertical_tracks(verts+rescue)),

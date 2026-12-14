@@ -123,6 +123,9 @@ test("rework displays one revision-aware server progress bar, including unmeasur
  run.renderTechnicalProgress({revision_num:2,status:"AWAITING_HUMAN_QA",technical_master_ready:true,progress:100});
  assert.equal(e("intake-progress").value,100);
  assert.match(e("intake-live-action").textContent,/требуется приёмка/);
+ run.renderTechnicalProgress({revision_num:1,status:"GEOMETRY_HOLD",technical_master_ready:true,draft_result:{},progress:100});
+ assert.equal(e("intake-progress").value,100);assert.equal(e("intake-progress").hidden,false);
+ assert.match(e("intake-live-action").textContent,/Черновик доступен/);
 });
 
 test("expired upload session renews and retries only a definitive authorization rejection",async()=>{
@@ -181,7 +184,7 @@ test("geometry HOLD explains blocked approval and provides an eligible next acti
  assert.equal(e("intake-hold-retry").hidden,false);assert.equal(e("intake-hold-retry").disabled,false);
  assert.equal(e("intake-check-geometry").checked,false);assert.equal(e("intake-check-geometry").disabled,true);
  api.renderGeometryHold({geometry_hold:true,can_geometry_rework:true,can_auto_geometry_reprocess:true});
- assert.equal(e("intake-hold-front").hidden,false);
+ assert.equal(e("intake-hold-front").hidden,true);
  api.renderGeometryHold({geometry_hold:true});assert.equal(e("intake-hold-unavailable").hidden,false);
  api.renderGeometryHold({geometry_hold:false,can_approve:true});assert.equal(e("intake-geometry-hold").hidden,true);assert.equal(e("intake-check-geometry").disabled,false);
  assert.match(html,/id="intake-approve" disabled type="button">Утвердить геометрию/);
@@ -259,4 +262,13 @@ test("diagnostic report is available independently of technical acceptance",()=>
  const worker=readFileSync("src/editorial_tech_workflow.js","utf8");
  assert.ok(worker.indexOf("await archiveTechnicalCandidate(env,id,job,qa)")<worker.indexOf("technical_QA_proof_HOLD:JOB_LINEAGE"));
  assert.ok(worker.includes("![2,3].includes(ph?.policy_version)"));
+});
+
+
+test("stage outcomes are visible outside the diagnostic disclosure",()=>{
+ assert.match(html,/id="intake-stage-summary" hidden/);
+ assert.ok(html.indexOf('id="intake-stage-summary"')<html.indexOf('id="intake-tech-details"'));
+ assert.match(html,/renderStageSummary\(data\)/);
+ assert.match(html,/geometry_retry:"Повторный анализ геометрии"/);
+ assert.match(html,/e\("intake-rework-action"\).hidden=data.frontal_rework_available!==true/);
 });

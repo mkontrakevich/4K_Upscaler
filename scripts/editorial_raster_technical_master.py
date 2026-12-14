@@ -125,6 +125,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
     auto_geometry = None
     auto_perspective = None
     auto_photometry = None
+    geometry_retry = None
 
     # Initial TECH MASTER is an active technical-development pipeline:
     # verified optics -> camera geometry -> neutral exposure/color.
@@ -195,6 +196,12 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
                 "geometry_transform":"IDENTITY", "HDR_applied":False,
                 "generative_processing":False, "human_visual_QA":"PENDING"
             }
+
+        if not automatic_front:
+            from editorial_auto_vertical_perspective import retry_geometry
+            rgb16,scene_analysis,auto_perspective,auto_geometry,geometry_retry=retry_geometry(
+                rgb16,scene_analysis,auto_perspective,auto_geometry,semantic_advice,
+                on_retry=lambda:report("geometry_retry",60))
 
         report("photometric_correction", 70)
         try:
@@ -327,6 +334,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         "auto_optics_correction": auto_optics,
         "final_plumb_line_review":final_plumb,
         "final_frontal_review":final_front,
+        "geometry_retry":geometry_retry,
         "auto_geometry_analysis": scene_analysis,
         "auto_geometry_analysis_status": scene_analysis["status"],
         "auto_geometry_correction": auto_geometry,
