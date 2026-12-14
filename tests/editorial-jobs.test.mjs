@@ -1308,3 +1308,23 @@ test("frontality warning unlocks masked fill only, without approving geometry or
  assert.equal(request.geometry_warning,"FRONTAL_AXES_UNCONFIRMED");
  assert.equal((await h.call(ep("handoff"),"POST",{})).status,409);
  });
+
+
+test("distributed unstable night verticals are visible as unresolved draft, not complete geometry",async()=>{
+ const h=harness(),job=await intake(h);await tech(h,job);
+ const key="tropicana-park/editorial-jobs/"+job.job_id+"/technical/qa.json";
+ const q=await (await h.r2.get(key)).json();
+ q.auto_geometry_analysis={status:"OBSERVATION_ONLY",scene:{intent:"UNKNOWN",confidence:.69},vertical_track_count:10,verticals:{status:"HOLD",median_tilt_deg:4.7187,spatial_x_span:.6029,spatial_y_span:.8273}};
+ q.auto_vertical_perspective_correction={...q.auto_vertical_perspective_correction,status:"HOLD",reason:"VERTICAL_VP_UNSTABLE"};
+ q.auto_geometry_correction={...q.auto_geometry_correction,status:"HOLD",reason:"INDEPENDENT_VERTICAL_SUPPORT_INSUFFICIENT"};
+ q.geometry_retry={policy:"AUTO_GEOMETRY_RETRY_V1",status:"NO_SAFE_CORRECTION",attempts:1};
+ q.qa_checks={...q.qa_checks,AUTO_GEOMETRY_CORRECTED:"HOLD",AUTO_VERTICAL_PERSPECTIVE_CORRECTED:"HOLD"};
+ await h.r2.put(key,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});
+ const st=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(st.geometry_hold,true);
+ assert.equal(st.frontal_rework_available,false);
+ assert.equal(st.can_approve,false);
+ assert.equal(st.stage_results.find(x=>x.id==="vertical").status,"HOLD");
+ assert.equal(st.stage_results.find(x=>x.id==="vertical").value,4.7187);
+ assert.equal(st.stage_results.find(x=>x.id==="retry").value,1);
+});
