@@ -160,7 +160,7 @@
 #intake-rework-remarks,#intake-revision-title,#intake-revision-panel>details,
 .qa-split-meta,.qa-split-range>span{display:none!important}
 #intake-message:empty,#intake-rework-progress:empty{display:none}
-#intake-progress{accent-color:#4bc5ea;display:block;margin:4px 0 12px;border-radius:4px;overflow:hidden}
+#intake-progress{max-width:none;accent-color:#4bc5ea;display:block;margin:4px 0 12px;border-radius:4px;overflow:hidden}
 #intake-live-stage{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:#a9d3e6;margin:8px 0}
 #intake-rework-action,#intake-revision-panel,#intake-auto-panel{padding:0!important;border:0!important;margin:10px 0!important}
 #intake-rework-action button{width:100%}
@@ -253,6 +253,7 @@
       <div class="metric intake-technical-stage"><span class="muted">Этап</span><strong id="intake-stage">—</strong></div>
       <div id="intake-live-stage" hidden><span id="intake-live-action"></span><output id="intake-live-percent"></output></div>
       <progress id="intake-progress" max="100" value="0" hidden class="qa-progress" style="width:100%;height:12px"></progress>
+      <section id="intake-stage-summary" hidden aria-label="Результаты обработки" style="margin:12px 0"><h3 id="intake-stage-summary-title">Результаты обработки</h3><div id="intake-stage-summary-list" class="qa-source-review"></div></section>
       <p id="intake-empty" class="note"></p>
       <section id="source-upload-state" class="source-state" data-phase="idle" role="status" aria-live="polite">
         <strong id="source-state-title">Выберите фотографию</strong>
@@ -963,7 +964,7 @@ function geometryHoldPresentation(data){
  VERTICALS_UNCONFIRMED:"Обнаруженное отклонение вертикалей не устранено."};
  return {blocked:data.geometry_hold===true,reason:messages[data.geometry_hold_reason]||"Автоматическая проверка геометрии не пройдена.",
  retry:data.can_auto_geometry_reprocess===true||data.can_geometry_rework===true&&data.frontal_rework_available===true,
- front:data.can_geometry_rework===true&&data.frontal_rework_available!==true};
+ front:false};
 }
 function renderGeometryHold(data){
  const h=geometryHoldPresentation(data);
@@ -1064,7 +1065,7 @@ function updateIntakeActions(){
    ![...receiver.options].some(x=>x.value===receiver.value&&!x.disabled);
  e("intake-revision-submit").disabled=intakeBusy||data.can_upload_revision!==true||!e("intake-revision-file").files[0];
  e("intake-geometry-open").disabled=true;
- e("intake-front-auto").disabled=intakeBusy||data.can_geometry_rework!==true;
+ e("intake-front-auto").disabled=intakeBusy||data.frontal_rework_available!==true;
 }
 async function loadIntakePreview(id,sha){
  if(intakePreviewFor===id+sha)return;
@@ -1254,10 +1255,10 @@ function renderTechnicalProgress(data){
  const finished=!!data.technical_master_ready&&!failed;
  const draftIsResult=!!data.draft_result&&!pending&&failed;
  const bar=e("intake-progress"),line=e("intake-live-stage"),out=e("intake-live-percent");
- const stages={revision_queued:"В очереди",queued:"В очереди",technical_dispatch:"Подготовка",source_receive:"Получение оригинала",waiting_for_processing_slot:"Ожидание процессора",technical_master:"Техническая обработка",source_decode:"Чтение оригинала",optics_correction:"Оптика",geometry_analysis:"Анализ геометрии",geometry_correction:"Коррекция геометрии",photometric_correction:"Свет и цвет",requested_correction:"Исправление замечаний",master_encoding:"Создание мастера",master_verification:"Проверка результата",master_storage:"Сохранение результата",technical_qa_ready:"Готово"};
+ const stages={revision_queued:"В очереди",queued:"В очереди",technical_dispatch:"Подготовка",source_receive:"Получение оригинала",waiting_for_processing_slot:"Ожидание процессора",technical_master:"Техническая обработка",source_decode:"Чтение оригинала",optics_correction:"Оптика",geometry_analysis:"Анализ геометрии",geometry_correction:"Коррекция геометрии",geometry_retry:"Повторный анализ геометрии",photometric_correction:"Свет и цвет",requested_correction:"Исправление замечаний",master_encoding:"Создание мастера",master_verification:"Проверка результата",master_storage:"Сохранение результата",technical_qa_ready:"Готово"};
  let label=pending?"Доработка V"+(revision+1)+" · отправка замечаний":
  (revision>1?"Доработка V"+revision+" · ":"")+(draftIsResult?"Черновик доступен · геометрия не утверждена":failed?"Остановлено":finished?"Готово":stages[data.stage]||"Обработка");
- let progress=pending?null:finished?100:running&&Number.isFinite(data.progress)?Math.max(0,Math.min(99,data.progress)):null;
+ let progress=pending?null:finished||draftIsResult&&data.technical_master_ready?100:running&&Number.isFinite(data.progress)?Math.max(0,Math.min(99,data.progress)):null;
  let visible=pending||running||finished||failed,canvasFailed=false;
  const canvas=data.canvas_fill;
  if(!pending&&(!failed&&data.approval?.decision==="APPROVED"||data.canvas_geometry_warning)&&(data.canvas_fill_available||canvas)){
@@ -1269,20 +1270,46 @@ function renderTechnicalProgress(data){
   else if(canvas?.can_review===true){label="Проверьте заполнение";progress=null;}
   else if(canvas?.active===true){label=labels[canvas.stage]||"Заполнение окружения";progress=Number.isFinite(canvas.progress)?Math.max(0,Math.min(99,canvas.progress)):null;}
   else{label=data.canvas_geometry_warning?"Геометрия не подтверждена · заполнение доступно":"Геометрия утверждена · заполните окружение";progress=null;}
- }else if(!pending&&finished&&!data.approval){label="TECH MASTER готов · требуется приёмка";}
+ }else if(!pending&&finished&&!data.approval){label="Обработка завершена · требуется приёмка";}
 
  line.hidden=!visible;
  e("intake-live-action").textContent=label;
  out.textContent=progress===null?"":Math.round(progress)+"%";
  if(!visible){bar.value=0;bar.hidden=true;}
- else if((failed&&!data.canvas_geometry_warning||canvasFailed)&&!pending){bar.hidden=true;}
+ else if((failed&&!data.canvas_geometry_warning&&!draftIsResult||canvasFailed)&&!pending){bar.hidden=true;}
  else{bar.hidden=false;if(progress===null)bar.removeAttribute("value");else bar.value=progress;}
  bar.title="Выполненные этапы, не прогноз времени";
  if(studioEmbedded)window.parent.postMessage({type:"MG4K_TECH_STATE",jobId:data.job_id||intakeId,status:pending?"REWORK_SUBMITTING":data.status,stage:data.stage,revision:pending?revision+1:revision,label,progress,indeterminate:visible&&!failed&&!canvasFailed&&progress===null&&(!canvas||canvas.active===true)&&!(finished&&!canvas),canStart:data.can_start_processing===true,canApprove:data.can_approve===true,error:data.error?technicalFailureMessage(data.error):null},location.origin);
 }
+function renderStageSummary(data){
+ const panel=e("intake-stage-summary"),list=e("intake-stage-summary-list");
+ const rows=data.stage_results;
+ panel.hidden=!Array.isArray(rows);
+ list.replaceChildren();
+ if(panel.hidden)return;
+ e("intake-stage-summary-title").textContent=data.geometry_hold?"Обработка завершена · геометрия требует доработки":"Результаты обработки · не оценка качества";
+ const names={source:"Исходник",raw:"Проявка RAW и баланс камеры",optics:"Дисторсия объектива",aberration:"Хроматические аберрации",vignette:"Виньетирование",scene:"Ракурс",retry:"Повторный анализ",vertical:"Вертикали",perspective:"Перспектива",frontal:"Фронтальная проверка",range:"Анализ светов и теней",exposure:"Экспокоррекция",color:"Цветокоррекция",tiff:"TIFF 16 бит"};
+ const statuses={VERIFIED:"Проверено",APPLIED:"Выполнено",NO_CHANGE_NEEDED:"Правка не требуется",HOLD:"Не исправлено",UNVERIFIED:"Не подтверждено",MEASURED:"Измерено",NOT_PERFORMED:"Не выполнено",NOT_APPLICABLE:"Не требуется",NOT_REQUIRED:"Не требовался",NOT_RECORDED:"Нет данных в протоколе",PROTECTED_SCENE:"Ракурс защищён",NO_SAFE_CORRECTION:"Повтор выполнен · безопасная правка не найдена",REJECTED_DEPTH_CHANGE:"Сохранена глубина кадра",RETRY_FAILED:"Не завершён",WARNING:"Требуется проверка",OBSERVED_WITHIN_HEURISTIC_LIMITS:"В измеренных пределах · пропорции не подтверждены"};
+ const reasons={VERTICAL_VP_UNSTABLE:"нестабильная точка схода",VERTICAL_VP_INSUFFICIENT_LINES:"недостаточно линий",ROBUST_VP_NO_DISTRIBUTED_CONSENSUS:"нет согласованных опорных линий",INDEPENDENT_VERTICAL_SUPPORT_INSUFFICIENT:"недостаточно надёжных вертикалей",HISTOGRAM_DOES_NOT_ESTABLISH_EXPOSURE_ERROR:"нет подтверждённой ошибки экспозиции",LOW_CHROMA_DOES_NOT_ESTABLISH_NEUTRAL_REFERENCE:"нет нейтрального цветового эталона",FRONT_RESIDUAL_QA_FAILED:"остаточный завал горизонталей",NO_VERIFIED_PHOTOMETRIC_REFERENCE:"нет эталона"};
+ for(const row of rows){
+   const item=document.createElement("div"),name=document.createElement("span"),value=document.createElement("strong");
+   name.textContent=names[row.id]||row.id;
+   let label=statuses[row.status]||"Не подтверждено";
+   if(row.id==="scene")label=row.reason==="ANGLE"?"Перспективный":row.reason==="FRONT_CANDIDATE"?"Фронтальный кандидат":"Не определён";
+   if(row.id==="vertical"&&Number.isFinite(row.value))label+=" · "+Math.abs(row.value).toFixed(2)+"°";
+   if(row.id==="exposure"&&Number.isFinite(row.value))label+=" · "+row.value+" EV";
+   if(row.id==="color"&&Array.isArray(row.value))label+=" · RGB "+row.value.join(" / ");
+   if(row.id==="retry"&&row.value===1)label+=" · 1 доп. проход";
+   if(reasons[row.reason]&&["HOLD","NO_SAFE_CORRECTION","UNVERIFIED"].includes(row.status))label+=" · "+reasons[row.reason];
+   value.textContent=label;
+   value.dataset.status=["HOLD","UNVERIFIED","NO_SAFE_CORRECTION","WARNING","RETRY_FAILED"].includes(row.status)?"HOLD":"";
+   item.append(name,value);list.append(item);
+ }
+}
 function setIntake(data){
  intakeState=data;
  renderTechnicalProgress(data);
+ renderStageSummary(data);
  updateRawStages(data);
  intakeProof=data.technical_qa||null;
  e("intake-empty").hidden=true;
@@ -1293,7 +1320,7 @@ function setIntake(data){
  if(techTab)techTab.textContent="Tech V"+(data.revision_num||1);
  e("intake-status").textContent=readableStatus[data.status]||data.status||"Неизвестно";
  e("intake-stage").textContent=data.stage||"—";
- e("intake-message").textContent=data.geometry_hold?"Геометрия не исправлена. Повторите анализ исходника.":technicalFailureMessage(data.error);
+ e("intake-message").textContent=data.geometry_hold?"Обработка завершена с предупреждением. Геометрия не подтверждена; доступен черновик.":technicalFailureMessage(data.error);
  const failed=data.status==="FAILED"&&!data.technical_master_ready;
  e("intake-failure-panel").hidden=!failed;
  e("intake-technical-error").textContent=data.error?String(data.error).slice(0,1000):"";
@@ -1315,7 +1342,7 @@ function setIntake(data){
  e("intake-geometry-first").hidden=!data.can_auto_geometry_reprocess||data.frontal_rework_available===true;
  e("intake-geometry-start").disabled=intakeBusy||!data.can_auto_geometry_reprocess;
  e("intake-geometry-start").textContent="Повторить коррекцию с сохранением ракурса";
- e("intake-rework-action").hidden=data.can_geometry_rework!==true;
+ e("intake-rework-action").hidden=data.frontal_rework_available!==true;
  e("intake-geometry-panel").hidden=true; // legacy UI is inaccessible
  const autoButton=e("intake-auto-rework");
  autoButton.disabled=intakeBusy||!data.can_auto_rework;
@@ -1494,7 +1521,7 @@ function clearIntakeBuffer(){
  if(intakeSplitViewer)intakeSplitViewer.reset();
  e("intake-split-viewer").hidden=true;
  e("intake-image-workspace").hidden=true;
- e("intake-source-verification").hidden=true;e("intake-photometry-summary").hidden=true;
+ e("intake-source-verification").hidden=true;e("intake-photometry-summary").hidden=true;e("intake-stage-summary").hidden=true;
  if(intakeSourceURL){URL.revokeObjectURL(intakeSourceURL);intakeSourceURL=null}
  intakeSourceFor="";
  resetComparison();e("intake-rework-form").hidden=true;e("intake-revision-panel").hidden=true;
