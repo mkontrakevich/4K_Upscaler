@@ -3,6 +3,7 @@ import {fullExtentProof} from "./editorial_full_extent_proof.js";
 import { WorkflowEntrypoint } from "cloudflare:workers";
 import { getContainer } from "@cloudflare/containers";
 import { runCanvasFill } from "./editorial_canvas_fill.js";
+import { persistGeometryExperience,geometryHistoryHint } from "./editorial_geometry_experience.js";
 
 // Independent container instance: no Internet, no OpenRouter credentials, no
 // main MG4K processor recycling, and no accidental paid generation.
@@ -75,7 +76,8 @@ async function start(env,id,job,previewOnly=false){
       "x-source-sha256":inputSha,
       "x-source-filename":encodeURIComponent(job.filename),"x-mg4k-source-size":String(input.size),
       ...(job.correction_plan?{"x-mg4k-correction-plan":encodeURIComponent(JSON.stringify(job.correction_plan))}:{}),
-      ...(!previewOnly&&job.scene_intelligence?{"x-mg4k-scene-intelligence":encodeURIComponent(JSON.stringify(job.scene_intelligence))}:{})
+      ...(!previewOnly&&job.scene_intelligence?{"x-mg4k-scene-intelligence":encodeURIComponent(JSON.stringify(job.scene_intelligence))}:{}),
+      ...(!previewOnly&&!job.correction_plan&&job.geometry_history?{"x-mg4k-geometry-history":encodeURIComponent(JSON.stringify(job.geometry_history))}:{})
     }
   });
   const fetchPromise=c.fetch(request);
@@ -97,6 +99,11 @@ async function proof(env,id,job){
   const qa=await r.json();
   // Archive before any QA rejection; never store this as an approved technical proof.
   await archiveTechnicalCandidate(env,id,job,qa);
+  try{
+    await persistGeometryExperience(env,id,job,qa,n=>c.fetch(new Request(endpoint(id,"geometry-attempt-"+n))));
+  }catch(error){
+    await recordExperienceFailure(env,id,job,"ARCHIVE_FAILED",error).catch(()=>{});
+  }
   if(job.scene_intelligence&&(qa.auto_geometry_analysis?.semantic_input_sha256!==job.source_sha256||qa.auto_geometry_analysis?.semantic_policy!=="GEOMETRY_INTELLIGENCE_V2"))throw Error("EDITORIAL_SEMANTIC_PROCESSOR_LINEAGE_HOLD");
   const geometryPlan=job.correction_plan?.type==="GEOMETRY_FACADE_QUAD_V1";
   const parentPhoto=job.correction_plan?.photometric_policy==="EXPLICIT_PARENT_MASTER_V2";
@@ -352,6 +359,24 @@ async function persistKnownLength(env,key,response,expectedSize,options){
 
 // A failed quality proof may still have a viewable candidate. Store only an
 // integrity-checked JPEG in an isolated diagnostic namespace, never a master.
+async function recordExperienceFailure(env,id,job,stage,error){
+ const record={policy:"GEOMETRY_EXPERIENCE_TERMINAL_V1",job_id:id,source_sha256:job.source_sha256,
+  revision_num:job.revision_num||1,stage,error_code:String(error?.message||error||"unknown").split(":")[0].slice(0,100),
+  at:new Date().toISOString(),effect:"DIAGNOSTIC_ONLY"};
+ await env.TROPICANA_EDITORIAL_R2.put(ROOT(id)+"diagnostics/geometry-experience-terminal-"+stage+".json",JSON.stringify(record),{
+  onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
+}
+async function recoverExperience(env,id,job,stage,error){
+ try{
+   const c=await processor(env);
+   const response=await c.fetch(new Request(endpoint(id,"geometry-experience-checkpoint")));
+   if(response.ok){
+     const checkpoint=await response.json();
+     await persistGeometryExperience(env,id,job,checkpoint,n=>c.fetch(new Request(endpoint(id,"geometry-attempt-"+n))));
+   }
+ }catch{}
+ await recordExperienceFailure(env,id,job,stage,error).catch(()=>{});
+}
 async function persistRejectedPreview(env,id,job){
  const c=await processor(env);
  const r=await c.fetch(new Request(endpoint(id,"qa")));
@@ -486,7 +511,8 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
         const j=await o.json();
         if(j.job_id!==id||!SHA.test(j.source_sha256)||j.source_bytes>90*1024*1024)
           throw Error("technical_job_invalid");
-        return {source_key:j.source_key,source_sha256:j.source_sha256,source_bytes:j.source_bytes,
+        return {job_id:id,root_job_id:j.root_job_id||id,revision_num:j.revision_num||1,
+                source_key:j.source_key,source_sha256:j.source_sha256,source_bytes:j.source_bytes,
                 filename:j.filename,mime:j.mime,
                 correction_plan:j.correction_plan||null};
       });
@@ -501,6 +527,13 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
         return r?.status==="READY"&&r.source_sha256===job.source_sha256?r:null;
       });
       job.scene_intelligence=semantic;
+      job.geometry_history=await step.do("read-approved-geometry-experience",async()=>{
+        if(job.correction_plan)return null;
+        const object=await env.TROPICANA_EDITORIAL_R2.get(root+"job.json");
+        const ownerJob=object?await object.json():null;
+        if(!ownerJob||ownerJob.job_id!==id||ownerJob.source_sha256!==job.source_sha256)return null;
+        try{return await geometryHistoryHint(env,ownerJob)}catch{return null}
+      });
       await step.do("start-technical-processor",()=>start(env,id,job));
       let ready=false;
       for(let n=0;n<96;n++){
@@ -517,6 +550,7 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
         if(state.status==="FAILED")throw Error("technical_processor_failed:"+String(state.error||"unknown"));
         if(state.status==="HOLD"){
           const reason=String(state.error||"technical_correction_requires_review").slice(0,240);
+          await step.do("preserve-held-experience",()=>recoverExperience(env,id,job,"HOLD",reason));
           await update(env,id,{status:"HOLD",stage:"correction_hold",progress:null,
             message:"Безопасная автоматическая коррекция остановлена: "+reason,
             error:reason,last_processing_stage:state.stage||"technical_processing",last_processing_progress:state.progress??null});
@@ -556,6 +590,12 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
           error:String(error?.message||error).slice(0,500),
           message:"Превью RAW недоступно. Коррекция не запускалась."},true);
       }else{
+        try{
+          const object=await env.TROPICANA_EDITORIAL_R2.get(root+"job.json");
+          const failedJob=object?await object.json():null;
+          if(failedJob?.job_id===id&&SHA.test(failedJob.source_sha256))
+            await step.do("preserve-failed-experience",()=>recoverExperience(env,id,failedJob,"FAILED",error));
+        }catch{}
         const last=await env.TROPICANA_EDITORIAL_R2.get(ROOT(id)+"processing-state.json").then(o=>o?o.json():null).catch(()=>null);
         await update(env,id,{status:"FAILED",stage:"technical_failed",progress:null,
           last_processing_stage:last?.last_processing_stage||last?.stage||null,last_processing_progress:last?.last_processing_progress??last?.progress??null,

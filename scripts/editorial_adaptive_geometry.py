@@ -3,14 +3,17 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-POLICY="ADAPTIVE_GEOMETRY_V1"
+POLICY="ADAPTIVE_GEOMETRY_V2"
 PROFILES=("STANDARD","SHADOW_DETAIL","LONG_STRUCTURAL_LINES")
 
 
 def _matched_verticals(analysis, matrix, width, height):
     """Check independent primary tracks against a proposed pixel homography."""
     lines=[]; signatures=[]
-    for item in (analysis.get("vertical_candidate_lines") or [])[:60]:
+    # Prefer the same distinct population used for the reported vertical count.
+    # Legacy test/analysis records can still use their explicitly supplied pool.
+    population=analysis.get("primary_vertical_tracks",analysis.get("vertical_candidate_lines") or [])
+    for item in population[:60]:
         p=np.asarray(item.get("xyxy_norm",[]),float)
         if p.shape!=(4,) or not np.all(np.isfinite(p)):
             continue
@@ -39,11 +42,13 @@ def _matched_verticals(analysis, matrix, width, height):
     b,a=float(np.median(before)),float(np.median(after))
     b90,a90=float(np.quantile(before,.9)),float(np.quantile(after,.9))
     return {"passed":bool(b>=.55 and a<=.65 and a<=b*.70 and a90<=b90+.15),
+            "population":"PRIMARY_DISTINCT_TRACKS" if "primary_vertical_tracks" in analysis else "LEGACY_CANDIDATE_POOL",
+            "track_endpoints_norm":[x.tolist() for x in lines],
             "tracks":len(lines),"median_before_deg":b,"median_after_deg":a,
             "p90_before_deg":b90,"p90_after_deg":a90}
 
 
-def run(rgb16, primary, semantic_advice=None, report=lambda *_:None):
+def run(rgb16, primary, semantic_advice=None, report=lambda *_:None, archive=None, preferred_profile=None):
     """At most three analyses. Solve every candidate on the same input pixels.
 
     First safe result is retained; secondary profiles are not independent
@@ -53,6 +58,24 @@ def run(rgb16, primary, semantic_advice=None, report=lambda *_:None):
     from editorial_auto_vertical_perspective import apply as perspective
     from editorial_auto_roll_correction import apply as roll, _evidence
     attempts=[]
+    def retain(detail,image,p,r,n,analysis):
+        transform=p if p.get("status")=="APPLIED" else r if r.get("status")=="APPLIED" else None
+        detail["attempt_number"]=n
+        detail["rendered_candidate"]=transform is not None
+        if transform is None:
+            detail["archive_status"]="NO_TRANSFORMED_OUTPUT"
+            return
+        detail["transform"]={k:transform.get(k) for k in ("engine","geometry_transform","homography","canvas_review","operations","vertical_residual_after_deg","crop_area_fraction","invalid_border_fraction")}
+        detail["detector_evidence"]={k:analysis.get(k) for k in ("analysis_proxy","analysis_dimensions","primary_vertical_tracks","verticals","scene")}
+        if archive is None:
+            detail["archive_status"]="NOT_CONFIGURED"
+            return
+        try:
+            detail["artifact"]=archive(n,image,transform)
+            detail["archive_status"]="SAVED"
+        except Exception as error:
+            detail["archive_status"]="ARCHIVE_FAILED_"+type(error).__name__
+
     semantic=semantic_advice or {}
     protected=semantic.get("mode")=="PRESERVE_DEPTH" and semantic.get("type") in (
         "PORTRAIT","REPORTAGE","PANORAMA","LANDSCAPE","STAGE")
@@ -75,6 +98,7 @@ def run(rgb16, primary, semantic_advice=None, report=lambda *_:None):
     try:
         best,p,r=solve(primary,semantic_advice)
         attempts.append(describe("STANDARD",primary,p,r))
+        retain(attempts[-1],best,p,r,1,primary)
     except Exception as error:
         best=rgb16
         p={"schema":1,"engine":"AUTO_VERTICAL_PERSPECTIVE_V1","status":"HOLD",
@@ -83,6 +107,7 @@ def run(rgb16, primary, semantic_advice=None, report=lambda *_:None):
            "generative_processing":False,"human_visual_QA":"PENDING"}
         r=_evidence("HOLD","PRIMARY_GEOMETRY_ENGINE_FAILED",primary)
         attempts.append(describe("STANDARD",primary,p,r))
+        retain(attempts[-1],best,p,r,1,primary)
     selected=1
     applied=p.get("status")=="APPLIED" or r.get("status")=="APPLIED"
     front_hold=(p.get("frontality_review") or {}).get("status")=="HOLD"
@@ -95,13 +120,17 @@ def run(rgb16, primary, semantic_advice=None, report=lambda *_:None):
         if advice is None and (primary.get("scene") or {}).get("intent")!="FRONT_CANDIDATE":
             advice={"mode":"PRESERVE_DEPTH","type":"UNKNOWN","reason":"ADAPTIVE_UNCONFIRMED_SCENE"}
         h,w=rgb16.shape[:2]
-        for n,profile in enumerate(PROFILES[1:],2):
+        retry_profiles=list(PROFILES[1:])
+        if preferred_profile in retry_profiles:
+            retry_profiles.remove(preferred_profile);retry_profiles.insert(0,preferred_profile)
+        for n,profile in enumerate(retry_profiles,2):
             report("geometry_retry_"+str(n-1),55+(n-1)*5)
             try:
                 obs=analyze(rgb16,profile=profile)
                 candidate,cp,cr=solve(obs,advice)
                 detail=describe(profile,obs,cp,cr)
                 attempts.append(detail)
+                retain(detail,candidate,cp,cr,n,obs)
                 transform=cp if cp.get("status")=="APPLIED" else cr if cr.get("status")=="APPLIED" else None
                 if transform is None:
                     detail["selection"]="NO_SAFE_TRANSFORM"
@@ -129,14 +158,16 @@ def run(rgb16, primary, semantic_advice=None, report=lambda *_:None):
                 detail["selection"]="SAFE_CANDIDATE"
                 break
             except Exception as error:
-                if len(attempts)<n:attempts.append({"profile":profile})
+                if len(attempts)<n:attempts.append({"profile":profile,"attempt_number":n,"rendered_candidate":False,"archive_status":"NO_TRANSFORMED_OUTPUT"})
                 attempts[-1]["selection"]="ANALYSIS_FAILED_"+type(error).__name__
     applied=p.get("status")=="APPLIED" or r.get("status")=="APPLIED"
     front_hold=(p.get("frontality_review") or {}).get("status")=="HOLD"
     level=p.get("status")=="NO_CHANGE_NEEDED" and (r.get("status")=="NO_CHANGE_NEEDED" or p.get("reason")=="VERTICALS_ALREADY_EFFECTIVELY_PARALLEL")
     status=("PROTECTED" if protected and not applied else "PARTIAL" if applied and front_hold else
             "APPLIED" if applied else "NO_CHANGE_NEEDED" if level and not front_hold else "UNCONFIRMED")
-    return best,p,r,{"policy":POLICY,"max_attempts":3,"attempt_count":len(attempts),
+    for i,detail in enumerate(attempts,1):
+        detail["selected_for_output"]=i==selected
+    return best,p,r,{"policy":POLICY,"historical_preferred_profile":preferred_profile,"max_attempts":3,"attempt_count":len(attempts),
                      "selected_attempt":selected,"status":status,"attempts":attempts,
                      "selection_rule":"FIRST_CANDIDATE_PASSING_EXISTING_AND_PRIMARY_TRACK_QA",
                      "source_pixels_modified_by_analysis":False,"HDR_applied":False,

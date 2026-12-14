@@ -210,3 +210,39 @@ with patch("editorial_auto_vertical_perspective.apply",return_value=(sample,hold
     out,p,r,log=adaptive_run(sample,primary,{"mode":"PRESERVE_DEPTH","type":"PORTRAIT"})
 assert log["attempt_count"]==1 and log["status"]=="PROTECTED"
 print("ADAPTIVE_GEOMETRY_PROFILES_RETRY_AND_PRIMARY_QA_PASS")
+
+
+# Regression GEO-001 population discrepancy: the broader candidate pool may
+# include other directional families. Verify the explicitly reported tracks.
+from editorial_geometry_experience import make_archive
+import math
+contaminated=tracks+[{"xyxy_norm":[float(x),.1,float(x-.18),.9]} for x in np.linspace(.22,.96,20)]
+measured={**primary,"primary_vertical_tracks":tracks,"vertical_candidate_lines":contaminated}
+matched=_matched_verticals(measured,matrix,w,h)
+assert matched["passed"] and matched["tracks"]==len(tracks),matched
+assert matched["population"]=="PRIMARY_DISTINCT_TRACKS"
+assert len(matched["track_endpoints_norm"])==len(tracks)
+assert not _matched_verticals({**measured,"primary_vertical_tracks":[]},matrix,w,h)["passed"]
+# Save real raster even when subsequent QA rejects it; rejected evidence is
+# a diagnostic, not a master. All previews use the reference display curve.
+with tempfile.TemporaryDirectory() as directory:
+    folder=Path(directory)
+    save,manifest=make_archive(folder,sample,"RASTER","a"*64,{"profile_id":"test"})
+    assert manifest["reference"]["sha256"]==hashlib.sha256((folder/"geometry-attempt-0.jpg").read_bytes()).hexdigest()
+    bad={**accepted,"homography":np.eye(3).tolist()}
+    with patch("editorial_auto_vertical_perspective.apply",side_effect=lambda im,obs,semantic_advice=None:(im,hold) if obs is measured else (im.copy(),bad)),patch("editorial_auto_roll_correction.apply",return_value=(sample,hold)),patch("editorial_auto_perspective_analysis.analyze",return_value=measured.copy()):
+        out,p,r,log=adaptive_run(sample,measured,archive=save,preferred_profile="LONG_STRUCTURAL_LINES")
+    assert log["status"]=="UNCONFIRMED"
+    assert log["attempts"][1]["profile"]=="LONG_STRUCTURAL_LINES"
+    assert log["attempts"][2]["profile"]=="SHADOW_DETAIL"
+    for n,a in enumerate(log["attempts"],1):
+        if n==1:
+            assert not a["rendered_candidate"]
+            continue
+        assert a["rendered_candidate"] and a["archive_status"]=="SAVED"
+        assert a["selection"]=="PRIMARY_TRACK_QA_UNCONFIRMED"
+        assert a["artifact"]["sha256"]==hashlib.sha256((folder/f"geometry-attempt-{n}.jpg").read_bytes()).hexdigest()
+        assert a["artifact"]["validity_mask_evidence"]["valid_fraction"]==1.
+        assert not a["selected_for_output"]
+    assert np.array_equal(out,snapshot) and np.array_equal(sample,snapshot)
+print("GEOMETRY_EXPERIENCE_REJECTED_ARCHIVE_AND_CONSISTENT_TRACKS_PASS")

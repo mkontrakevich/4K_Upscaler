@@ -18,6 +18,19 @@
 #intake-progress[data-quality="review"]{accent-color:#e4b46a}
 #intake-stage-report{margin:8px 0 16px;padding:10px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
 #intake-stage-report h3{margin:0 0 8px;font-size:15px}
+#intake-experience{margin:12px 0;padding:10px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+#intake-experience summary{cursor:pointer;font-weight:600}
+#intake-experience-compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}
+#intake-experience-compare figure{margin:0;min-width:0}
+#intake-experience-compare img{display:block;width:100%;height:auto;background:#292929}
+#intake-experience-compare figcaption{font-size:12px;margin:4px 0}
+#intake-experience-attempts,#intake-experience-history{display:grid;gap:6px;margin:8px 0}
+.geometry-experience-row{border-bottom:1px solid var(--line);padding:6px 0;overflow-wrap:anywhere}
+.geometry-experience-row p{font-size:12px;margin:4px 0}
+.geometry-experience-row button{width:100%;margin:4px 0}
+#intake-experience-note{width:100%;min-height:64px;box-sizing:border-box}
+#intake-experience-feedback select,#intake-experience-feedback button{width:100%;margin:4px 0}
+@media(max-width:600px){#intake-experience-compare{grid-template-columns:1fr}}
 #intake-stage-report-result{font-size:13px;font-weight:600;margin:0 0 8px}
 #intake-stage-report-rows{display:grid;gap:4px}
 .tech-report-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:12px;row-gap:2px;align-items:baseline;padding:5px 0;border-top:1px solid var(--line);font-size:13px}
@@ -270,6 +283,27 @@
         <p id="intake-stage-report-result" role="status"></p>
         <div id="intake-stage-report-rows"></div>
       </section>
+      <details id="intake-experience" hidden>
+        <summary>Попытки коррекции и накопленный опыт</summary>
+        <p id="intake-experience-message" role="status" class="muted"></p>
+        <div id="intake-experience-attempts"></div>
+        <div id="intake-experience-compare" hidden>
+          <figure><figcaption>До коррекции · после оптики</figcaption><img id="intake-experience-reference" alt="Исходная геометрия после оптики"></figure>
+          <figure><figcaption id="intake-experience-caption">Кандидат</figcaption><img id="intake-experience-image" alt="Реальный диагностический кандидат"></figure>
+        </div>
+        <div id="intake-experience-feedback" hidden>
+          <label for="intake-experience-assessment">Оценка кандидата (не утверждение мастера)</label>
+          <select id="intake-experience-assessment">
+            <option value="UNCERTAIN">Нужна дополнительная проверка</option>
+            <option value="REFERENCE_GOOD">Сохранить как удачный пример</option>
+            <option value="REJECTED">Неудачный результат</option>
+          </select>
+          <textarea id="intake-experience-note" maxlength="1000" placeholder="Что именно получилось или не получилось?"></textarea>
+          <button type="button" class="btn" id="intake-experience-save">Сохранить оценку в историю</button>
+        </div>
+        <div id="intake-experience-history"></div>
+        <div id="intake-experience-feedback-history"></div>
+      </details>
       <p id="intake-empty" class="note"></p>
       <section id="source-upload-state" class="source-state" data-phase="idle" role="status" aria-live="polite">
         <strong id="source-state-title">Выберите фотографию</strong>
@@ -1263,6 +1297,111 @@ function technicalFailureMessage(error){
  };
  return descriptions[group]||"Не пройдена техническая проверка результата. Конкретный критерий в прежней версии не записан.";
 }
+let experienceFor="",experienceRequest=0,experienceUrls=[],experienceSelected=null,experienceData=null;
+const experienceNames={STANDARD:"Стандартный анализ",SHADOW_DETAIL:"Анализ теней",LONG_STRUCTURAL_LINES:"Конструктивные линии"};
+const experienceReasons={NO_SAFE_TRANSFORM:"Безопасная трансформация не найдена",PRIMARY_TRACK_QA_UNCONFIRMED:"Не пройдена проверка первичных вертикалей",PRESERVE_PREVIOUS_PARTIAL_RESULT:"Сохранён более безопасный частичный результат",PREVIOUS_VERTICAL_QA_BETTER:"Предыдущий вариант точнее",SAFE_CANDIDATE:"Кандидат прошёл автоматические проверки"};
+function clearExperienceImages(){
+ for(const url of experienceUrls)URL.revokeObjectURL(url);
+ experienceUrls=[];experienceSelected=null;
+ e("intake-experience-reference").removeAttribute("src");
+ e("intake-experience-image").removeAttribute("src");
+ e("intake-experience-compare").hidden=true;e("intake-experience-feedback").hidden=true;
+}
+function resetExperience(){
+ experienceRequest++;experienceFor="";experienceData=null;clearExperienceImages();
+ e("intake-experience").open=false;e("intake-experience").hidden=true;
+ for(const id of ["intake-experience-attempts","intake-experience-history","intake-experience-feedback-history"])e(id).replaceChildren();
+ e("intake-experience-message").textContent="";
+}
+function renderExperienceAvailability(data){
+ const panel=e("intake-experience");
+ panel.hidden=!(data.technical_master_ready||["FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(data.status));
+ if(!panel.hidden&&panel.open&&experienceFor!==data.job_id)loadExperience();
+}
+function experienceLine(parent,text){
+ const row=document.createElement("p");row.textContent=text;parent.append(row);
+}
+async function loadExperience(){
+ const id=intakeId;
+ if(!id)return;
+ const seq=++experienceRequest;
+ experienceFor=id;experienceData=null;clearExperienceImages();
+ e("intake-experience-message").textContent="Загружаем историю…";
+ for(const k of ["intake-experience-attempts","intake-experience-history","intake-experience-feedback-history"])e(k).replaceChildren();
+ try{
+  const res=await fetch(base+"/job/geometry-experience?job="+encodeURIComponent(id),{headers:sessionHeaders(),cache:"no-store"});
+  if(!res.ok)throw Error("История недоступна");
+  const history=await res.json();
+  if(intakeId!==id||seq!==experienceRequest)return;
+  experienceData=history;
+  const r=history?.current;
+  e("intake-experience-message").textContent=!r?"Старая обработка: превью отдельных кандидатов не сохранялись. Повторите обработку оригинала.":history.comparison_warning?"Внимание: предыдущий результат утверждён, текущая геометрия не подтверждена.":"Диагностические превью. Они не являются утверждёнными техническими мастерами.";
+  if(r?.archive_error)experienceLine(e("intake-experience-attempts"),"Архив не создан: "+r.archive_error);
+  for(const a of r?.attempts||[]){
+   const row=document.createElement("div");row.className="geometry-experience-row";
+   const heading=document.createElement("strong");
+   heading.textContent="Попытка "+a.attempt_number+" · "+(experienceNames[a.profile]||a.profile);
+   row.append(heading);
+   experienceLine(row,[a.selected_for_output?"Выбрана для выдачи":"Не выбрана",experienceReasons[a.selection]||a.selection||a.perspective_reason||"",Number.isFinite(a.residual_deg)?"Остаток решателя: "+Math.abs(a.residual_deg).toFixed(3)+"°":""].filter(Boolean).join(" · "));
+   if(a.independent_primary_track_QA){
+    const q=a.independent_primary_track_QA;
+    experienceLine(row,"Первичные опоры: "+q.tracks+(Number.isFinite(q.median_before_deg)?" · "+q.median_before_deg.toFixed(2)+"° → "+q.median_after_deg.toFixed(2)+"°":"")+" · "+(q.passed?"проверка пройдена":"проверка не пройдена"));
+   }
+   if(a.artifact_available&&r.reference?.available){
+    const button=document.createElement("button");button.type="button";button.className="btn mutebtn";
+    button.textContent="Сравнить кандидат "+a.attempt_number;
+    button.addEventListener("click",()=>showExperienceCandidate(id,a));
+    row.append(button);
+   }else experienceLine(row,a.rendered_candidate?"Превью не удалось сохранить":"Преобразованный кадр не создан");
+   e("intake-experience-attempts").append(row);
+  }
+  for(const p of history?.previous||[]){
+   const row=document.createElement("div");row.className="geometry-experience-row";
+   const title=document.createElement("strong");title.textContent="Предыдущий опыт · V"+p.revision_num+" · "+String(p.captured_at||"").slice(0,10);row.append(title);
+   experienceLine(row,[experienceNames[p.selected_profile]||p.selected_profile||"",p.decision==="APPROVED"?"Утверждено":p.decision==="REWORK_REQUESTED"?"На доработку":"Без утверждения",p.status||"",p.note||""].filter(Boolean).join(" · "));
+   e("intake-experience-history").append(row);
+  }
+  for(const feedback of history?.feedback||[])experienceLine(e("intake-experience-feedback-history"),"Попытка "+feedback.attempt_number+" · "+({REFERENCE_GOOD:"Удачный пример",REJECTED:"Отклонено",UNCERTAIN:"Нужна проверка"}[feedback.assessment]||feedback.assessment)+" · "+feedback.note);
+ }catch(err){
+  if(intakeId===id&&seq===experienceRequest){experienceFor="";e("intake-experience-message").textContent=String(err.message||err);}
+ }
+}
+async function showExperienceCandidate(id,a){
+ const seq=++experienceRequest;
+ clearExperienceImages();
+ e("intake-experience-message").textContent="Загружаем реальные превью…";
+ const local=[];
+ try{
+  for(const n of [0,a.attempt_number]){
+   const res=await fetch(base+"/job/geometry-experience-preview?job="+encodeURIComponent(id)+"&attempt="+n,{headers:sessionHeaders(),cache:"no-store"});
+   if(!res.ok)throw Error("Превью недоступно или не прошло проверку целостности");
+   const blob=await res.blob();if(blob.type!=="image/jpeg")throw Error("Неверный формат превью");
+   local.push(URL.createObjectURL(blob));
+  }
+  if(intakeId!==id||seq!==experienceRequest){local.forEach(URL.revokeObjectURL);return;}
+  experienceUrls=local;
+  e("intake-experience-reference").src=local[0];e("intake-experience-image").src=local[1];
+  e("intake-experience-caption").textContent="Попытка "+a.attempt_number+" · "+(a.selected_for_output?"выбрана":"отклонена");
+  e("intake-experience-compare").hidden=false;
+  experienceSelected={id,attempt_number:a.attempt_number,preview_sha256:a.artifact.sha256};
+  e("intake-experience-note").value="";
+  e("intake-experience-feedback").hidden=false;
+  e("intake-experience-message").textContent="Единая яркость предпросмотра; только геометрия. Изображения уменьшены для сравнения.";
+ }catch(err){local.forEach(URL.revokeObjectURL);if(intakeId===id&&seq===experienceRequest)e("intake-experience-message").textContent=String(err.message||err);}
+}
+async function saveExperienceFeedback(){
+ const a=experienceSelected;if(!a||a.id!==intakeId)return;
+ const note=e("intake-experience-note").value.trim();
+ if(note.length<3){e("intake-experience-message").textContent="Добавьте короткое описание результата.";return;}
+ const button=e("intake-experience-save");button.disabled=true;
+ try{
+  const res=await fetch(base+"/job/geometry-experience-feedback?job="+encodeURIComponent(a.id),{method:"POST",
+   headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify({attempt_number:a.attempt_number,preview_sha256:a.preview_sha256,assessment:e("intake-experience-assessment").value,note})});
+  if(!res.ok)throw Error("Не удалось сохранить оценку");
+  if(intakeId===a.id){await loadExperience();e("intake-experience-message").textContent="Оценка сохранена как отдельный факт опыта. Мастер не утверждён этой оценкой.";}
+ }catch(err){if(intakeId===a.id)e("intake-experience-message").textContent=String(err.message||err);}
+ finally{button.disabled=false;}
+}
 function renderStageReport(data){
  const panel=e("intake-stage-report"),rows=e("intake-stage-report-rows");
  const report=data?.processing_summary;
@@ -1297,7 +1436,7 @@ function renderTechnicalProgress(data){
  const draftComplete=data.technical_master_ready===true&&data.status==="GEOMETRY_HOLD";
  const needsReview=data.processing_summary?.quality==="REVIEW_REQUIRED"||draftComplete;
  const bar=e("intake-progress"),line=e("intake-live-stage"),out=e("intake-live-percent");
- const stages={revision_queued:"В очереди",queued:"В очереди",technical_dispatch:"Подготовка",source_receive:"Получение оригинала",waiting_for_processing_slot:"Ожидание процессора",technical_master:"Техническая обработка",source_decode:"Чтение оригинала",optics_correction:"Оптика",geometry_analysis:"Анализ геометрии",geometry_correction:"Коррекция геометрии",geometry_retry_1:"Повторный анализ · тени",geometry_retry_2:"Повторный анализ · конструктивные линии",photometric_correction:"Свет и цвет",requested_correction:"Исправление замечаний",master_encoding:"Создание мастера",master_verification:"Проверка результата",master_storage:"Сохранение результата",technical_qa_ready:"Готово"};
+ const stages={revision_queued:"В очереди",queued:"В очереди",technical_dispatch:"Подготовка",source_receive:"Получение оригинала",waiting_for_processing_slot:"Ожидание процессора",technical_master:"Техническая обработка",source_decode:"Чтение оригинала",optics_correction:"Оптика",geometry_analysis:"Анализ геометрии",geometry_correction:"Коррекция геометрии",geometry_retry_1:"Повторный анализ · попытка 2 из 3",geometry_retry_2:"Повторный анализ · попытка 3 из 3",photometric_correction:"Свет и цвет",requested_correction:"Исправление замечаний",master_encoding:"Создание мастера",master_verification:"Проверка результата",master_storage:"Сохранение результата",technical_qa_ready:"Готово"};
  let label=pending?"Доработка V"+(revision+1)+" · отправка замечаний":
  (revision>1?"Доработка V"+revision+" · ":"")+(draftComplete?"Обработка завершена · геометрия не подтверждена":draftIsResult?"Черновик доступен · геометрия не утверждена":failed?"Остановлено":finished?"Готово":stages[data.stage]||"Обработка");
  let progress=pending?null:finished||draftComplete?100:running&&Number.isFinite(data.progress)?Math.max(0,Math.min(99,data.progress)):null;
@@ -1328,6 +1467,7 @@ function setIntake(data){
  intakeState=data;
  renderTechnicalProgress(data);
  renderStageReport(data);
+ renderExperienceAvailability(data);
  updateRawStages(data);
  intakeProof=data.technical_qa||null;
  e("intake-empty").hidden=true;
@@ -1500,6 +1640,7 @@ async function downloadTechnicalDiagnostics(){
  finally{if(intakeId===id)button.disabled=false}
 }
 function clearIntakeBuffer(){
+ resetExperience();
  if(intakePoll)clearInterval(intakePoll);intakePoll=null;
  intakeId="";reworkSubmitting=false;
  sourceUI={phase:"idle",filename:"",error:"",kind:""};renderSourceUI();
@@ -2204,6 +2345,8 @@ e("intake-canvas-seam").addEventListener("change",updateIntakeActions);
 e("intake-failure-new-source").addEventListener("click",()=>{const file=e("file");file.closest("details")?.setAttribute("open","");file.click()});
 e("intake-download-diagnostics").addEventListener("click",downloadTechnicalDiagnostics);
 e("intake-failure-details").addEventListener("click",()=>{const d=e("intake-tech-details");d.open=true;d.scrollIntoView({block:"start",behavior:"smooth"})});
+e("intake-experience").addEventListener("toggle",()=>{if(e("intake-experience").open&&experienceFor!==intakeId)loadExperience();});
+e("intake-experience-save").addEventListener("click",saveExperienceFeedback);
 e("source-restore-previous").addEventListener("click",restorePreviousTask);
 const hash=new URLSearchParams(location.hash.slice(1));
 if(hash.get("intake")){

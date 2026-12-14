@@ -16,6 +16,9 @@ on:
       - 'scripts/editorial_deterministic_correction.py'
       - 'scripts/editorial_facade_geometry.py'
       - 'scripts/editorial_auto_perspective_analysis.py'
+      - 'scripts/editorial_adaptive_geometry.py'
+      - 'scripts/editorial_geometry_experience.py'
+      - 'src/editorial_geometry_experience.js'
       - 'scripts/editorial_plumb_line_guard.py'
       - 'tests/editorial-plumb-line.py'
       - 'scripts/editorial_auto_roll_correction.py'
@@ -71,6 +74,8 @@ jobs:
           node --check src/editorial_tech_workflow.js
           node --check src/editorial_canvas_fill.js
           node --check src/editorial_scene_intelligence.js
+          node --check src/editorial_geometry_experience.js
+          python -m py_compile scripts/editorial_adaptive_geometry.py scripts/editorial_geometry_experience.py scripts/editorial_geometry_regression_case.py
           python - <<'PY'
           from pathlib import Path
           code=Path('src/editorial_tech_workflow.js').read_text()
