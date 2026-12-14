@@ -46,3 +46,44 @@ statuses and human-readable reasons; progress and quality are separate.
 Records produced by older processors without retry history must not
 claim retries were executed. Existing checksummed diagnostic archives
 remain the forensic source; the visible report does not replace them.
+
+
+## GEOMETRY EXPERIENCE V1 — implementation
+
+Each new adaptive processor run creates a common post-optics comparison
+preview (maximum edge 1800 px) and a real preview of each transformed
+raster **returned to the adaptive orchestrator**, even when a later
+primary-track gate rejects it. A no-transform attempt is recorded with
+its reason and no fabricated picture. Internal solver trials that never
+leave the solver are not individually imaged by this revision.
+
+The immutable per-job experience record is indexed by original SHA-256 in
+private R2. It carries file-content engine fingerprint, detector settings,
+optical proof, coordinate basis, matrix, measured track membership, residuals,
+preview checksums, and reconstructed validity-mask checksum. A checkpoint
+after adaptive geometry can be recovered when subsequent processing fails.
+Terminal failures and archive errors are recorded separately. Artifact
+failure is explicit and is not an approval or a reason to synthesize an image.
+Rejected previews are review-size JPEGs, not additional full TIFF masters.
+
+The owner-only experience UI compares a candidate against its own post-optics
+reference under the same display curve. User assessment is an append-only,
+SHA-bound observation and does not approve the master. Historical final
+decisions retain their existing immutable gate. Older jobs are not retroactively
+represented as having a candidate archive.
+
+History is source-bound and authorized by existing owner session or inherited
+job access. The latest approved compatible retry profile can be prioritized
+after the standard analysis if the optical proof hash, dimensions and
+coordinate basis match. No prior matrix is applied; all current geometry
+gates remain. The bounded history scan reads up to 300 same-source entries,
+with 12 previous runs and up to 30 current feedback events in the UI.
+No model fine-tuning or automatic generalization from unverified assessments.
+
+GEO-001 real-image CI uses the protected RAW and historical V10 preview only
+in a trusted same-repository runner. It verifies source/output and candidate
+checksums, compares features against the historical reference, and writes
+the report and review JPEGs to a versioned private R2 namespace. No private
+images or reports are uploaded as artifacts of the public GitHub repository.
+Feature comparison is observational because optical calibration and crop
+differ; the visual acceptance gate is not bypassed.
