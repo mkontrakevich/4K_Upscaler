@@ -169,7 +169,9 @@ def _rescue_verticals(rgb8,gray,initial,valid=None):
         "distinct_tracks":len(tracks),"consensus_tracks":len(agree),"consensus_ratio":round(support,4),
         "spatial_bins":bins,"candidate_tilt_deg":round(tilt,4),"accepted":bool(accepted)}
 
-def analyze(rgb16, valid_mask=None):
+def analyze(rgb16, valid_mask=None, profile="STANDARD"):
+    if profile not in ("STANDARD", "SHADOW_DETAIL", "LONG_STRUCTURAL_LINES"):
+        raise ValueError("unsupported_geometry_analysis_profile")
     if not isinstance(rgb16, np.ndarray) or rgb16.ndim != 3 or rgb16.shape[2] != 3:
         raise ValueError("invalid_geometry_analysis_rgb")
     if rgb16.dtype not in (np.uint16, np.uint8):
@@ -178,7 +180,8 @@ def analyze(rgb16, valid_mask=None):
     if min(h, w) < 320 or h*w > 50_000_000:
         raise ValueError("invalid_geometry_analysis_dimensions")
 
-    scale = min(1., MAX_EDGE / max(h, w))
+    edge_limit = 2000 if profile == "LONG_STRUCTURAL_LINES" else MAX_EDGE
+    scale = min(1., edge_limit / max(h, w))
     dst = cv2.resize(rgb16, (max(1, round(w*scale)), max(1, round(h*scale))),
                      interpolation=cv2.INTER_AREA) if scale < 1 else rgb16
 
@@ -186,21 +189,35 @@ def analyze(rgb16, valid_mask=None):
     # naively divided by 257. Build one deterministic global display transform
     # for line detection. It NEVER changes the source/TECH pixels.
     proxy_white = None
+    white_percentile = 97.5 if profile == "SHADOW_DETAIL" else 99.5
+    gamma = 1.0/2.2
     if dst.dtype == np.uint16:
         linear = np.clip(dst.astype(np.float32) / 65535.0, 0.0, 1.0)
         luminance = np.sum(linear * np.array([.2126,.7152,.0722],dtype=np.float32), axis=2)
         positive = luminance[luminance > 1.0/65535.0]
-        proxy_white = float(np.percentile(positive, 99.5)) if positive.size else 1.0
+        proxy_white = float(np.percentile(positive, white_percentile)) if positive.size else 1.0
         proxy_white = max(proxy_white, 1.0/65535.0)
         display = np.clip(linear / proxy_white * .96, 0.0, 1.0)
-        display = np.power(display, 1.0 / 2.2)
+        display = np.power(display, gamma)
         rgb8 = np.uint8(np.rint(display * 255.0))
     else:
         rgb8 = dst
     gray = cv2.cvtColor(rgb8, cv2.COLOR_RGB2GRAY)
     # Contrast normalization is analysis-only and keeps geometric positions fixed.
-    gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8)).apply(gray)
-    detected = _line_features(gray)
+    if profile == "SHADOW_DETAIL":
+        # Analysis proxy only: emphasize recorded low luminance detail.
+        gray=cv2.LUT(gray,np.uint8(np.rint(255*(np.arange(256)/255.)**.65)))
+        gray=cv2.createCLAHE(clipLimit=3.,tileGridSize=(12,12)).apply(gray)
+        detected=_line_features(gray,.025)
+    elif profile == "LONG_STRUCTURAL_LINES":
+        # Reject short, noisy edges; use larger structural support and light
+        # smoothing without changing any coordinates or master pixels.
+        gray=cv2.GaussianBlur(gray,(3,3),.65)
+        gray=cv2.createCLAHE(clipLimit=1.5,tileGridSize=(6,6)).apply(gray)
+        detected=_line_features(gray,.055)
+    else:
+        gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8)).apply(gray)
+        detected = _line_features(gray)
     mask=None
     if valid_mask is not None:
         if valid_mask.shape!=(h,w):
@@ -253,7 +270,7 @@ def analyze(rgb16, valid_mask=None):
     rescue=[]
     # Preserve the established detector on well-supported architectural grids.
     # Otherwise collect extra evidence, without assuming the scene is a facade.
-    if len(primary_tracks)<6 or primary_span<.30 or primary_mad is None or primary_mad>1.1:
+    if profile != "LONG_STRUCTURAL_LINES" and (len(primary_tracks)<6 or primary_span<.30 or primary_mad is None or primary_mad>1.1):
         rescue,extra=_rescue_verticals(rgb8,gray,detected,mask)
         ensemble.update(extra)
         if extra.get("accepted") and not primary_reliable:
@@ -340,7 +357,8 @@ def analyze(rgb16, valid_mask=None):
       "analysis_proxy": {
         "type": "GLOBAL_PERCENTILE_GAMMA_CLAHE_GEOMETRY_ONLY" if rgb16.dtype == np.uint16 else "CLAHE_GEOMETRY_ONLY",
         "source_pixels_modified": False,
-        "white_percentile": 99.5 if rgb16.dtype == np.uint16 else None,
+        "profile":profile,
+        "white_percentile": white_percentile if rgb16.dtype == np.uint16 else None,
         "white_linear_value": round(proxy_white, 7) if proxy_white is not None else None,
         "gamma": round(1.0/2.2, 7) if rgb16.dtype == np.uint16 else None,
       },
