@@ -367,7 +367,11 @@ function measuredGeometryHold(q){
   const intent=a?.scene?.intent;
   // Strong distributed evidence of residual tilt must not be hidden by UNKNOWN scene classification.
   const uncorrected=q.auto_geometry_correction?.status!=="APPLIED"&&vp?.status!=="APPLIED";
-  if(uncorrected&&a?.evidence_ensemble&&
+  const protectedScene=a?.semantic_advice?.mode==="PRESERVE_DEPTH"&&["PORTRAIT","REPORTAGE","PANORAMA","LANDSCAPE","STAGE"].includes(a.semantic_advice.type);
+  if(!protectedScene&&uncorrected&&vp?.status==="HOLD"&&v?.status==="HOLD"&&
+      (a?.vertical_track_count||0)>=6&&v.spatial_x_span>=.30&&v.spatial_y_span>=.25&&
+      Number.isFinite(v.median_tilt_deg)&&Math.abs(v.median_tilt_deg)>=.75)return true;
+  if(!protectedScene&&uncorrected&&a?.evidence_ensemble&&
       (a.vertical_track_count||0)>=6&&v?.spatial_x_span>=.30&&v?.spatial_y_span>=.25&&
       ((v?.status==="CANDIDATE_FOR_VALIDATION"&&Math.abs(v.median_tilt_deg)>=.55)||
        (vp?.evidence?.method==="DISTRIBUTED_TRACK_CONSENSUS_V1"&&a.vertical_p90_abs_deg>=1.5)))return true;
@@ -386,6 +390,8 @@ function geometryHoldReason(q){
 // The pre-roll scene label is not authoritative after projective correction.
 function effectiveGeometryIntent(q){
   const before=q?.auto_geometry_analysis?.scene?.intent||"UNKNOWN";
+  const semantic=q?.auto_geometry_analysis?.semantic_advice;
+  if(semantic?.mode==="PRESERVE_DEPTH")return semantic.type==="ANGLE"||["AXIAL_INTERIOR","PERSPECTIVE_INTERIOR"].includes(semantic.type)?"ANGLE":"UNKNOWN";
   const pitch=q?.auto_vertical_perspective_correction;
   const after=pitch?.status==="APPLIED"?pitch.frontality_review?.intent:null;
   if(before==="ANGLE"||after==="ANGLE")return "ANGLE";
@@ -505,6 +511,85 @@ async function geometryFeedback(env,job){
   const value=obj?await obj.json().catch(()=>null):null;
   return value?.source_sha256===job.source_sha256&&value.owner_session_id===job.owner_session_id&&FRONT_FEEDBACK.has(value.label)?value:null;
 }
+// Open, user-facing operation report. A valid TIFF is not evidence that
+// geometry or photometry changed; each status comes from its own proof.
+function processingSummary(job,a){
+  const q=a.q;if(!q)return null;
+  const checks=q.qa_checks||{},obs=q.auto_geometry_analysis||{},v=obs.verticals||{};
+  const p=q.auto_vertical_perspective_correction||{},r=q.auto_geometry_correction||{};
+  const o=q.auto_optics_correction||{},ph=q.auto_photometric_correction||{};
+  const adaptive=q.adaptive_geometry_review||null;
+  const explicit=q.correction?.perspective_corrected===true;
+  const inherited=q.correction?.geometry_reference==="VERIFIED_PARENT_MASTER";
+  const params=q.correction?.photometric_parameters||{};
+  const own=(k)=>Object.prototype.hasOwnProperty.call(params,k);
+  const proofStatus=(s)=>s==="PASS"||s==="APPLIED"?"APPLIED":s==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":s==="HOLD"?"UNCONFIRMED":"NOT_PERFORMED";
+  const rows=[];
+  const add=(id,label,status,detail="")=>rows.push({id,label,status,detail});
+  const deg=x=>Number.isFinite(x)?Math.abs(x).toFixed(2)+"°":null;
+  const ev=x=>Number.isFinite(x)?(x>0?"+":"")+x.toFixed(2)+" EV":"";
+  const reason={
+    VERTICAL_VP_UNSTABLE:"Точка схода вертикалей нестабильна",
+    ROBUST_VP_NO_DISTRIBUTED_CONSENSUS:"Нет согласованной группы вертикалей",
+    VERTICAL_VP_TOO_CLOSE_FOR_SAFE_RECTIFICATION:"Слишком сильная перспектива для безопасной автокоррекции",
+    INDEPENDENT_VERTICAL_SUPPORT_INSUFFICIENT:"Недостаточно независимых опорных линий",
+    CAMERA_ROLL_UNCERTAIN_OR_LARGE:"Наклон камеры не подтверждён или слишком велик",
+    VERTICAL_DIRECTION_ROLL_TOO_HIGH:"Поворот камеры превышает безопасный предел",
+    FRONT_RESIDUAL_QA_FAILED:"Не пройдена проверка горизонталей фасада",
+    FRONT_HORIZONTAL_EVIDENCE_HOLD:"Недостаточно подтверждённых горизонталей",
+    SEMANTIC_PROTECT_COMPOSITION:"Ракурс намеренно сохранён",
+    OPTICS_METADATA_INCOMPLETE:"Нет проверенных данных объектива",
+    HISTOGRAM_DOES_NOT_ESTABLISH_EXPOSURE_ERROR:"Нет доказанной ошибки экспозиции",
+    LOW_CHROMA_DOES_NOT_ESTABLISH_NEUTRAL_REFERENCE:"Нет подтверждённой нейтральной поверхности",
+    NO_VERIFIED_PHOTOMETRIC_REFERENCE:"Нет надёжного светового или цветового эталона",
+    MIXED_NIGHT_LIGHT_PRESERVED:"Сохранён характер ночного освещения"
+  };
+  const explain=(code,fallback)=>reason[code]||fallback;
+  add("source","Исходник",proofStatus(checks.SOURCE_SHA256),"Проверка целостности оригинала");
+  if(q.source_kind==="CAMERA_RAW")add("raw","Проявка RAW",proofStatus(checks.RAW_CAMERA_WB_APPLIED),"Баланс камеры; яркость предпросмотра не является отдельной экспокоррекцией");
+  add("optics","Дисторсия объектива",proofStatus(checks.AUTO_LENS_DISTORTION_CORRECTED),explain(o.distortion?.reason,"По проверенному профилю или измеренным линиям"));
+  add("ca","Хроматические аберрации",proofStatus(checks.AUTO_CA_CORRECTED),explain(o.chromatic_aberration?.reason,""));
+  add("vignette","Виньетирование",proofStatus(checks.AUTO_VIGNETTING_CORRECTED),explain(o.vignetting?.reason,""));
+  const intent=effectiveGeometryIntent(q),semantic=obs.semantic_advice||{};
+  const sceneName={FRONT_CANDIDATE:"Близкий к фронтальному",ANGLE:"Перспективный"}[intent]||
+    ({AXIAL_INTERIOR:"Осевой интерьер",PERSPECTIVE_INTERIOR:"Перспективный интерьер",PORTRAIT:"Портрет",REPORTAGE:"Репортаж",PANORAMA:"Панорама",LANDSCAPE:"Пейзаж",STAGE:"Сцена"}[semantic.type]);
+  add("scene","Тип ракурса",sceneName?"MEASURED":obs.status?"UNCONFIRMED":"NOT_PERFORMED",sceneName||"Ракурс достоверно не определён");
+  const tilt=deg(v.median_tilt_deg),residual=deg(p.status==="APPLIED"?p.vertical_residual_after_deg:r.vertical_residual_after_deg);
+  const verticalApplied=explicit||p.status==="APPLIED"||r.status==="APPLIED";
+  const verticalStatus=inherited?"PRESERVED":verticalApplied?"APPLIED":r.status==="NO_CHANGE_NEEDED"||p.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":
+    adaptive?.status==="PROTECTED"?"PRESERVED":p.status==="HOLD"||r.status==="HOLD"?"UNCONFIRMED":"NOT_PERFORMED";
+  add("verticals","Вертикали",verticalStatus,inherited?"Геометрия предыдущего мастера сохранена":verticalApplied?(residual?"Остаточный наклон "+residual:"Проверено геометрической трансформацией"):
+    [tilt?"Измеренный наклон "+tilt:"",explain(r.reason||p.reason,verticalStatus==="UNCONFIRMED"?"Коррекция не подтверждена":"")].filter(Boolean).join(" · "));
+  const front=p.frontality_review||{},regional=q.final_frontal_review||{};
+  const partial=front.status==="HOLD"||regional.status==="WARNING";
+  const perspectiveStatus=inherited?"PRESERVED":(explicit||p.status==="APPLIED")?(partial?"PARTIAL":"APPLIED"):
+    adaptive?.status==="PROTECTED"?"PRESERVED":p.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":p.status==="HOLD"?"UNCONFIRMED":"NOT_PERFORMED";
+  add("perspective","Перспектива",perspectiveStatus,inherited?"Без изменения ракурса":
+    partial?"Не все геометрические критерии подтверждены":explain(p.reason,perspectiveStatus==="UNCONFIRMED"?"Безопасная трансформация не подтверждена":intent==="ANGLE"?"Глубинная перспектива сохранена":""));
+  if(adaptive)add("retry","Повторный анализ",adaptive.attempt_count>1?"MEASURED":"NOT_APPLICABLE",
+    adaptive.attempt_count>1?("Анализов: "+adaptive.attempt_count+" из "+adaptive.max_attempts+" · "+(adaptive.selected_attempt>1?"выбран вариант "+adaptive.selected_attempt:"сохранён первый безопасный результат")):"Дополнительные попытки не понадобились или ракурс защищён");
+  add("exposure","Экспозиция",own("exposure")?"APPLIED":ph.exposure_status==="APPLIED"?"APPLIED":ph.exposure_status==="HOLD"?"PRESERVED":proofStatus(ph.exposure_status),
+    own("exposure")?ev(params.exposure):ph.exposure_status==="APPLIED"?ev(ph.exposure_ev):explain(ph.exposure_reason,ph.exposure_status==="HOLD"?"Дополнительная коррекция не применена":""));
+  const wb=checks.RAW_CAMERA_WB_APPLIED==="PASS";
+  add("color","Баланс белого / цвет",own("color")||ph.color_status==="APPLIED"?"APPLIED":wb||ph.color_status==="HOLD"?"PRESERVED":proofStatus(ph.color_status),
+    own("color")||ph.color_status==="APPLIED"?"Коэффициенты RGB: "+(own("color")?params.color:ph.gain_rgb||[]).join(" / "):wb?"Сохранён баланс камеры; дополнительной коррекции нет":explain(ph.color_reason,""));
+  add("master","TIFF 16 бит",proofStatus(checks.TIFF_READBACK),"Файл проверен; это не подтверждение исправленной перспективы");
+  const canvas=a.canvas;
+  const needsCanvas=!!canvasPlan(q,job);
+  add("canvas","Заполнение окружения",canvas?.decision==="APPROVED"&&canvas.can_download?"APPLIED":
+    canvas?.active?"PROCESSING":canvas?.can_review?"REVIEW_REQUIRED":
+    ["HOLD","FAILED"].includes(canvas?.status)?"UNCONFIRMED":needsCanvas?"PENDING":"NOT_APPLICABLE",
+    needsCanvas?"Заполнение только по маске; отдельная приёмка":"");
+  add("review","Визуальная приёмка",a.approved?"APPLIED":a.d?.decision==="REWORK_REQUESTED"?"REVIEW_REQUIRED":"PENDING",
+    a.approved?"Утверждено пользователем":"Автоматическая проверка не заменяет визуальное утверждение");
+  const hold=measuredGeometryHold(q);
+  const incomplete=rows.some(x=>x.status==="UNCONFIRMED"||x.status==="PARTIAL");
+  return {policy:"TECH_STAGE_REPORT_V1",processing_complete:true,
+          quality:hold?"GEOMETRY_REVIEW_REQUIRED":incomplete?"REVIEW_REQUIRED":"VISUAL_REVIEW_REQUIRED",
+          geometry_confirmed:!hold&&["APPLIED","NO_CHANGE_NEEDED","PRESERVED"].includes(perspectiveStatus),
+          attempts:adaptive?.attempts||[],rows};
+}
+
 function state(job,a) {
   // The producer may finish its work before the receiver verifies its R2 proof.
   // Never display "awaiting human QA" until the strict technical gate actually passes.
@@ -518,6 +603,7 @@ function state(job,a) {
     root_job_id:job.root_job_id||job.job_id,
     source_sha256:job.source_sha256,source_bytes:job.source_bytes,
     source_verification:sourceVerification(job,a),
+    processing_summary:processingSummary(job,a),
     automatic_geometry_analysis:a.q?.auto_geometry_analysis?{
       status:a.q.auto_geometry_analysis.status,
       intent:effectiveGeometryIntent(a.q),
@@ -569,7 +655,7 @@ function state(job,a) {
     message:a.q?.final_plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED"||a.q?.auto_optics_correction?.plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED"?"Обнаружена остаточная кривизна архитектурных линий. Мастер не допускается к утверждению.":
     a.d?.decision==="REWORK_REQUESTED"?
       "Мастер возвращён на доработку. Для фронтального фасада запустите автоисправление перспективы либо укажите 4 угла; для света и цвета доступен отдельный корректор.":
-      measuredGeometryHold(a.q)?"Геометрия требует доработки: автоматическая коррекция не подтвердила обе оси.":
+      measuredGeometryHold(a.q)?"Обработка завершена, геометрия не подтверждена. Доступен черновик для просмотра и скачивания.":
       a.q&&job.geometry_retry_reference_sha256===a.q.master_sha256?"Повторная коррекция не изменила мастер. Нового подтверждённого геометрического преобразования нет; проверьте остаточный дефект.":
       a.q?"Технический мастер готов; требуется визуальное утверждение QA.":
       qaIntegrityHold?"HOLD: технический TIFF сохранён, но проверка целостности не подтверждена. Откройте диагностику задания.":
