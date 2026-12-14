@@ -448,6 +448,7 @@ function sourceVerification(job,a){
       distortion?.status==="HOLD"?"HOLD_UNCALIBRATED":"NOT_PERFORMED",
     optical_correction_reason:distortion?.reason||null,
     plumb_line_review:q?.final_plumb_line_review||null,
+    frontal_lock_review:q?.final_frontal_review||null,
     optical_plumb_line_review:optics?.plumb_line_review||null,
     optical_profile_strength:distortion?.profile_strength??distortion?.profile_stage?.profile_strength??null,
     residual_radial_correction:optics?.residual_radial_correction||null,
