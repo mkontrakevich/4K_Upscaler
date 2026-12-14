@@ -3,6 +3,7 @@ import {fullExtentProof} from "./editorial_full_extent_proof.js";
 import { WorkflowEntrypoint } from "cloudflare:workers";
 import { getContainer } from "@cloudflare/containers";
 import { runCanvasFill } from "./editorial_canvas_fill.js";
+import { persistGeometryExperience,geometryHistoryHint } from "./editorial_geometry_experience.js";
 
 // Independent container instance: no Internet, no OpenRouter credentials, no
 // main MG4K processor recycling, and no accidental paid generation.
@@ -75,7 +76,8 @@ async function start(env,id,job,previewOnly=false){
       "x-source-sha256":inputSha,
       "x-source-filename":encodeURIComponent(job.filename),"x-mg4k-source-size":String(input.size),
       ...(job.correction_plan?{"x-mg4k-correction-plan":encodeURIComponent(JSON.stringify(job.correction_plan))}:{}),
-      ...(!previewOnly&&job.scene_intelligence?{"x-mg4k-scene-intelligence":encodeURIComponent(JSON.stringify(job.scene_intelligence))}:{})
+      ...(!previewOnly&&job.scene_intelligence?{"x-mg4k-scene-intelligence":encodeURIComponent(JSON.stringify(job.scene_intelligence))}:{}),
+      ...(!previewOnly&&!job.correction_plan&&job.geometry_history?{"x-mg4k-geometry-history":encodeURIComponent(JSON.stringify(job.geometry_history))}:{})
     }
   });
   const fetchPromise=c.fetch(request);
@@ -97,6 +99,7 @@ async function proof(env,id,job){
   const qa=await r.json();
   // Archive before any QA rejection; never store this as an approved technical proof.
   await archiveTechnicalCandidate(env,id,job,qa);
+  await persistGeometryExperience(env,id,job,qa,n=>c.fetch(new Request(endpoint(id,"geometry-attempt-"+n))));
   if(job.scene_intelligence&&(qa.auto_geometry_analysis?.semantic_input_sha256!==job.source_sha256||qa.auto_geometry_analysis?.semantic_policy!=="GEOMETRY_INTELLIGENCE_V2"))throw Error("EDITORIAL_SEMANTIC_PROCESSOR_LINEAGE_HOLD");
   const geometryPlan=job.correction_plan?.type==="GEOMETRY_FACADE_QUAD_V1";
   const parentPhoto=job.correction_plan?.photometric_policy==="EXPLICIT_PARENT_MASTER_V2";
@@ -486,7 +489,8 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
         const j=await o.json();
         if(j.job_id!==id||!SHA.test(j.source_sha256)||j.source_bytes>90*1024*1024)
           throw Error("technical_job_invalid");
-        return {source_key:j.source_key,source_sha256:j.source_sha256,source_bytes:j.source_bytes,
+        return {job_id:id,root_job_id:j.root_job_id||id,revision_num:j.revision_num||1,
+                source_key:j.source_key,source_sha256:j.source_sha256,source_bytes:j.source_bytes,
                 filename:j.filename,mime:j.mime,
                 correction_plan:j.correction_plan||null};
       });
@@ -501,6 +505,13 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
         return r?.status==="READY"&&r.source_sha256===job.source_sha256?r:null;
       });
       job.scene_intelligence=semantic;
+      job.geometry_history=await step.do("read-approved-geometry-experience",async()=>{
+        if(job.correction_plan)return null;
+        const object=await env.TROPICANA_EDITORIAL_R2.get(root+"job.json");
+        const ownerJob=object?await object.json():null;
+        if(!ownerJob||ownerJob.job_id!==id||ownerJob.source_sha256!==job.source_sha256)return null;
+        try{return await geometryHistoryHint(env,ownerJob)}catch{return null}
+      });
       await step.do("start-technical-processor",()=>start(env,id,job));
       let ready=false;
       for(let n=0;n<96;n++){
