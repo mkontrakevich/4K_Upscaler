@@ -435,7 +435,8 @@
       <section id="intake-geometry-hold" class="source-state" data-phase="error" hidden role="status">
         <strong>Геометрия требует исправления</strong>
         <p id="intake-geometry-hold-reason"></p>
-        <p>Заполнение окружения доступно только после исправления и утверждения геометрии.</p>
+        <p id="intake-hold-canvas-rule">Заполнение окружения доступно только после исправления и утверждения геометрии.</p>
+        <button type="button" class="btn mutebtn" id="intake-hold-continue" hidden>Продолжить с предупреждением</button>
         <button class="btn primary-action" id="intake-hold-retry" type="button" hidden>Исправить геометрию</button>
         <button class="btn mutebtn" id="intake-hold-front" type="button" hidden>Фасад должен быть фронтальным</button>
         <p id="intake-hold-unavailable" hidden>Автоматическая доработка этой версии недоступна. Начните новое задание с оригинальной фотографии.</p>
@@ -857,18 +858,18 @@ async function renderCanvasFill(data){
  const fraction=data.automatic_geometry_analysis?.canvas_review?.background_fraction;
  const active=c?.active===true;
  e("intake-canvas-start").disabled=canvasFillBusy||data.can_canvas_fill!==true;
- e("intake-canvas-start").hidden=!c&&data.geometry_hold===true;
+ e("intake-canvas-start").hidden=!c&&data.geometry_hold===true&&!data.canvas_geometry_warning;
  e("intake-canvas-start").textContent=c?.can_reuse_donor?"Пересобрать швы без оплаты":c?.can_retry?"Повторить заполнение":"Заполнить пустые области";
  e("intake-canvas-regenerate").hidden=!(c?.can_reuse_donor&&c?.can_retry);
  e("intake-canvas-regenerate").disabled=canvasFillBusy||!(c?.can_reuse_donor&&c?.can_retry);
  e("intake-canvas-progress").hidden=studioEmbedded||(!active&&typeof c?.progress!=="number");
  if(typeof c?.progress==="number")e("intake-canvas-progress").value=c.progress;else e("intake-canvas-progress").removeAttribute("value");
  const stages={dispatch:"Запуск",verify_master:"Проверка TIFF и маски",generation:"Генерация окружения",masked_composition:"Совмещение только по маске",verification:"Проверка неизменности исходных пикселей",visual_review:"Ожидает визуальной приёмки"};
- e("intake-canvas-notice").textContent=c?.decision==="APPROVED"?"Заполнение утверждено. Технический мастер сохранён отдельно.":
+ e("intake-canvas-notice").textContent=c?.decision==="APPROVED"?(data.canvas_geometry_warning?"Заполнение утверждено. Геометрия не подтверждена; это отмечено в имени TIFF.":"Заполнение утверждено. Технический мастер сохранён отдельно."):
    c?.decision==="REJECTED"?"Заполнение отклонено. Повторный запуск требует нового подтверждения расходов.":
    c?.status==="HOLD"||c?.status==="FAILED"?"Заполнение остановлено: "+(c.error||"не пройдена проверка")+". Исходный TIFF сохранён.":
    c?((stages[c.stage]||c.status)+(typeof c.progress==="number"?" · "+c.progress+"%":"")):
-   (Number.isFinite(fraction)?"Пустая область: "+(fraction*100).toFixed(1)+"%. ":"")+(data.geometry_hold?"Сначала исправьте геометрию — действие находится выше.":"После утверждения геометрии заполните только недостающие области. Один платный запрос к Nano Banana Pro.");
+   (Number.isFinite(fraction)?"Пустая область: "+(fraction*100).toFixed(1)+"%. ":"")+(data.canvas_geometry_warning?"Можно заполнить только пустую область. Геометрия остаётся неподтверждённой. Один платный запрос к Nano Banana Pro.":data.geometry_hold?"Сначала исправьте геометрию либо продолжите с предупреждением, если эта версия подходит.":"После утверждения геометрии заполните только недостающие области. Один платный запрос к Nano Banana Pro.");
  const ready=c?.can_preview===true,review=c?.can_review===true;
  e("intake-canvas-review").hidden=!ready;
  e("intake-canvas-download").hidden=c?.can_download!==true;
@@ -903,6 +904,22 @@ async function renderCanvasFill(data){
   updateIntakeActions();
  }catch(error){if(seq===canvasFillLoadSeq){resetCanvasFill();e("intake-canvas-split-status").textContent=String(error.message||error);}}
 }
+async function acceptCanvasWarning(){
+ const id=intakeId,master=intakeState?.technical_qa?.master_sha256;
+ if(!id||!master||intakeBusy||!intakeState?.can_accept_canvas_warning)return;
+ if(!confirm("Продолжить с текущей геометрией? Это не утверждает её и не запускает платную генерацию."))return;
+ intakeBusy=true;updateIntakeActions();
+ try{
+  const r=await fetch(base+"/job/canvas-geometry-consent?job="+encodeURIComponent(id),{
+    method:"POST",headers:sessionHeaders({"content-type":"application/json"}),
+    body:JSON.stringify({master_sha256:master,continue_with_warning:true})
+  });
+  const result=await r.json();if(!r.ok||!result.ok)throw Error(result.error||"warning_consent_failed");
+  await intakeStatus();
+  if(intakeId===id)e("intake-canvas-fill").scrollIntoView({block:"start",behavior:"smooth"});
+ }catch(err){if(intakeId===id)e("intake-geometry-hold-reason").textContent="Разрешение не сохранено: "+String(err.message||err);}
+ finally{intakeBusy=false;updateIntakeActions();}
+}
 async function launchCanvasFill(forcePaid=false){
  if(canvasFillBusy||!intakeId||!intakeState?.can_canvas_fill)return;
  const reuse=!forcePaid&&intakeState.canvas_fill?.can_reuse_donor===true;
@@ -932,7 +949,8 @@ async function downloadCanvasFill(){
   const r=await fetch(base+"/job/canvas-download?job="+encodeURIComponent(intakeId),{headers:sessionHeaders()});
   if(!r.ok)throw Error("canvas_download_http_"+r.status);
   const url=URL.createObjectURL(await r.blob()),a=document.createElement("a");
-  a.href=url;a.download="MG4K_CANVAS_"+intakeId+".tif";a.click();setTimeout(()=>URL.revokeObjectURL(url),60000)
+  a.href=url;a.download="MG4K_CANVAS_"+(intakeState?.canvas_geometry_warning?"ГЕОМЕТРИЯ_НЕ_ПОДТВЕРЖДЕНА_":"")+intakeId+".tif";
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000)
  }catch(error){e("intake-canvas-notice").textContent="Ошибка скачивания: "+String(error.message||error)}
  finally{canvasFillBusy=false;updateIntakeActions()}
 }
@@ -949,6 +967,12 @@ function renderGeometryHold(data){
  const h=geometryHoldPresentation(data);
  e("intake-geometry-hold").hidden=!h.blocked;
  e("intake-geometry-hold-reason").textContent=h.reason;
+ const proceed=e("intake-hold-continue");
+ proceed.hidden=data.can_accept_canvas_warning!==true;
+ proceed.disabled=intakeBusy||data.can_accept_canvas_warning!==true;
+ e("intake-hold-canvas-rule").textContent=data.canvas_geometry_warning?"Заполнение разрешено только по маске. Предупреждение о геометрии сохраняется.":
+   data.can_accept_canvas_warning?"Можно продолжить заполнение с текущей геометрией. Платный запрос подтверждается отдельно.":
+   "Заполнение окружения доступно только после исправления и утверждения геометрии.";
  e("intake-hold-retry").hidden=!h.retry;e("intake-hold-retry").disabled=intakeBusy||!h.retry;
  e("intake-hold-front").hidden=!h.front;e("intake-hold-front").disabled=intakeBusy||!h.front;
  e("intake-hold-unavailable").hidden=h.retry||h.front;
@@ -1218,7 +1242,7 @@ function renderTechnicalProgress(data){
  let progress=pending?null:finished?100:running&&Number.isFinite(data.progress)?Math.max(0,Math.min(99,data.progress)):null;
  let visible=pending||running||finished||failed,canvasFailed=false;
  const canvas=data.canvas_fill;
- if(!pending&&!failed&&data.approval?.decision==="APPROVED"&&(data.canvas_fill_available||canvas)){
+ if(!pending&&(!failed&&data.approval?.decision==="APPROVED"||data.canvas_geometry_warning)&&(data.canvas_fill_available||canvas)){
   visible=true;
   const labels={dispatch:"Запуск заполнения",verify_master:"Проверка TIFF и маски",generation:"Генерация окружения",masked_composition:"Совмещение по маске",verification:"Проверка исходных пикселей"};
   canvasFailed=["HOLD","FAILED"].includes(canvas?.status);
@@ -1226,14 +1250,14 @@ function renderTechnicalProgress(data){
   else if(canvasFailed){label="Заполнение остановлено";progress=null;}
   else if(canvas?.can_review===true){label="Проверьте заполнение";progress=null;}
   else if(canvas?.active===true){label=labels[canvas.stage]||"Заполнение окружения";progress=Number.isFinite(canvas.progress)?Math.max(0,Math.min(99,canvas.progress)):null;}
-  else{label="Геометрия утверждена · заполните окружение";progress=null;}
+  else{label=data.canvas_geometry_warning?"Геометрия не подтверждена · заполнение доступно":"Геометрия утверждена · заполните окружение";progress=null;}
  }else if(!pending&&finished&&!data.approval){label="TECH MASTER готов · требуется приёмка";}
 
  line.hidden=!visible;
  e("intake-live-action").textContent=label;
  out.textContent=progress===null?"":Math.round(progress)+"%";
  if(!visible){bar.value=0;bar.hidden=true;}
- else if((failed||canvasFailed)&&!pending){bar.hidden=true;}
+ else if((failed&&!data.canvas_geometry_warning||canvasFailed)&&!pending){bar.hidden=true;}
  else{bar.hidden=false;if(progress===null)bar.removeAttribute("value");else bar.value=progress;}
  bar.title="Выполненные этапы, не прогноз времени";
  if(studioEmbedded)window.parent.postMessage({type:"MG4K_TECH_STATE",jobId:data.job_id||intakeId,status:pending?"REWORK_SUBMITTING":data.status,stage:data.stage,revision:pending?revision+1:revision,label,progress,indeterminate:visible&&!failed&&!canvasFailed&&progress===null&&(!canvas||canvas.active===true)&&!(finished&&!canvas),canStart:data.can_start_processing===true,canApprove:data.can_approve===true,error:data.error?technicalFailureMessage(data.error):null},location.origin);
@@ -2034,6 +2058,7 @@ e("intake-revision-submit").addEventListener("click",uploadRevision);
  e("intake-revision-file").addEventListener("change",updateIntakeActions);
  e("intake-front-auto").addEventListener("click",automaticFrontRework);
  e("intake-hold-front").addEventListener("click",automaticFrontRework);
+ e("intake-hold-continue").addEventListener("click",acceptCanvasWarning);
  e("intake-hold-retry").addEventListener("click",()=>intakeState?.frontal_rework_available?automaticFrontRework():startAutoGeometryVersion());
 
 e("intake-auto-rework").addEventListener("click",automaticRework);
