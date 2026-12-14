@@ -1237,3 +1237,38 @@ test("rejected technical diagnostic survives QA refusal without creating an appr
  assert.equal(await readTechnicalCandidate(h.env,id,job),null);
  assert.equal((await (await h.call(endpoint)).json()).candidate_available,false);
 });
+
+test("draft remains downloadable on geometry HOLD without final approval or handoff",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ const root="tropicana-park/editorial-jobs/"+job.job_id+"/";
+ const proof=await (await h.r2.get(root+"technical/qa.json")).json();
+ proof.auto_geometry_analysis={semantic_advice:{mode:"MAIN_PLANE"}};
+ await h.r2.put(root+"technical/qa.json",JSON.stringify(proof));
+ const ep=(x,id=job.job_id)=>"/api/editorial/job/"+x+"?job="+id;
+ const st=await (await h.call(ep("status"))).json();
+ assert.equal(st.geometry_hold,true);
+ assert.equal(st.can_approve,false);
+ assert.equal(st.draft_result.sha256,sha);
+ const draft=await h.call(ep("draft-download"));
+ assert.equal(draft.status,200);
+ assert.match(draft.headers.get("content-disposition"),/DRAFT_UNAPPROVED/);
+ assert.equal((await h.call(ep("draft-download"),"GET",null,false)).status,404);
+ assert.equal((await h.call(ep("download"))).status,409);
+ assert.equal((await h.call(ep("handoff"),"POST",{})).status,409);
+ assert.equal((await h.call(ep("geometry-feedback"),"POST",{label:"UPPER_RIGHT_DOWN",master_sha256:"f".repeat(64)})).status,409);
+ assert.equal((await h.call(ep("geometry-feedback"),"POST",{label:"UPPER_RIGHT_DOWN",master_sha256:sha})).status,200);
+ assert.equal((await (await h.call(ep("status"))).json()).geometry_feedback,"UPPER_RIGHT_DOWN");
+ h.env.TROPICANA_TECH_WORKFLOW={create:async()=>({})};
+ const next=await h.call(ep("rework/geometry"),"POST",{anchor_mode:"AUTO_FRONT",frontality_requested:true,
+   dominant_facade_confirmed:true,commit_parent_return:true,master_sha256:sha,note:"The top horizontal line falls to the right."});
+ assert.equal(next.status,201);
+ const childId=(await next.json()).job_id, childRoot="tropicana-park/editorial-jobs/"+childId+"/";
+ const child=await (await h.r2.get(childRoot+"job.json")).json();
+ assert.equal(child.correction_plan.frontal_review_focus,"UPPER_AND_LOWER_HORIZONTALS");
+ await h.r2.put(childRoot+"processing-state.json",JSON.stringify({status:"HOLD"}));
+ assert.equal((await (await h.call(ep("status",childId))).json()).draft_result.previous,true);
+ assert.equal((await h.call(ep("draft-download",childId))).status,200);
+ // Corrupted parent is not exposed as a child's fallback.
+ await h.r2.put(root+"technical/master16.tif",new Uint8Array(1100000),{httpMetadata:{contentType:"image/tiff"}});
+ assert.equal((await h.call(ep("draft-download",childId))).status,409);
+});
