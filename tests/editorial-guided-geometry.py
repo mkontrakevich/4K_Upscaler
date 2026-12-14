@@ -142,3 +142,20 @@ for bad in ({**analysis,"scene":{"intent":"ANGLE"}},{**analysis,"diagnostic_line
     else:
         raise AssertionError("Ambiguous scene must HOLD")
 print("AUTOMATIC_FRONT_PERSPECTIVE_SYNTHETIC_PASS")
+
+# An acceptable overall score must not conceal a remaining roof-line tilt.
+from editorial_facade_geometry import _review_horizontal_bands
+levels = np.linspace(.20,.80,40)
+axis_lines = np.column_stack((np.full(40,.2), levels, np.full(40,.8),levels))
+before = np.linspace(1.0, .1, 40)
+after = np.full(40,.20)
+bands = _review_horizontal_bands(axis_lines,before,after)
+assert bands["upper"]["support"] >= 3 and bands["lower"]["support"] >= 3
+after[:8] = .90
+try:
+    _review_horizontal_bands(axis_lines,before,after)
+except GeometryHold as exc:
+    assert "horizontal_band_residual_QA_failed_upper" in str(exc)
+else:
+    raise AssertionError("an unlevel roof band must not be hidden by lower lines")
+print("REGIONAL_FRONTAL_QA_PASS")
