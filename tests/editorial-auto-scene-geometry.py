@@ -166,3 +166,29 @@ with tempfile.TemporaryDirectory() as directory:
     assert q["HDR_applied"] is False
     assert hashlib.sha256(source.read_bytes()).hexdigest()==digest
 print("SEMANTIC_MAIN_PLANE_AND_PROTECTED_COMPOSITION_PASS")
+
+
+# Automatic fallback uses the same unwarped input, exactly one extra analysis
+# pass and never forces frontalization from an unknown scene.
+from unittest.mock import patch
+from editorial_auto_vertical_perspective import retry_geometry
+hold={"status":"HOLD","reason":"VERTICAL_VP_UNSTABLE"}
+weak={"scene":{"intent":"UNKNOWN","confidence":.69},"verticals":{"status":"HOLD"}}
+extended={**weak,"analysis_dimensions":[2400,1600]}
+with patch("editorial_auto_perspective_analysis.analyze",return_value=extended) as again, patch("editorial_auto_vertical_perspective.apply",return_value=(blank16,hold)) as solve, patch("editorial_auto_roll_correction.apply",return_value=(blank16,hold)):
+    output,obs,p,r,retry=retry_geometry(blank16,weak,hold,hold)
+    assert again.call_count==1 and again.call_args.kwargs["retry"] is True
+    assert solve.call_args.kwargs["semantic_advice"]["mode"]=="PRESERVE_DEPTH"
+    assert retry["attempts"]==1 and retry["status"]=="NO_SAFE_CORRECTION"
+    assert np.array_equal(output,blank16) and obs is weak
+with patch("editorial_auto_perspective_analysis.analyze") as again:
+    *_,retry=retry_geometry(blank16,weak,{"status":"APPLIED"},hold)
+    assert retry["attempts"]==0 and not again.called
+    *_,retry=retry_geometry(blank16,weak,hold,hold,portrait)
+    assert retry["status"]=="PROTECTED_SCENE" and not again.called
+candidate=blank16.copy()
+with patch("editorial_auto_perspective_analysis.analyze",return_value=extended), patch("editorial_auto_vertical_perspective.apply",return_value=(candidate,{"status":"APPLIED","facade_frontality_changed":False})):
+    output,obs,p,r,retry=retry_geometry(blank16,weak,hold,hold)
+    assert retry["status"]=="APPLIED" and retry["selected_pass"]=="RETRY"
+    assert output is candidate and p["status"]=="APPLIED"
+print("AUTOMATIC_GEOMETRY_RETRY_CONTRACT_PASS")
