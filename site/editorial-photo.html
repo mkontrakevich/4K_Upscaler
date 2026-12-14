@@ -443,6 +443,7 @@
         <p id="intake-hold-unavailable" hidden>Автоматическая доработка этой версии недоступна. Начните новое задание с оригинальной фотографии.</p>
       </section>
       <div id="intake-visual-checks" class="qa-checklist" hidden>
+        <p id="intake-frontal-review-warning" class="muted" role="status" hidden></p>
         <label><input type="checkbox" id="intake-check-preview"> Изображение рассмотрено в полном разрешении</label>
         <label><input type="checkbox" id="intake-check-geometry"> <span id="intake-geometry-check-label">Геометрия, перспектива и архитектура соответствуют исходнику</span></label>
         <label><input type="checkbox" id="intake-check-materials"> Материалы, свет и идентичность объектов сохранены; HDR отсутствует</label>
@@ -1175,6 +1176,10 @@ function updateSourceVerification(data){
  const lock=v.frontal_lock_review;
  const lockRow=e("intake-frontal-review-row");
  lockRow.hidden=!lock||lock.status==="NOT_APPLICABLE";
+ const lockWarning=e("intake-frontal-review-warning");
+ lockWarning.hidden=lockRow.hidden;
+ lockWarning.textContent=lock?.status==="WARNING"?"Фронтальная геометрия требует внимания: проверьте горизонтали и растяжение. Результат доступен для сравнения; реальные пропорции не подтверждены.":lock?.status==="UNVERIFIED"?"Фронтальная геометрия не измерена полностью; проверьте исходник и результат.":"Физические пропорции фасада не подтверждены эталоном. Проверьте архитектуру перед утверждением.";
+
  if(!lockRow.hidden){
    const bands=lock.horizontal_regions?.bands||{};
    const zones=[["upper","Верх"],["middle","Середина"],["lower","Низ"]].map(([key,label])=>{
