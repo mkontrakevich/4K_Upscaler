@@ -100,6 +100,16 @@ def preview(rgb16,focal_35mm):
     mask=cv2.warpPerspective(np.ones((hh,ww),np.uint8),H,(ww,hh),flags=cv2.INTER_NEAREST)
     blank=1-float(mask.mean())
     if blank>.45:return None,{**ev,"reason":"FULL_EXTENT_BACKGROUND_LIMIT"}
+    view, before, after = render_and_measure(small,white,H,mask,ev["tracks"])
+    ev.update({"preview_dimensions":[ww,hh],"preview_homography":H.tolist(),"source_dimensions":[w,h],"blank_fraction":blank,
+        "crop_fraction":0.,"redetected_before":metrics(before),"redetected_after":metrics(after),"redetection_count":len(after),
+        "HDR_applied":False,"generative_processing":False,"human_visual_QA":"PENDING"})
+    return view,ev
+
+
+def render_and_measure(small,white,H,mask,tracks):
+    """Same spatial matching and display for both competing camera models."""
+    hh,ww=small.shape[:2]
     warped=cv2.warpPerspective(small,H,(ww,hh),flags=cv2.INTER_LINEAR)
     view=np.uint8(np.rint(np.clip(warped.astype(np.float32)/white*.96,0,1)**(1/2.2)*255));view[mask==0]=36
     gray=cv2.createCLAHE(clipLimit=2.,tileGridSize=(8,8)).apply(cv2.cvtColor(view,cv2.COLOR_RGB2GRAY))
@@ -107,7 +117,7 @@ def preview(rgb16,focal_35mm):
     found=np.empty((0,2,2)) if detected is None else detected.reshape(-1,2,2).astype(float)
     used=set();after=[];before=[]
     # Spatial overlap, not target angle, chooses matches on the output pixels.
-    for t in ev["tracks"]:
+    for t in tracks:
         p=np.array(t["xyxy_norm"]).reshape(2,2)*[ww,hh];q=project(p[None],H)[0]
         d=q[1]-q[0];L=np.linalg.norm(d);u=d/max(L,1e-9);normal=np.array([-u[1],u[0]]);local=[]
         for j,v in enumerate(found):
@@ -123,7 +133,4 @@ def preview(rgb16,focal_35mm):
         if local:
             _,j,v=min(local,key=lambda item:item[0]);used.add(j);t["redetected_deg"]=float(angles(v[None])[0])
             t["redetected_xyxy_norm"]=(v/[ww,hh]).ravel().tolist();before.append(t["before_deg"]);after.append(t["redetected_deg"])
-    ev.update({"preview_dimensions":[ww,hh],"preview_homography":H.tolist(),"source_dimensions":[w,h],"blank_fraction":blank,
-        "crop_fraction":0.,"redetected_before":metrics(before),"redetected_after":metrics(after),"redetection_count":len(after),
-        "HDR_applied":False,"generative_processing":False,"human_visual_QA":"PENDING"})
-    return view,ev
+    return view,before,after
