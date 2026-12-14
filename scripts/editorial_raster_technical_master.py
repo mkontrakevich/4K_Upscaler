@@ -32,7 +32,7 @@ def sha(path: Path) -> str:
     return h.hexdigest()
 
 
-def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_plan: Path | None = None, progress_path: Path | None = None, scene_intelligence: Path | None = None) -> dict:
+def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_plan: Path | None = None, progress_path: Path | None = None, scene_intelligence: Path | None = None, geometry_history: Path | None = None) -> dict:
     def report(stage, percent):
         if progress_path is not None:
             tmp = progress_path.with_suffix(".tmp")
@@ -126,6 +126,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
     auto_perspective = None
     auto_photometry = None
     adaptive_geometry = None
+    geometry_experience = None
 
     # Initial TECH MASTER is an active technical-development pipeline:
     # verified optics -> camera geometry -> neutral exposure/color.
@@ -186,8 +187,28 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
                 auto_perspective={"status":"HOLD","reason":"EXPLICIT_FACADE_SINGLE_WARP"}
             else:
                 from editorial_adaptive_geometry import run as adaptive_run
+                from editorial_geometry_experience import make_archive
+                archive=None
+                preferred=None
+                try:
+                    archive,geometry_experience=make_archive(out,rgb16,source_kind,expected_sha.lower(),auto_optics)
+                    if geometry_history is not None:
+                        history=json.loads(geometry_history.read_text(encoding="utf-8"))
+                        if (history.get("source_sha256")==expected_sha.lower() and
+                            history.get("optics_proof_sha256")==geometry_experience["optics_proof_sha256"] and
+                            history.get("native_dimensions")==geometry_experience["native_dimensions"] and
+                            history.get("coordinate_basis")==geometry_experience["coordinate_basis"] and
+                            history.get("profile") in ("SHADOW_DETAIL","LONG_STRUCTURAL_LINES")):
+                            preferred=history["profile"]
+                            geometry_experience["prior_approved_job_id"]=history.get("job_id")
+                except Exception as error:
+                    if geometry_experience is None:
+                        geometry_experience={"policy":"GEOMETRY_EXPERIENCE_V1","source_sha256":expected_sha.lower(),
+                                             "archive_error":type(error).__name__}
+                    else:
+                        geometry_experience["history_error"]=type(error).__name__
                 rgb16,auto_perspective,auto_geometry,adaptive_geometry=adaptive_run(
-                    rgb16,post_roll_analysis,semantic_advice,report)
+                    rgb16,post_roll_analysis,semantic_advice,report,archive,preferred)
         except Exception as error:
             auto_perspective = {
                 "schema":1, "engine":"AUTO_VERTICAL_PERSPECTIVE_V1", "status":"HOLD",
@@ -328,6 +349,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         "final_plumb_line_review":final_plumb,
         "final_frontal_review":final_front,
         "adaptive_geometry_review":adaptive_geometry,
+        "geometry_experience":geometry_experience,
         "auto_geometry_analysis": scene_analysis,
         "auto_geometry_analysis_status": scene_analysis["status"],
         "auto_geometry_correction": auto_geometry,
@@ -493,8 +515,9 @@ def main() -> None:
     p.add_argument("--correction-plan", type=Path, default=None)
     p.add_argument("--progress-path", type=Path, default=None)
     p.add_argument("--scene-intelligence", type=Path, default=None)
+    p.add_argument("--geometry-history", type=Path, default=None)
     args = p.parse_args()
-    print(json.dumps(prepare(args.input, args.out, args.job_id, args.source_sha256, args.correction_plan, args.progress_path, args.scene_intelligence),
+    print(json.dumps(prepare(args.input, args.out, args.job_id, args.source_sha256, args.correction_plan, args.progress_path, args.scene_intelligence, args.geometry_history),
                      ensure_ascii=False, indent=2))
 
 
