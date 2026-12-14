@@ -209,6 +209,23 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
                         geometry_experience["history_error"]=type(error).__name__
                 rgb16,auto_perspective,auto_geometry,adaptive_geometry=adaptive_run(
                     rgb16,post_roll_analysis,semantic_advice,report,archive,preferred)
+                # A downstream photometry/encoding failure must not discard
+                # already rendered geometry candidates.
+                try:
+                    out.mkdir(parents=True,exist_ok=True)
+                    checkpoint={"job_id":job_id,"source_sha256":expected_sha.lower(),
+                        "technical_version":"ADAPTIVE_GEOMETRY_EXPERIENCE_V1",
+                        "geometry_experience":geometry_experience,
+                        "adaptive_geometry_review":adaptive_geometry,
+                        "auto_optics_correction":auto_optics,
+                        "HDR_applied":False,"generative_processing":False}
+                    target=out/"geometry-experience-checkpoint.json"
+                    temp=target.with_suffix(".tmp")
+                    temp.write_text(json.dumps(checkpoint,ensure_ascii=False),encoding="utf-8")
+                    temp.replace(target)
+                except Exception as error:
+                    if geometry_experience is not None:
+                        geometry_experience["checkpoint_error"]=type(error).__name__
         except Exception as error:
             auto_perspective = {
                 "schema":1, "engine":"AUTO_VERTICAL_PERSPECTIVE_V1", "status":"HOLD",
