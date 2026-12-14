@@ -180,3 +180,23 @@ backed by an explicit measured acceptance ledger.
   frontal review with human decisions. This is a labelled observation archive,
   not automatic retraining, and not a cross-project search/index service.
 - Actual facade and known-dimension visual acceptance remain required.
+
+
+## Automatic geometry retry and stage outcomes
+
+One bounded alternate analysis (up to 2400 pixels on the longest side,
+different contrast normalization and distinct-track evidence) is executed
+on the same unwarped input when primary geometry is not applied and
+evidence remains uncertain. Existing safety/QA thresholds are unchanged.
+Only an independently accepted correction can replace the primary result.
+An unknown or depth-preserving scene must not receive forced frontalization
+from retry evidence. Protected portraits/reportage/panoramas are excluded.
+The extra pass is CPU-only, with no paid generation or HDR.
+
+The interface must show each measured/applied/held/not-performed operation
+outside collapsed technical diagnostics, including primary vs retry,
+scene intent, angles, exposure, color and TIFF integrity. Completion is
+processing progress, not visual acceptance. An unresolved candidate remains
+a downloadable draft subject to the existing ownership and handoff gates.
+The frontal action is offered only for a frontal candidate. Real RAW
+acceptance, including DSC09818.ARW, is still required.
