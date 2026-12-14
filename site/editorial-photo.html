@@ -364,6 +364,7 @@
           <div><span>Виньетирование</span><strong id="intake-source-vignetting">Ожидание</strong></div>
           <div><span>Геометрия кадра</span><strong id="intake-source-geometry">Ожидание</strong></div>
           <div><span>Вертикальная перспектива</span><strong id="intake-source-perspective">Ожидание</strong></div>
+          <div id="intake-frontal-review-row" hidden><span>Фронтальная геометрия</span><strong id="intake-frontal-review"></strong></div>
           <div><span>Экспозиция</span><strong id="intake-source-exposure">Ожидание</strong></div>
           <div><span>Цвет / баланс белого</span><strong id="intake-source-color">Ожидание</strong></div>
           <div><span>Анализ диапазона</span><strong id="intake-source-range">Ожидание</strong></div>
@@ -442,6 +443,7 @@
         <p id="intake-hold-unavailable" hidden>Автоматическая доработка этой версии недоступна. Начните новое задание с оригинальной фотографии.</p>
       </section>
       <div id="intake-visual-checks" class="qa-checklist" hidden>
+        <p id="intake-frontal-review-warning" class="muted" role="status" hidden></p>
         <label><input type="checkbox" id="intake-check-preview"> Изображение рассмотрено в полном разрешении</label>
         <label><input type="checkbox" id="intake-check-geometry"> <span id="intake-geometry-check-label">Геометрия, перспектива и архитектура соответствуют исходнику</span></label>
         <label><input type="checkbox" id="intake-check-materials"> Материалы, свет и идентичность объектов сохранены; HDR отсутствует</label>
@@ -1170,6 +1172,22 @@ function updateSourceVerification(data){
  }else if(geometry.perspective_status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(geometry.perspective_reason||"")){
    e("intake-source-perspective").textContent="Коррекция заблокирована ограничениями кадрирования";
    e("intake-source-perspective").title="Не удалось безопасно вместить преобразованный кадр. Исходная геометрия не исправлена.";
+ }
+ const lock=v.frontal_lock_review;
+ const lockRow=e("intake-frontal-review-row");
+ lockRow.hidden=!lock||lock.status==="NOT_APPLICABLE";
+ const lockWarning=e("intake-frontal-review-warning");
+ lockWarning.hidden=lockRow.hidden;
+ lockWarning.textContent=lock?.status==="WARNING"?"Фронтальная геометрия требует внимания: проверьте горизонтали и растяжение. Результат доступен для сравнения; реальные пропорции не подтверждены.":lock?.status==="UNVERIFIED"?"Фронтальная геометрия не измерена полностью; проверьте исходник и результат.":"Физические пропорции фасада не подтверждены эталоном. Проверьте архитектуру перед утверждением.";
+
+ if(!lockRow.hidden){
+   const bands=lock.horizontal_regions?.bands||{};
+   const zones=[["upper","Верх"],["middle","Середина"],["lower","Низ"]].map(([key,label])=>{
+     const z=bands[key];
+     return label+": "+(z?.status==="UNVERIFIED"||!Number.isFinite(z?.p90_deg)?"не подтверждён":z.p90_deg.toFixed(2)+"°"+(z.status==="WARNING"?" — проверить":""));
+   });
+   const d=lock.deformation?.whole_frame, off=lock.deformation?.outside_main_plane;
+   e("intake-frontal-review").textContent=zones.join(" · ")+" · "+(Number.isFinite(d?.p90_axis_ratio)?"Растяжение осей p90: "+d.p90_axis_ratio.toFixed(2)+"×"+(d.status==="WARNING"?" — проверить":"")+" · ":"")+(Number.isFinite(off?.p90_axis_ratio)?"Вне фасада: "+off.p90_axis_ratio.toFixed(2)+"× · ":"")+"Физические пропорции не подтверждены";
  }
  const range=v.photometric_evidence?.exposure_analysis;
  e("intake-source-range").textContent=range?.status==="MEASURED"?"−2 / 0 / +2 EV · только анализ, без HDR":"Не выполнялся";

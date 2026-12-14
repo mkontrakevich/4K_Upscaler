@@ -16,3 +16,18 @@ TECH MASTER only. Detailed subcriteria implemented for the revision proof; other
 
 ## Acceptance
 Regression tests: rejected candidate preserved, unrelated lineage rejected, credentials removed, unauthorized access denied, tampered evidence rejected, no technical approval from diagnostic record, download control available. Verify CI, production deployment and real failed-job export separately.
+
+
+## FRONTAL LOCK V2 extension — 2026-12-14
+
+New processor measurement `final_frontal_review` includes policy, final-pixel
+upper/middle/lower regional angular evidence (status, distinct levels,
+segment count, p90), review scope, local projective deformation metrics
+(whole frame / main plane / outside plane where available), heuristic
+thresholds and warnings. Unavailable or failed measurements are explicitly
+UNVERIFIED; they do not prove physical proportions or invalidate a good TIFF.
+Historical records may omit this extension. Existing immutable
+`technical/decision.json` records carry the optional
+`frontal_review_context` alongside source SHA-256, master SHA-256, revision,
+decision and structured feedback. No extra access rights, mutable approvals,
+automatic training or paid processing are granted by the extension.

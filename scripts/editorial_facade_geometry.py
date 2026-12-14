@@ -197,7 +197,7 @@ def correct(rgb16, plan):
         from editorial_auto_perspective_analysis import analyze
         h,w=rgb16.shape[:2]
         q,hl,vl,evidence=infer_front_quad(analyze(rgb16),w,h,plan.get("dominant_facade_confirmed") is True,
-            balance_height=plan.get("frontal_review_focus")=="UPPER_AND_LOWER_HORIZONTALS")
+            balance_height=True)
         plan={**plan,"source_quad_norm":q,"automatic_anchor_evidence":evidence}
     src_quad, target_quad = validate(plan)
     if not isinstance(rgb16, np.ndarray) or rgb16.ndim != 3 or rgb16.shape[2] != 3 or rgb16.dtype != np.uint16:
@@ -313,3 +313,155 @@ def correct(rgb16, plan):
         "human_visual_QA":"PENDING","source_signal_detail_added":False
     }
     return corrected,proof
+
+
+# FRONTAL LOCK V2: independently measured final-pixel diagnostics.
+# This is not a metric reconstruction. A homography can straighten a plane
+# without determining its real-world aspect ratio.
+def review_frontal_bands(analysis, width, height, output_quad=None):
+    """Measure separate facade-height zones, not a pooled line score.
+
+    Broad horizontal evidence is included so residual tilted roof lines
+    excluded by the near-horizontal fitting family can still be noticed.
+    Unknown plane assignment is reported, not assumed to be metric evidence.
+    """
+    poly=None
+    if output_quad is not None:
+        p=np.asarray(output_quad,dtype=np.float32)
+        if p.shape==(4,2) and np.all(np.isfinite(p)):
+            poly=p
+    rows=[]
+    seen=set()
+    axes=analysis.get("axis_diagnostic_lines") or {}
+    for item in (analysis.get("frontal_horizontal_lines") or [])+(axes.get("horizontal") or []):
+        p=item.get("xyxy_norm")
+        if not isinstance(p,list) or len(p)!=4 or not all(isinstance(z,(int,float)) and math.isfinite(z) and 0<=z<=1 for z in p):
+            continue
+        x,y,u,v=p
+        if abs(u-x)<.075:
+            continue
+        if poly is not None and not all(cv2.pointPolygonTest(poly,tuple(map(float,q)),False)>=0 for q in ((x,y),(u,v),((x+u)/2,(y+v)/2))):
+            continue
+        angle=abs(math.degrees(math.atan2((v-y)*height,abs(u-x)*width)))
+        if angle>15:
+            continue
+        level=(y+v)/2-(v-y)/(u-x)*((x+u)/2-.5)
+        if not 0<=level<=1:
+            continue
+        # Deduplicate the same segment returned by two diagnostic families.
+        key=tuple(round(z,3) for z in (x,y,u,v) if math.isfinite(z))
+        reverse=key[2:]+key[:2]
+        if key in seen or reverse in seen:
+            continue
+        seen.add(key)
+        rows.append((level,angle))
+    lo,hi=(float(poly[:,1].min()),float(poly[:,1].max())) if poly is not None else (float(np.quantile([r[0] for r in rows],.05)),float(np.quantile([r[0] for r in rows],.95))) if rows else (0.,0.)
+    bands={}
+    for i,name in enumerate(("upper","middle","lower")):
+        start=lo+(hi-lo)*i/3
+        end=lo+(hi-lo)*(i+1)/3
+        selected=[(y,a) for y,a in rows if start<=y<=end]
+        levels={}
+        for y,a in selected:
+            levels.setdefault(int(y/.012),[]).append(a)
+        # Repeated windows on one course do not outvote other floors.
+        angles=[max(v) for v in levels.values()]
+        support=len(levels)
+        p90=float(np.quantile(angles,.9)) if angles else None
+        status=("UNVERIFIED" if hi-lo<.16 or support<2 else
+                "WARNING" if p90>.70 else "WITHIN_TOLERANCE")
+        bands[name]={"status":status,"distinct_levels":support,
+                     "segment_count":len(selected),"p90_deg":round(p90,5) if p90 is not None else None}
+    status=("WARNING" if any(v["status"]=="WARNING" for v in bands.values()) else
+            "UNVERIFIED" if any(v["status"]=="UNVERIFIED" for v in bands.values()) else "WITHIN_TOLERANCE")
+    return {"status":status,"scope":"PROJECTED_MAIN_PLANE" if poly is not None else "DETECTED_HORIZONTAL_FAMILY_UNSCOPED",
+            "method":"FINAL_PIXEL_INDEPENDENT_THREE_BANDS","tolerance_deg":.70,
+            "vertical_span":round(hi-lo,5),"bands":bands}
+
+
+def review_projective_deformation(matrix, width, height, source_quad=None):
+    """Measure pixel-space local anisotropy, not physical facade dimensions.
+
+    Singular-value ratio of the actual local Jacobian is invariant under
+    uniform canvas fit. Perspective rectification can legitimately introduce
+    anisotropy; these are review thresholds, never a metric calibration.
+    """
+    m=np.asarray(matrix,dtype=float)
+    if m.shape!=(3,3) or not np.all(np.isfinite(m)):
+        raise ValueError("invalid_homography_for_deformation_review")
+    poly=None
+    if source_quad is not None:
+        p=np.asarray(source_quad,dtype=np.float32)
+        if p.shape==(4,2) and np.all(np.isfinite(p)):
+            poly=p
+    main=[]; outside=[]; all_values=[]
+    for y in np.linspace(.025,.975,13):
+        for x in np.linspace(.025,.975,13):
+            px,py=x*(width-1),y*(height-1)
+            den=m[2,0]*px+m[2,1]*py+m[2,2]
+            if abs(den)<1e-10:
+                raise ValueError("projective_horizon_in_review_grid")
+            u=(m[0,0]*px+m[0,1]*py+m[0,2])/den
+            v=(m[1,0]*px+m[1,1]*py+m[1,2])/den
+            jac=(m[:2,:2]-np.outer([u,v],m[2,:2]))/den
+            sv=np.linalg.svd(jac,compute_uv=False)
+            if sv[-1]<=1e-10:
+                raise ValueError("singular_local_projective_jacobian")
+            ratio=float(sv[0]/sv[-1])
+            all_values.append(ratio)
+            if poly is not None:
+                (main if cv2.pointPolygonTest(poly,(float(x),float(y)),False)>=0 else outside).append(ratio)
+    def report(values):
+        if not values:
+            return {"status":"UNVERIFIED","samples":0,"p90_axis_ratio":None,"max_axis_ratio":None}
+        p90=float(np.quantile(values,.9));peak=max(values)
+        return {"status":"WARNING" if p90>1.25 or peak>1.5 else "WITHIN_HEURISTIC_LIMIT",
+                "samples":len(values),"p90_axis_ratio":round(p90,5),"max_axis_ratio":round(peak,5)}
+    return {"method":"HOMOGRAPHY_LOCAL_JACOBIAN_SVD_PIXEL_SPACE",
+            "physical_proportions":"UNVERIFIED","physical_reference":None,
+            "p90_review_threshold":1.25,"max_review_threshold":1.5,
+            "whole_frame":report(all_values),"main_plane":report(main),"outside_main_plane":report(outside),
+            "off_plane_geometry_review_required":True}
+
+
+def final_frontal_lock(rgb16, source_analysis, correction, auto_perspective, auto_roll, valid_mask=None):
+    """Observation-only QA, independent of successful TIFF encoding.
+
+    Do not promote an uncalibrated result to verified metric geometry.
+    Preserve the best available candidate for visual review.
+    """
+    correction=correction or {}
+    perspective=auto_perspective or {}
+    roll=auto_roll or {}
+    front=perspective.get("frontality_review") or {}
+    semantic=source_analysis.get("semantic_advice") or {}
+    explicit=correction.get("geometry_transform")=="CONTROLLED_PROJECTIVE_WARP"
+    is_front=explicit or front.get("intent")=="FRONT_CANDIDATE" or semantic.get("mode")=="MAIN_PLANE" or ((source_analysis.get("scene") or {}).get("intent")=="FRONT_CANDIDATE" and semantic.get("mode")!="PRESERVE_DEPTH" and front.get("intent")!="ANGLE")
+    if not is_front:
+        return {"policy":"FRONTAL_LOCK_V2","status":"NOT_APPLICABLE","physical_proportions":"UNVERIFIED"}
+    height,width=rgb16.shape[:2]
+    spatial=next((x for x in (correction,perspective,roll) if x.get("homography") is not None and (x.get("correction_status")=="APPLIED" or x.get("status")=="APPLIED")),{})
+    matrix=np.asarray(spatial.get("homography",np.eye(3)),dtype=float)
+    source_quad=correction.get("source_quad_norm") if explicit else None
+    if source_quad is None and semantic.get("mode")=="MAIN_PLANE" and not semantic.get("roi_unmapped"):
+        x,y,u,v=semantic["roi"]
+        source_quad=[[x,y],[u,y],[u,v],[x,v]]
+    output_quad=None
+    if source_quad is not None:
+        q=np.asarray(source_quad,dtype=float).reshape(-1,1,2)*[width-1,height-1]
+        output_quad=(cv2.perspectiveTransform(q,matrix).reshape(4,2)/[width-1,height-1]).tolist()
+    from editorial_auto_perspective_analysis import analyze
+    analysis=analyze(rgb16,valid_mask)
+    # An inferred line-grid quad is not a verified full facade boundary.
+    # Do not silently exclude roof/base evidence outside that grid.
+    bands_quad=None if explicit and correction.get("anchor_mode")=="AUTO_FRONT" else output_quad
+    axes=review_frontal_bands(analysis,width,height,bands_quad)
+    distortion=review_projective_deformation(matrix,width,height,source_quad)
+    warnings=[]
+    if axes["status"]=="WARNING":warnings.append("REGIONAL_HORIZONTAL_RESIDUAL")
+    if axes["status"]=="UNVERIFIED":warnings.append("REGIONAL_HORIZONTAL_EVIDENCE_INSUFFICIENT")
+    if any(distortion[k]["status"]=="WARNING" for k in ("whole_frame","main_plane","outside_main_plane")):
+        warnings.append("LOCAL_PROJECTIVE_ANISOTROPY")
+    return {"policy":"FRONTAL_LOCK_V2","status":"WARNING" if warnings else "OBSERVED_WITHIN_HEURISTIC_LIMITS",
+            "physical_proportions":"UNVERIFIED","horizontal_regions":axes,"deformation":distortion,
+            "warnings":warnings,"human_visual_QA":"PENDING","geometry_changed_by_review":False}

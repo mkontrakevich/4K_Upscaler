@@ -159,3 +159,30 @@ except GeometryHold as exc:
 else:
     raise AssertionError("an unlevel roof band must not be hidden by lower lines")
 print("REGIONAL_FRONTAL_QA_PASS")
+
+
+# Final regional QA must expose a residual upper tilt even if the remaining
+# levels are perfectly horizontal. This is measured on final pixel evidence.
+from editorial_facade_geometry import review_frontal_bands, review_projective_deformation, final_frontal_lock
+regional=[]
+for y in np.linspace(.10,.90,25):
+    slope=.025 if y<.36 else 0
+    regional.append({"xyxy_norm":[.10,float(y-.4*slope),.90,float(y+.4*slope)]})
+obs={"scene":{"intent":"FRONT_CANDIDATE"},"axis_diagnostic_lines":{"horizontal":regional}}
+r=review_frontal_bands(obs,1000,800)
+assert r["status"]=="WARNING" and r["bands"]["upper"]["status"]=="WARNING",r
+assert r["bands"]["middle"]["status"]=="WITHIN_TOLERANCE" and r["bands"]["lower"]["status"]=="WITHIN_TOLERANCE",r
+sparse=review_frontal_bands({"frontal_horizontal_lines":regional[:1]},1000,800)
+assert sparse["status"]=="UNVERIFIED",sparse
+uniform=review_projective_deformation(np.diag([.8,.8,1.]),1000,800)
+assert uniform["whole_frame"]["p90_axis_ratio"]==1.0,uniform
+assert uniform["physical_proportions"]=="UNVERIFIED"
+stretched=review_projective_deformation(np.diag([1.5,.75,1.]),1000,800,[[.2,.2],[.8,.2],[.8,.8],[.2,.8]])
+assert stretched["whole_frame"]["status"]=="WARNING" and stretched["whole_frame"]["p90_axis_ratio"]==2.,stretched
+assert stretched["outside_main_plane"]["status"]=="WARNING"
+with patch("editorial_auto_perspective_analysis.analyze",return_value=obs):
+    q=final_frontal_lock(pattern,obs,None,None,None)
+assert q["status"]=="WARNING" and q["physical_proportions"]=="UNVERIFIED",q
+assert q["geometry_changed_by_review"] is False
+assert final_frontal_lock(pattern,{"scene":{"intent":"ANGLE"}},None,None,None)["status"]=="NOT_APPLICABLE"
+print("FRONTAL_LOCK_V2_FINAL_REGIONS_AND_DEFORMATION_PASS")

@@ -284,6 +284,9 @@ def apply(rgb16, analysis, semantic_advice=None):
         if semantic_advice and semantic_advice.get("mode")=="MAIN_PLANE" and not scoped.get("semantic_plane_evidence",{}).get("sufficient"):
             return None,{"status":"HOLD","intent":"FRONT_CANDIDATE","reason":"MAIN_PLANE_LINE_EVIDENCE_INSUFFICIENT","semantic_plane_evidence":scoped.get("semantic_plane_evidence")}
         mat,ev=_front_horizontal_model(scoped,w,h)
+        if ev.get("intent")=="FRONT_CANDIDATE":
+            from editorial_facade_geometry import review_frontal_bands
+            ev["regional_QA"]=review_frontal_bands(scoped,w,h)
         if semantic_advice and semantic_advice.get("mode")=="MAIN_PLANE":
             ev["semantic_plane_evidence"]=scoped.get("semantic_plane_evidence")
         else:ev.pop("_fit_lines",None)
@@ -492,7 +495,19 @@ def apply(rgb16, analysis, semantic_advice=None):
                 front_review["matched_plane_line_qa"]={"count":len(old_angles),"p90_before_deg":p90b,"p90_after_deg":p90a,"passed":bool(matched_ok)}
             vr=(trial_analysis.get("verticals") or {}).get("median_tilt_deg")
             front_review["after"]=post
-            if (matched_ok and post.get("status")=="NO_CHANGE_NEEDED" and isinstance(vr,(int,float))
+            # A global improvement must not hide a regression in a distinct
+            # height band. Missing support stays unverified, not a rejection.
+            old_bands=(front_before.get("regional_QA") or {}).get("bands") or {}
+            new_bands=(post.get("regional_QA") or {}).get("bands") or {}
+            regressions=[]
+            for name in ("upper","middle","lower"):
+                b=old_bands.get(name,{})
+                a=new_bands.get(name,{})
+                if b.get("status")!="UNVERIFIED" and a.get("status")=="WARNING":
+                    if b.get("p90_deg") is not None and a["p90_deg"]>b["p90_deg"]+.15:
+                        regressions.append(name)
+            front_review["regional_regressions"]=regressions
+            if (matched_ok and not regressions and post.get("status")=="NO_CHANGE_NEEDED" and isinstance(vr,(int,float))
                 and abs(vr)<=.45 and post["p90_deg"]<front_before["p90_deg"]*.75):
                 H,zoom,invalid,drift,crop=Hf,zf,ivf,df,cf
                 corrected,after,residual=trial,trial_analysis,vr
