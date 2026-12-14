@@ -154,3 +154,29 @@ Every project session header links to the current production build,
 canonical repository, current integration contract, diagnostic protocol
 and latest verified deployment; progress is an acceptance estimate unless
 backed by an explicit measured acceptance ledger.
+
+
+## FRONTAL LOCK V2 — 2026-12-14
+
+- Balance supporting horizontal levels in every AUTO_FRONT fit. The existing
+  explicit upper/lower correction feedback and strict revision gate remain.
+- Recheck the rendered candidate (excluding neutral padding) in upper, middle,
+  lower regions independently. A pooled score is insufficient. Report the
+  90th percentile of distinct-level angle errors; 0.70 degrees is the review
+  threshold, not a physical reconstruction guarantee. Missing support is
+  UNVERIFIED. Independent regional regression >0.15 degrees with an
+  out-of-tolerance candidate rejects the extra automatic horizontal warp;
+  retain the previously accepted spatial candidate where possible.
+- Measure local pixel-space homography Jacobian singular-value ratios across
+  the frame, separately inside and outside a known/inferred main plane if
+  available. Review thresholds p90 1.25, peak 1.50 are heuristics, not calibrated
+  physical-proportion proof. Never use an inferred line-grid rectangle as a
+  known facade dimension. The physical proportion status remains UNVERIFIED
+  until trusted camera calibration or independent metric references are added.
+- Final review is observation-only. Warnings remain visible during human QA.
+  Existing integrity, geometry safety, warning consent, Canvas Fill masking,
+  no HDR and no unapproved MG4K handoff are unchanged.
+- Preserve immutable source/parent/revision/master identity and the final
+  frontal review with human decisions. This is a labelled observation archive,
+  not automatic retraining, and not a cross-project search/index service.
+- Actual facade and known-dimension visual acceptance remain required.
