@@ -199,10 +199,9 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
 
         if not automatic_front:
             from editorial_auto_vertical_perspective import retry_geometry
-            if (auto_perspective or {}).get("status")!="APPLIED" and (auto_geometry or {}).get("status")!="APPLIED":
-                report("geometry_retry", 60)
             rgb16,scene_analysis,auto_perspective,auto_geometry,geometry_retry=retry_geometry(
-                rgb16,scene_analysis,auto_perspective,auto_geometry,semantic_advice)
+                rgb16,scene_analysis,auto_perspective,auto_geometry,semantic_advice,
+                on_retry=lambda:report("geometry_retry",60))
 
         report("photometric_correction", 70)
         try:
