@@ -364,6 +364,7 @@ def analyze(rgb16, valid_mask=None, profile="STANDARD"):
       },
       "evidence_ensemble":ensemble,
       "vertical_track_count":len(_vertical_tracks(verts)),
+      "primary_vertical_tracks":diagnostic(_vertical_tracks(verts)),
       "vertical_p90_abs_deg":round(float(np.percentile([abs(v["vertical_tilt_deg"]) for v in verts],90)),4) if verts else None,
       "vertical_candidate_lines":diagnostic(_vertical_tracks(verts+rescue)),
       "detected_line_count": len(detected),
