@@ -1,6 +1,5 @@
 """Adaptive geometry: retries change evidence, never the source or safety gates."""
 from __future__ import annotations
-import math
 import cv2
 import numpy as np
 
@@ -73,8 +72,17 @@ def run(rgb16, primary, semantic_advice=None, report=lambda *_:None):
                 "roll_status":r.get("status"),"roll_reason":r.get("reason"),
                 "frontality_status":(p.get("frontality_review") or {}).get("status"),
                 "residual_deg":p.get("vertical_residual_after_deg") if p.get("status")=="APPLIED" else r.get("vertical_residual_after_deg")}
-    best,p,r=solve(primary,semantic_advice)
-    attempts.append(describe("STANDARD",primary,p,r))
+    try:
+        best,p,r=solve(primary,semantic_advice)
+        attempts.append(describe("STANDARD",primary,p,r))
+    except Exception as error:
+        best=rgb16
+        p={"schema":1,"engine":"AUTO_VERTICAL_PERSPECTIVE_V1","status":"HOLD",
+           "reason":"PERSPECTIVE_ENGINE_FAILED_"+type(error).__name__,
+           "geometry_transform":"IDENTITY","operations":[],"HDR_applied":False,
+           "generative_processing":False,"human_visual_QA":"PENDING"}
+        r=_evidence("HOLD","PRIMARY_GEOMETRY_ENGINE_FAILED",primary)
+        attempts.append(describe("STANDARD",primary,p,r))
     selected=1
     applied=p.get("status")=="APPLIED" or r.get("status")=="APPLIED"
     front_hold=(p.get("frontality_review") or {}).get("status")=="HOLD"
@@ -125,7 +133,7 @@ def run(rgb16, primary, semantic_advice=None, report=lambda *_:None):
                 attempts[-1]["selection"]="ANALYSIS_FAILED_"+type(error).__name__
     applied=p.get("status")=="APPLIED" or r.get("status")=="APPLIED"
     front_hold=(p.get("frontality_review") or {}).get("status")=="HOLD"
-    level=p.get("status")=="NO_CHANGE_NEEDED" and r.get("status") in ("NO_CHANGE_NEEDED","HOLD")
+    level=p.get("status")=="NO_CHANGE_NEEDED" and (r.get("status")=="NO_CHANGE_NEEDED" or p.get("reason")=="VERTICALS_ALREADY_EFFECTIVELY_PARALLEL")
     status=("PROTECTED" if protected and not applied else "PARTIAL" if applied and front_hold else
             "APPLIED" if applied else "NO_CHANGE_NEEDED" if level and not front_hold else "UNCONFIRMED")
     return best,p,r,{"policy":POLICY,"max_attempts":3,"attempt_count":len(attempts),
