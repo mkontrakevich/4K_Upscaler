@@ -246,7 +246,14 @@ async function verifiedTech(env,job) {
        q.correction.operations.length<1||
        q.correction?.correction_status!=="APPLIED"||
        q.correction?.geometry_transform!==(geom?"CONTROLLED_PROJECTIVE_WARP":"IDENTITY")||
-        (job.correction_plan.anchor_mode==="AUTO_FRONT"&&(q.correction?.anchor_mode!=="AUTO_FRONT"||q.correction?.correction_class!=="AUTO_INFERRED_PROJECTIVE"||!q.correction?.automatic_anchor_evidence?.residual_QA))||
+        (job.correction_plan.frontal_review_focus==="UPPER_AND_LOWER_HORIZONTALS"&&
+       !["upper","lower"].every(band=>{
+         const v=q.correction?.automatic_anchor_evidence?.residual_QA?.horizontal_bands?.[band];
+         return Number.isInteger(v?.support)&&v.support>=3&&Number.isFinite(v.before_p90_deg)&&
+           v.before_p90_deg>=0&&Number.isFinite(v.after_p90_deg)&&v.after_p90_deg>=0&&
+           v.after_p90_deg<=Math.min(.70,Math.max(.35,v.before_p90_deg+.15));
+       }))||
+     (job.correction_plan.anchor_mode==="AUTO_FRONT"&&(q.correction?.anchor_mode!=="AUTO_FRONT"||q.correction?.correction_class!=="AUTO_INFERRED_PROJECTIVE"||!q.correction?.automatic_anchor_evidence?.residual_QA))||
        (geom&&(q.correction?.perspective_corrected!==true||
                q.correction?.off_plane_geometry_review_required!==true||
                (q.correction?.invalid_border_fraction>.001&&!fullExtentProof(q.correction))||
@@ -470,6 +477,27 @@ function rejectedPreviewVerified(obj,job){
  obj.customMetadata?.kind==="UNVERIFIED_TECH_PREVIEW"&&obj.customMetadata?.job_id===job.job_id&&
  obj.customMetadata?.source_sha256===job.source_sha256&&SHA.test(obj.customMetadata?.sha256||"")&&
  obj.checksums?.sha256&&hex(obj.checksums.sha256)===obj.customMetadata.sha256);
+}
+// A draft is a checksum-verified TIFF, not an approval or a handoff.
+async function draftMaster(env,job,a){
+  if(a.approved)return null;
+  if(a.q)return {job,q:a.q,previous:false};
+  if(!a.autoHold||!idOK(job.parent_job_id))return null;
+  const obj=await env.TROPICANA_EDITORIAL_R2.get(key(job.parent_job_id,"job.json"));
+  const parent=obj?await obj.json().catch(()=>null):null;
+  if(parent?.job_id!==job.parent_job_id||parent.owner_session_id!==job.owner_session_id||
+     parent.access_hash!==job.access_hash||parent.source_sha256!==job.source_sha256||
+     (parent.root_job_id||parent.job_id)!==(job.root_job_id||job.job_id))return null;
+  const q=await verifiedTech(env,parent);
+  if(!q||job.correction_plan?.parent_master_sha256!==q.master_sha256)return null;
+  return {job:parent,q,previous:true};
+}
+const FRONT_FEEDBACK=new Set(["UPPER_RIGHT_DOWN","UPPER_LEFT_DOWN","UPPER_RESIDUAL"]);
+const geometryFeedbackKey=job=>key(job.root_job_id||job.job_id,"technical/geometry-feedback.json");
+async function geometryFeedback(env,job){
+  const obj=await env.TROPICANA_EDITORIAL_R2.get(geometryFeedbackKey(job));
+  const value=obj?await obj.json().catch(()=>null):null;
+  return value?.source_sha256===job.source_sha256&&value.owner_session_id===job.owner_session_id&&FRONT_FEEDBACK.has(value.label)?value:null;
 }
 function state(job,a) {
   // The producer may finish its work before the receiver verifies its R2 proof.
@@ -717,6 +745,10 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
   if(path==="/api/editorial/job/status"&&method==="GET"){
     const out=state(job,a);
     out.rejected_preview_available=out.status==="FAILED"&&!a.q&&rejectedPreviewVerified(await env.TROPICANA_EDITORIAL_R2.head(key(id,"diagnostics/rejected-preview.jpg")),job);
+    const [draft,feedback]=await Promise.all([draftMaster(env,job,a),geometryFeedback(env,job)]);
+    out.draft_result=draft?{revision:draft.job.revision_num||1,previous:draft.previous,
+      sha256:draft.q.master_sha256,geometry_approved:false}:null;
+    out.geometry_feedback=feedback?.label||null;
     const record=await env.TROPICANA_EDITORIAL_R2.get(key(id,"scene-intelligence.json"));
     const scene=record?await record.json():null;
     out.scene_intelligence=scene?.source_sha256===job.source_sha256?sceneForStatus(scene):null;
@@ -946,7 +978,9 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
         });
       if(!saved)return json({error:"geometry_return_conflict_retry"},409);
     }
+    const feedback=automatic?await geometryFeedback(env,job):null;
     const plan={schema:1,type:"GEOMETRY_FACADE_QUAD_V1",parent_job_id:id,
+      ...(feedback?{frontal_review_focus:"UPPER_AND_LOWER_HORIZONTALS"}:{}),
       parent_master_sha256:returnRecord.master_sha256,remarks_sha256:noteHash,
       categories:["geometry"],HDR_allowed:false,
       geometry_transform:"CONTROLLED_PROJECTIVE_WARP",
@@ -1191,6 +1225,31 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     return json({ok:true,decision:d.decision,at:d.at,job_id:id});
   }
 
+  if(path==="/api/editorial/job/geometry-feedback"&&method==="POST"){
+    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
+    if(!FRONT_FEEDBACK.has(input?.label))return json({error:"invalid_geometry_feedback"},422);
+    const draft=await draftMaster(env,job,a);
+    if(!draft||input.master_sha256!==draft.q.master_sha256)return json({error:"draft_version_mismatch"},409);
+    const value={schema:1,source_sha256:job.source_sha256,owner_session_id:job.owner_session_id,
+      job_id:id,reviewed_job_id:draft.job.job_id,master_sha256:draft.q.master_sha256,label:input.label,at:new Date().toISOString()};
+    await env.TROPICANA_EDITORIAL_R2.put(geometryFeedbackKey(job),JSON.stringify(value),{httpMetadata:{contentType:"application/json"}});
+    return json({ok:true,label:value.label});
+  }
+  if(path==="/api/editorial/job/draft-download"&&method==="GET"){
+    const draft=await draftMaster(env,job,a);
+    if(!draft)return json({error:"verified_draft_not_available"},409);
+    const {q}=draft;
+    const master=await env.TROPICANA_EDITORIAL_R2.get(q.master_key);
+    if(!master||master.size!==q.master_bytes||master.httpMetadata?.contentType!=="image/tiff"||
+      !master.checksums?.sha256||hex(master.checksums.sha256)!==q.master_sha256)
+      return json({error:"draft_integrity_HOLD"},409);
+    return new Response(master.body,{headers:{
+      "content-type":"image/tiff","content-length":String(master.size),
+      "content-disposition":'attachment; filename="MG4K_DRAFT_UNAPPROVED_'+draft.job.job_id+'.tif"',
+      "x-editorial-review":"DRAFT_GEOMETRY_NOT_APPROVED",
+      "cache-control":"private,no-store","x-content-type-options":"nosniff"
+    }});
+  }
   if(path==="/api/editorial/job/download"&&method==="GET") {
     if(!a.approved)return json({error:"human_QA_approval_required"},409);
     const master=await env.TROPICANA_EDITORIAL_R2.get(a.q.master_key);
