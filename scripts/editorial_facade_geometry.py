@@ -69,7 +69,7 @@ def validate(plan):
         _hold("unusually_large_perspective_change_needs_manual_review")
     return q, np.array([[lx,top],[rx,top],[rx,bottom],[lx,bottom]], dtype=np.float64)
 
-def _fit_axis(raw, horizontal, aspect):
+def _fit_axis(raw, horizontal, aspect, balance_height=False):
     """Find a distributed pencil of lines, rejecting competing directions.
     Coordinates normalized; slopes converted to physical pixel angle for QA.
     """
@@ -97,6 +97,7 @@ def _fit_axis(raw, horizontal, aspect):
     off=np.asarray([r[0] for r in rows]); sl=np.asarray([r[1] for r in rows])
     X=np.column_stack([np.ones(len(off)),off-.5])
     tol=.014/pixel_factor
+    lower_bound, upper_bound = np.quantile(off, [.30, .70])
     best=None
     for i in range(len(rows)):
         for j in range(i+1,len(rows)):
@@ -107,7 +108,16 @@ def _fit_axis(raw, horizontal, aspect):
             err=np.abs(sl-(a+b*(off-.5)))
             mask=err<=tol
             bins=len(set(np.floor(off[mask]/.055).astype(int)))
-            score=(bins,int(mask.sum()),-float(np.median(err[mask])))
+            if not np.any(mask):
+                continue
+            if balance_height:
+                occupied = np.floor(off[mask]/.055).astype(int)
+                upper_levels = len(set(occupied[off[mask] <= lower_bound]))
+                lower_levels = len(set(occupied[off[mask] >= upper_bound]))
+                # Prefer support at both heights, not repeated lines on a single floor.
+                score=(min(upper_levels,lower_levels),bins,int(mask.sum()),-float(np.median(err[mask])))
+            else:
+                score=(bins,int(mask.sum()),-float(np.median(err[mask])))
             if best is None or score>best[0]:
                 best=(score,mask)
     if best is None:
@@ -137,7 +147,7 @@ def _fit_axis(raw, horizontal, aspect):
         "reference_levels":[float(np.quantile(bx,.10)),float(np.quantile(bx,.90))]
     }
 
-def infer_front_quad(analysis, width, height, dominant_facade_confirmed=False):
+def infer_front_quad(analysis, width, height, dominant_facade_confirmed=False, balance_height=False):
     if analysis.get("status")!="OBSERVATION_ONLY":
         _hold("facade_analysis_unavailable")
     if (analysis.get("scene") or {}).get("intent")=="ANGLE" and not dominant_facade_confirmed:
@@ -145,7 +155,7 @@ def infer_front_quad(analysis, width, height, dominant_facade_confirmed=False):
     raw=analysis.get("diagnostic_lines") or []
     axes=analysis.get("axis_diagnostic_lines") or {}
     aspect=width/height
-    hc,hl,he=_fit_axis(axes.get("horizontal") or raw,True,aspect)
+    hc,hl,he=_fit_axis(axes.get("horizontal") or raw,True,aspect,balance_height=balance_height)
     vc,vl,ve=_fit_axis(axes.get("vertical") or raw,False,aspect)
     # Intersect two representative levels of each fitted line family.
     # These are inferred reference-grid intersections, not semantic corners.
@@ -159,6 +169,26 @@ def infer_front_quad(analysis, width, height, dominant_facade_confirmed=False):
     q=[cross(l,t),cross(r,t),cross(r,b),cross(l,b)]
     return q,hl,vl,{"horizontal":he,"vertical":ve,"reference_kind":"INFERRED_LINE_GRID"}
 
+def _review_horizontal_bands(lines, before, after):
+    """Review well-supported top and bottom of the fitted plane independently."""
+    levels = (lines[:, 1] + lines[:, 3]) * .5
+    lo, hi = np.quantile(levels, [.1, .9])
+    if hi - lo < .16:
+        _hold("horizontal_band_coverage_insufficient")
+    band = lo + (hi - lo) * .32, hi - (hi - lo) * .32
+    result = {}
+    for name, mask in (("upper", levels <= band[0]), ("lower", levels >= band[1])):
+        if np.count_nonzero(mask) < 3 or np.ptp(levels[mask]) < .02:
+            _hold("horizontal_band_support_insufficient")
+        baseline = float(np.quantile(before[mask], .9))
+        residual = float(np.quantile(after[mask], .9))
+        # Never trade a clean lower facade for a straighter roof, or vice versa.
+        if residual > min(.70, max(.35, baseline + .15)):
+            _hold("horizontal_band_residual_QA_failed_" + name)
+        result[name] = {"before_p90_deg": baseline, "after_p90_deg": residual,
+                        "support": int(np.count_nonzero(mask))}
+    return result
+
 def correct(rgb16, plan):
     auto=plan.get("anchor_mode")=="AUTO_FRONT"
     if auto:
@@ -166,7 +196,8 @@ def correct(rgb16, plan):
             _hold("explicit_frontality_request_required")
         from editorial_auto_perspective_analysis import analyze
         h,w=rgb16.shape[:2]
-        q,hl,vl,evidence=infer_front_quad(analyze(rgb16),w,h,plan.get("dominant_facade_confirmed") is True)
+        q,hl,vl,evidence=infer_front_quad(analyze(rgb16),w,h,plan.get("dominant_facade_confirmed") is True,
+            balance_height=plan.get("frontal_review_focus")=="UPPER_AND_LOWER_HORIZONTALS")
         plan={**plan,"source_quad_norm":q,"automatic_anchor_evidence":evidence}
     src_quad, target_quad = validate(plan)
     if not isinstance(rgb16, np.ndarray) or rgb16.ndim != 3 or rgb16.shape[2] != 3 or rgb16.dtype != np.uint16:
@@ -248,6 +279,8 @@ def correct(rgb16, plan):
             "horizontal_after_p90_deg":float(np.quantile(after_h,.9)),
             "vertical_before_p90_deg":float(np.quantile(before_v,.9)),
             "vertical_after_p90_deg":float(np.quantile(after_v,.9))}
+        if plan.get("frontal_review_focus") == "UPPER_AND_LOWER_HORIZONTALS":
+            evidence["residual_QA"]["horizontal_bands"] = _review_horizontal_bands(hl, before_h, after_h)
     proof={
         "schema":1,"correction_status":"APPLIED","correction_class":"AUTO_INFERRED_PROJECTIVE" if auto else "HUMAN_ANCHORED_PROJECTIVE",
         "parent_job_id":plan["parent_job_id"],"parent_master_sha256":plan["parent_master_sha256"],
