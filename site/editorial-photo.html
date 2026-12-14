@@ -1402,8 +1402,6 @@ async function saveExperienceFeedback(){
  }catch(err){if(intakeId===a.id)e("intake-experience-message").textContent=String(err.message||err);}
  finally{button.disabled=false;}
 }
-e("intake-experience").addEventListener("toggle",()=>{if(e("intake-experience").open&&experienceFor!==intakeId)loadExperience();});
-e("intake-experience-save").addEventListener("click",saveExperienceFeedback);
 function renderStageReport(data){
  const panel=e("intake-stage-report"),rows=e("intake-stage-report-rows");
  const report=data?.processing_summary;
@@ -2347,6 +2345,8 @@ e("intake-canvas-seam").addEventListener("change",updateIntakeActions);
 e("intake-failure-new-source").addEventListener("click",()=>{const file=e("file");file.closest("details")?.setAttribute("open","");file.click()});
 e("intake-download-diagnostics").addEventListener("click",downloadTechnicalDiagnostics);
 e("intake-failure-details").addEventListener("click",()=>{const d=e("intake-tech-details");d.open=true;d.scrollIntoView({block:"start",behavior:"smooth"})});
+e("intake-experience").addEventListener("toggle",()=>{if(e("intake-experience").open&&experienceFor!==intakeId)loadExperience();});
+e("intake-experience-save").addEventListener("click",saveExperienceFeedback);
 e("source-restore-previous").addEventListener("click",restorePreviousTask);
 const hash=new URLSearchParams(location.hash.slice(1));
 if(hash.get("intake")){
