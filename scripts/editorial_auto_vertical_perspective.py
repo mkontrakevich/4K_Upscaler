@@ -594,7 +594,7 @@ def apply(rgb16, analysis, semantic_advice=None):
     return corrected, base
 
 
-def retry_geometry(rgb16, analysis, perspective, roll, semantic_advice=None):
+def retry_geometry(rgb16, analysis, perspective, roll, semantic_advice=None, on_retry=None):
     """Retry once on the same unwarped input, never relax the pixel QA gates.
 
     New proxy resolution/contrast is used only to detect lines. A new
@@ -626,6 +626,7 @@ def retry_geometry(rgb16, analysis, perspective, roll, semantic_advice=None):
         return rgb16,analysis,perspective,roll,proof
     proof.update(attempts=1,status="NO_SAFE_CORRECTION",method="EXTENDED_RESOLUTION_CONTRAST_DISTINCT_TRACKS")
     try:
+        if on_retry is not None:on_retry()
         extra=analyze(rgb16,retry=True)
         for key in ("semantic_advice","semantic_input_sha256","semantic_policy"):
             if key in analysis:extra[key]=analysis[key]
