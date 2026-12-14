@@ -1308,3 +1308,42 @@ test("frontality warning unlocks masked fill only, without approving geometry or
  assert.equal(request.geometry_warning,"FRONTAL_AXES_UNCONFIRMED");
  assert.equal((await h.call(ep("handoff"),"POST",{})).status,409);
  });
+
+
+test("low-confidence night RAW with strong residual tilt is a downloadable draft, not a finished correction",async()=>{
+ const h=harness(),job=await intake(h);await tech(h,job);
+ const key="tropicana-park/editorial-jobs/"+job.job_id+"/technical/qa.json";
+ const q=await (await h.r2.get(key)).json();
+ q.auto_geometry_analysis={status:"OBSERVATION_ONLY",scene:{intent:"UNKNOWN",confidence:.69},
+   vertical_track_count:10,vertical_inlier_count:32,verticals:{status:"HOLD",median_tilt_deg:4.7187,
+     weighted_mad_deg:1.2076,spatial_x_span:.6029,spatial_y_span:.8273}};
+ q.auto_vertical_perspective_correction={...q.auto_vertical_perspective_correction,status:"HOLD",reason:"VERTICAL_VP_UNSTABLE"};
+ q.auto_geometry_correction={...q.auto_geometry_correction,status:"HOLD",reason:"INDEPENDENT_VERTICAL_SUPPORT_INSUFFICIENT"};
+ q.auto_photometric_correction={schema:1,engine:"AUTO_NEUTRAL_PHOTOMETRY_V1",policy_version:2,policy:"EVIDENCE_ONLY_V2",
+   status:"HOLD",exposure_status:"HOLD",exposure_reason:"HISTOGRAM_DOES_NOT_ESTABLISH_EXPOSURE_ERROR",
+   color_status:"HOLD",color_reason:"LOW_CHROMA_DOES_NOT_ESTABLISH_NEUTRAL_REFERENCE",exposure_ev:0,gain_rgb:[1,1,1],changed_mean_absolute_fraction:0,operations:[],
+   HDR_applied:false,local_tone_mapping:false,generative_processing:false,decision:"PRESERVE_SOURCE_TONE_AND_COLOR",
+   evidence:{assessment:"OBSERVATION_ONLY",exposure_reference_verified:false,neutral_reference_verified:false}};
+ q.adaptive_geometry_review={policy:"ADAPTIVE_GEOMETRY_V1",status:"UNCONFIRMED",attempt_count:3,max_attempts:3,selected_attempt:1,
+   attempts:[{profile:"STANDARD"},{profile:"SHADOW_DETAIL"},{profile:"LONG_STRUCTURAL_LINES"}]};
+ q.qa_checks={...q.qa_checks,AUTO_GEOMETRY_CORRECTED:"HOLD",AUTO_VERTICAL_PERSPECTIVE_CORRECTED:"HOLD",
+   AUTO_EXPOSURE_CORRECTED:"HOLD",AUTO_COLOR_CORRECTED:"HOLD"};
+ await h.r2.put(key,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});
+ const s=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(s.status,"GEOMETRY_HOLD");
+ assert.equal(s.progress,100);
+ assert.equal(s.can_approve,false);
+ assert.equal(s.frontal_rework_available,false);
+ assert.equal(s.can_auto_geometry_reprocess,true);
+ assert.equal(s.draft_result?.geometry_approved,false);
+ assert.equal(s.processing_summary.quality,"GEOMETRY_REVIEW_REQUIRED");
+ assert.equal(s.processing_summary.geometry_confirmed,false);
+ const rows=Object.fromEntries(s.processing_summary.rows.map(r=>[r.id,r]));
+ assert.equal(rows.verticals.status,"UNCONFIRMED");
+ assert.match(rows.verticals.detail,/4\.72/);
+ assert.equal(rows.perspective.status,"UNCONFIRMED");
+ assert.equal(rows.exposure.status,"PRESERVED");
+ assert.equal(rows.retry.status,"MEASURED");
+ assert.equal(s.processing_summary.attempts.length,3);
+ assert.equal(rows.master.status,"APPLIED");
+});
