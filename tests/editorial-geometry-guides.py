@@ -153,3 +153,16 @@ assert all(isinstance(v["signed_angle_deg"],float) for v in fil["records"])
 assert fil["stage"]=="POST_OPTICS_PRE_WARP"
 assert not set(fil["excluded_ids"])&set(pair["ids"])
 print("SOURCE_FLOAT_ANGLE_FILTER_PRESERVES_TRUE_PERSPECTIVE_VERTICALS_PASS")
+
+
+# Match independent pixel observations to the same frozen source horizon
+# families, even when unrelated but coherent horizontal edges are present.
+from editorial_geometry_guides import measure_matched_horizon
+extra_family=np.array([[[150.,y],[350.,y+2.]] for y in (90.,110.,130.,690.,710.)])
+matched=measure_matched_horizon(np.concatenate([level_edges,extra_family]),he["families"],R,K,w,h)
+assert matched["status"]=="HYPOTHESIS",matched
+assert abs(_horizon_geometry(_horizon_line(matched["normal"],K),w,h)["tilt_deg"])<.001,matched
+assert all(v["inlier_count"]>=4 for v in matched["families"])
+assert measure_matched_horizon(level_edges[:5],he["families"],R,K,w,h)["status"]=="UNVERIFIED"
+assert measure_matched_horizon(np.empty((0,2,2)),he["families"],R,K,w,h)["status"]=="UNVERIFIED"
+print("MATCHED_OUTPUT_HORIZON_WITH_DISTRACTORS_AND_MISSING_FAMILY_PASS")
