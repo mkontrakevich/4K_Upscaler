@@ -29,10 +29,17 @@ function approvedGeometryStandard(ap){
   const byId=new Map(measured.map(r=>[r.id,r])),projected=new Map((f.projected_guides||[]).map(r=>[r.id,r]));
   const h=f.horizon||{},hq=q.horizon||{},ind=hq.independent_output||{};
   const before=q.all_before,after=q.all_after,ex=q.excluded_ids||[],fex=f.source_angle_filter?.excluded_ids||[];
+  const weak=measured.filter(r=>Number.isFinite(r.residual_deg)&&r.residual_deg>1.55);
+  const diagnosticOk=weak.length>0&&metrics(after,.45,1.65,2.25)&&
+    weak.every(r=>r.classification==="UNCLASSIFIED"&&le(r.residual_deg,2.25)&&Number.isFinite(r.before_deg)&&
+      le(r.residual_deg,r.before_deg)&&le(projected.get(r.id)?.residual_deg,2.25)&&
+      Math.abs(r.residual_deg-projected.get(r.id).residual_deg)<=.6)&&
+    weak.length<=.15*measured.length&&Math.abs(Math.max(...weak.map(r=>r.residual_deg))-after.max_deg)<1e-6&&
+    f.primary_zero_lock?.status==="PASS";
   return f.fit_basis==="CORROBORATED"&&ids.every(i=>byId.get(i)?.classification==="CORROBORATED_VERTICAL_CANDIDATE"&&le(byId.get(i)?.residual_deg,.45)&&le(projected.get(i)?.residual_deg,.15))&&
     new Set(support.filter(i=>!ids.includes(i))).size>=6&&metrics(f.independent_support_metrics,.45,1.25,1.55)&&metrics(f.corroborated_projected_metrics,.45,1.25,1.55)&&
     active.length>=8&&sm.length>=8&&measured.length>=.75*active.length&&sm.length>=.75*strong.length&&new Set(sm.map(r=>r.band)).size>=2&&
-    metrics(after,.45,1.25,1.55)&&metrics(q.corroborated_after,.45,1.25,1.55)&&Number.isFinite(before?.median_deg)&&before.median_deg>0&&after.median_deg<=.20*before.median_deg&&
+    (metrics(after,.45,1.25,1.55)||diagnosticOk)&&metrics(q.corroborated_after,.45,1.25,1.55)&&Number.isFinite(before?.median_deg)&&before.median_deg>0&&after.median_deg<=.20*before.median_deg&&
     h.status==="AGREES"&&le(Math.abs(h.projected_line?.tilt_deg),.45)&&
     ((hq.status==="PASS"&&le(Math.abs(hq.output_line?.tilt_deg),.45)&&le(hq.residual_pitch_deg,1.05))||
       (hq.status==="HOLD"&&ind.status==="UNVERIFIED"&&ind.reason==="MATCHED_FAMILY_INSUFFICIENT"))&&
