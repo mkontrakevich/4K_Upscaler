@@ -258,7 +258,8 @@ def analyze(rgb16, valid_mask=None, profile="STANDARD"):
     horizontal = [v for v in detected if
                   min(abs(v["angle_deg"]), abs(180-v["angle_deg"])) <= 38 and
                   abs(v["p"][2]-v["p"][0]) >= .035]
-    primary_tracks=_vertical_tracks(verts)
+    direct_tracks=_vertical_tracks(verts)
+    primary_tracks=direct_tracks
     primary_weights=[v["length"] for v in verts]
     primary_tilt=_weighted_median([v["vertical_tilt_deg"] for v in verts],primary_weights) if verts else None
     primary_mad=_weighted_median([abs(v["vertical_tilt_deg"]-primary_tilt) for v in verts],primary_weights) if verts else None
@@ -327,6 +328,20 @@ def analyze(rgb16, valid_mask=None, profile="STANDARD"):
     def diagnostic(items):
         return [{"xyxy_norm":[round(float(x),5) for x in item["p"]],
                  "orientation_deg":round(item["angle_deg"],3)} for item in sorted(items,key=lambda v:v["length"],reverse=True)[:60]]
+    # Direct pixel segments, separated from Hough/rescue extrapolations.
+    # Retain short, measured vertical sections across the width, not just
+    # longest detections concentrated on one edge of the frame.
+    def direct_diagnostic(items):
+        bins=[[] for _ in range(5)]
+        for item in sorted(items,key=lambda v:(-v["length"],v["p"])):
+            x,y,u,v=item["p"]
+            if min(x,u)<.008 or max(x,u)>.992 or min(y,v)<.004 or max(y,v)>.996:
+                continue
+            bins[min(4,max(0,int(item["mid_x"]*5)))].append(item)
+        chosen=[group[i] for i in range(24) for group in bins if len(group)>i]
+        return [{"xyxy_norm":[round(float(x),7) for x in item["p"]],
+                 "orientation_deg":round(item["angle_deg"],3),
+                 "detector":"DIRECT_LSD"} for item in chosen]
     # Keep a separate spatially stratified near-horizontal family for frontal
     # QA. The 60 longest lines can concentrate on a single portion of a grid.
     # Limit duplicates within each cell before the global evidence cap.
@@ -365,6 +380,8 @@ def analyze(rgb16, valid_mask=None, profile="STANDARD"):
       "evidence_ensemble":ensemble,
       "vertical_track_count":len(_vertical_tracks(verts)),
       "primary_vertical_tracks":diagnostic(_vertical_tracks(verts)),
+      "direct_vertical_tracks":direct_diagnostic(direct_tracks),
+      "direct_vertical_track_count":len(direct_tracks),
       "vertical_p90_abs_deg":round(float(np.percentile([abs(v["vertical_tilt_deg"]) for v in verts],90)),4) if verts else None,
       "vertical_candidate_lines":diagnostic(_vertical_tracks(verts+rescue)),
       "detected_line_count": len(detected),
