@@ -55,7 +55,28 @@ def _same_edge(p,q,w,h):
     return abs(a-c)<.006 and abs(b-d)<.016 and overlap>=.35*min(p[1,1]-p[0,1],q[1,1]-q[0,1])
 
 
-def build_registry(observations,w,h):
+def _source_edge_strength(rgb16,guides,w,h):
+    """Measure edge contrast on the unchanged optical raster, not on a fit."""
+    scale=min(1.,1800/max(w,h))
+    ww,hh=round(w*scale),round(h*scale)
+    small=cv2.resize(rgb16,(ww,hh),interpolation=cv2.INTER_AREA)
+    gray=cv2.cvtColor(small,cv2.COLOR_RGB2GRAY).astype(np.float32)
+    white=max(float(np.percentile(gray,99.5)),1.)
+    gray=np.sqrt(np.clip(gray/white,0,1))
+    for guide in guides:
+        p=np.asarray(guide["xyxy_norm"],float).reshape(2,2)*[ww,hh]
+        d=p[1]-p[0];u=d/max(np.linalg.norm(d),1e-9);normal=np.array([-u[1],u[0]])
+        samples=p[0]+np.linspace(.08,.92,32)[:,None]*d
+        a=samples-2*normal;b=samples+2*normal
+        def values(v):
+            return cv2.remap(gray,v[:,0].astype(np.float32).reshape(1,-1),
+                v[:,1].astype(np.float32).reshape(1,-1),cv2.INTER_LINEAR,
+                borderMode=cv2.BORDER_REPLICATE).ravel()
+        strength=np.abs(values(a)-values(b))
+        guide["source_edge_contrast"]=round(float(np.median(strength)),6)
+
+
+def build_registry(observations,w,h,rgb16=None):
     """Freeze the source-only population before selecting any transform."""
     candidates=[]
     for profile in PROFILES:
@@ -105,13 +126,15 @@ def build_registry(observations,w,h):
                 "classification":"UNVERIFIED_RESCUE_OR_CANDIDATE"}
                for profile in PROFILES if "direct_vertical_tracks" in (observations.get(profile) or {})
                for item in (observations.get(profile) or {}).get("vertical_candidate_lines",[])]
+    if rgb16 is not None:_source_edge_strength(rgb16,guides,w,h)
     canonical=json.dumps(guides,sort_keys=True,separators=(",",":"))
     return {"policy":POLICY,"coordinate_basis":"POST_OPTICS_PRE_WARP","target_orientation_deg":TARGET,
         "native_dimensions":[w,h],"registry_sha256":hashlib.sha256(canonical.encode()).hexdigest(),
         "guides":guides,"source_only":True,"semantic_classification":"UNVERIFIED",
         "profiles":list(PROFILES),"count":len(guides),"unverified_proposals":proposals,
         "selection_policy":"DIRECT_LSD_INTERIOR_SEGMENTS_GLOBAL_AND_LOCAL_SPATIALLY_STRATIFIED",
-        "foreground_semantic_policy":"NEAR_CLEAR_STRUCTURAL_VERTICALS_ONLY_UNVERIFIED"}
+        "foreground_semantic_policy":"CLEAR_STRUCTURAL_VERTICALS_DEPTH_INDEPENDENT_UNVERIFIED",
+        "pair_policy":"SOURCE_CLARITY_LENGTH_REPEATABILITY_AND_SEPARATION_V1"}
 
 
 def _camera_matrix(w,h,focal):
@@ -164,6 +187,50 @@ def _fit(p,bands,K):
     return trial
 
 
+def _primary_pair(p,guides,eligible,K,w,h):
+    """Select two distinct, well-separated measured edges using source evidence.
+
+    No residual or downstream approval is used to rank pairs. Two guides
+    estimate a camera direction; other guides independently check it.
+    """
+    normals=_normals(p,K)
+    quality=[]
+    for guide in guides:
+        # Contrast is measured when the actual raster is available.
+        contrast=guide.get("source_edge_contrast")
+        clarity=1. if contrast is None else .25+.75*min(1.,max(0.,float(contrast))/.12)
+        quality.append(float(guide["length_fraction"])*clarity*(1+.2*(len(guide["profiles"])-1)))
+    best=None
+    for i in range(len(p)):
+        if not eligible[i]:continue
+        for j in range(i+1,len(p)):
+            if not eligible[j]:continue
+            # Different x locations, not repeated fragments of one edge.
+            baseline=abs(_signature(p[i],w,h)[0]-_signature(p[j],w,h)[0])
+            if baseline<.15 or _same_edge(p[i],p[j],w,h):continue
+            gravity=np.cross(normals[i],normals[j]);mag=np.linalg.norm(gravity)
+            if mag<1e-9:continue
+            gravity/=mag
+            if gravity[1]<0:gravity=-gravity
+            trial=_rotation(gravity,K)
+            if trial is None:continue
+            # Prefer two individually strong edges and good lateral separation.
+            score=(min(quality[i],quality[j])*min(baseline/.35,1.),
+                   quality[i]+quality[j],baseline,-i,-j)
+            if best is None or score>best[0]:best=(score,i,j,gravity,trial)
+    if best is None:return None,None
+    _,i,j,gravity,trial=best
+    vp=K@gravity
+    direction="PARALLEL_ROLL" if abs(gravity[2])<1e-6 else "FINITE_VERTICAL_VANISHING_POINT"
+    pair={"ids":[guides[i]["id"],guides[j]["id"]],"indices":[i,j],
+        "source_quality":[quality[i],quality[j]],"direction":direction,
+        "vanishing_point_norm":(vp[:2]/vp[2]/[w,h]).tolist() if abs(vp[2])>1e-6 else None,
+        "vanishing_direction_homogeneous":(vp/np.linalg.norm(vp)).tolist(),
+        "selection_policy":"SOURCE_CLARITY_LENGTH_REPEATABILITY_AND_SEPARATION_V1",
+        "target_orientation_deg":TARGET}
+    return trial,pair
+
+
 def solve_registry(registry,focal_35mm):
     w,h=registry["native_dimensions"]
     evidence={"policy":POLICY,"status":"HOLD","registry_sha256":registry["registry_sha256"],
@@ -179,15 +246,15 @@ def solve_registry(registry,focal_35mm):
     distributed=bool(reliable.sum()>=8 and len(set(bands[reliable]))>=3
         and np.ptp(p[reliable].mean(axis=1)[:,0])>=.35*w)
     K=_camera_matrix(w,h,focal_35mm)
-    trial=_fit(p[reliable],bands[reliable],K) if distributed else None
+    trial,pair=_primary_pair(p,guides,reliable,K,w,h)
     fit_basis="CORROBORATED"
     if trial is None:
-        # Diagnostic hypothesis only. It exposes a real correction preview
-        # even when corroboration failed, but can NEVER pass the production gate.
+        # Two measured but uncorroborated edges may propose a diagnostic only.
         fit_basis="ALL_DIRECT_DIAGNOSTIC"
-        trial=_fit(p,bands,K) if len(p)>=6 and len(set(bands))>=3 else None
-    if trial is None:return None,{**evidence,"reason":"NO_COMMON_VERTICAL_DIRECTION" if distributed else "INSUFFICIENT_DISTRIBUTED_CORROBORATED_GUIDES"}
+        trial,pair=_primary_pair(p,guides,np.ones(len(p),bool),K,w,h)
+    if trial is None:return None,{**evidence,"reason":"NO_DISTINCT_RELIABLE_PRIMARY_PAIR"}
     evidence["fit_basis"]=fit_basis
+    evidence["primary_pair"]=pair
     evidence["distributed_corroboration"]=distributed
     H,rotation=trial
     before=_angles(p);after=_angles(_project(p,H))
@@ -199,15 +266,21 @@ def solve_registry(registry,focal_35mm):
         holdout=_fit(p[train],bands[train],K) if train.sum()>=6 and len(set(bands[train]))>=3 else None
         m=_metrics(_angles(_project(p[test],holdout[0]))) if holdout is not None else None
         held.append({"band":int(b),"count":int(test.sum()),"metrics":m,"status":"PASS" if m and m["max_deg"]<=MAX_RESIDUAL and m["p90_deg"]<=MAX_P90 else "UNVERIFIED" if m is None else "HOLD"})
+    support=reliable.copy();support[pair["indices"]]=False
+    support_metrics=_metrics(after[support])
     strong=_metrics(after[reliable]);all_before=_metrics(before);all_after=_metrics(after)
     evidence.update({"status":"MODEL_PROPOSED","focal_35mm":float(focal_35mm),
         "rotation_pitch_roll_deg":rotation,"intrinsics":K.tolist(),"model_homography":H.tolist(),
         "source_metrics":all_before,"projected_metrics":all_after,
         "corroborated_projected_metrics":strong,"holdout_bands":held,
+        "independent_support_metrics":support_metrics,
+        "independent_support_ids":[guides[i]["id"] for i in np.flatnonzero(support)],
         "projected_guides":[{"id":g["id"],"residual_deg":float(e),"model_agreement":bool(e<=SUPPORT_TOLERANCE)} for g,e in zip(guides,after)]})
     # No classification by outcome: all corroborated guides remain mandatory;
     # every unclassified guide stays in the all-population tail check.
-    passed=(fit_basis=="CORROBORATED" and distributed and strong is not None and strong["median_deg"]<=MAX_MEDIAN and strong["p90_deg"]<=MAX_P90 and strong["max_deg"]<=MAX_RESIDUAL
+    passed=(fit_basis=="CORROBORATED" and distributed and support_metrics is not None and support_metrics["count"]>=6
+        and support_metrics["median_deg"]<=MAX_MEDIAN and support_metrics["p90_deg"]<=MAX_P90 and support_metrics["max_deg"]<=MAX_RESIDUAL
+        and strong is not None and strong["median_deg"]<=MAX_MEDIAN and strong["p90_deg"]<=MAX_P90 and strong["max_deg"]<=MAX_RESIDUAL
         and all_after["p90_deg"]<=all_before["p90_deg"]+.15 and all_after["median_deg"]<=all_before["median_deg"]*.70
         and sum(v["status"]=="PASS" for v in held)>=3 and not any(v["status"]=="HOLD" for v in held))
     evidence["model_gate"]="PASS" if passed else "HOLD"
@@ -343,7 +416,7 @@ def run_guided(rgb16,primary,focal,report,archive):
     h,w=rgb16.shape[:2]
     report("geometry_guides",50)
     observations={profile:analyze(rgb16,profile=profile,include_local_guides=True) for profile in PROFILES}
-    registry=build_registry(observations,w,h)
+    registry=build_registry(observations,w,h,rgb16=rgb16)
     report("geometry_correction",55)
     candidate,proof=apply(rgb16,registry,focal)
     accepted=proof["status"]=="APPLIED"
@@ -375,6 +448,6 @@ def run_guided(rgb16,primary,focal,report,archive):
     return candidate if accepted else rgb16,proof,roll,{"policy":POLICY,
         "status":"APPLIED" if accepted else "UNCONFIRMED","attempt_count":1,"max_attempts":1,
         "selected_attempt":1 if accepted else 0,"attempts":[detail],
-        "selection_rule":"FIXED_SOURCE_GUIDES_COMMON_CAMERA_ROTATION_AND_OUTPUT_QA",
+        "selection_rule":"TWO_CLEAR_SOURCE_GUIDES_INDEPENDENT_SUPPORT_AND_OUTPUT_QA",
         "source_pixels_modified_by_analysis":False,"HDR_applied":False,
         "generative_processing":False,"human_visual_QA":"PENDING"}
