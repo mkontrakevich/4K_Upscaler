@@ -639,6 +639,57 @@ def _local_output_segments(image,mask,predicted,preview_size,axis="vertical"):
     return segments
 
 
+def _combine_measured_fragments(predicted, fragments):
+    """Fit a real measured edge from disjoint collinear pixel segments.
+
+    Expected endpoints only constrain spatial correspondence; the fitted
+    angle comes from the actual independently detected fragment endpoints.
+    Do not count overlapping duplicate observations as new coverage.
+    """
+    q=np.asarray(predicted,float);d=q[1]-q[0];L=np.linalg.norm(d)
+    if L<1e-9:return None
+    u=d/L;normal=np.array([-u[1],u[0]])
+    pool=[]
+    for i,p in fragments:
+        p=np.asarray(p,float)
+        if p.shape!=(2,2) or not np.all(np.isfinite(p)):continue
+        z=p-q[0];along=z@u
+        lo=max(0.,float(along.min()));hi=min(L,float(along.max()))
+        if hi-lo<max(5.,.08*L) or np.max(np.abs(z@normal))>4.:continue
+        pool.append((i,p,lo,hi))
+    best=None
+    for _,seed,__,___ in pool:
+        v=seed[1]-seed[0];n=np.linalg.norm(v)
+        if n<1e-9:continue
+        v/=n;perp=np.array([-v[1],v[0]])
+        compatible=[item for item in pool if np.max(np.abs((item[1]-seed[0])@perp))<=1.5]
+        chosen=[];end=-1.;coverage=0.
+        for item in sorted(compatible,key=lambda item:(item[2],-item[3],item[0])):
+            lo,hi=item[2:]
+            added=max(0.,hi-max(lo,end))
+            if added<max(3.,.05*L):continue
+            coverage+=added;end=max(end,hi);chosen.append(item)
+        if len(chosen)<2 or coverage<.45*L:continue
+        points=np.concatenate([p for _,p,__,___ in chosen],axis=0)
+        center=points.mean(axis=0)
+        _,__,vt=np.linalg.svd(points-center,full_matrices=False)
+        axis=vt[0]
+        if np.dot(axis,u)<0:axis=-axis
+        residual=np.abs((points-center)@np.array([-axis[1],axis[0]]))
+        if residual.max()>1.5:continue
+        t=(points-center)@axis
+        measured=np.array([center+t.min()*axis,center+t.max()*axis])
+        if np.max(np.abs((measured-q[0])@normal))>4.:continue
+        score=(coverage,-float(residual.mean()))
+        if best is None or score>best[0]:
+            best=(score,measured,chosen,coverage,float(residual.max()))
+    if best is None:return None
+    _,measured,chosen,coverage,residual=best
+    return {"line":measured,"indices":[i for i,*_ in chosen],
+            "segments":[p for _,p,__,___ in chosen],
+            "coverage_fraction":float(coverage/L),"max_fit_error_px":residual}
+
+
 def measure_output(image,mask,registry,H,white=None,excluded_ids=(),primary_ids=()):
     """Redetect real output lines, match by overlap without targeting 90°."""
     h,w=image.shape[:2];s=min(1.,1800/max(w,h));ww,hh=round(w*s),round(h*s)
@@ -662,7 +713,7 @@ def measure_output(image,mask,registry,H,white=None,excluded_ids=(),primary_ids=
                 if np.any(samples<0) or np.any(samples>=[ww,hh]) or not np.all(valid[samples[:,1],samples[:,0]]):continue
                 if any(_same_edge(v,q,ww,hh) for q in found):continue
                 found.append(v)
-    used=set();results=[];excluded=set(excluded_ids);primary=set(primary_ids)
+    used=set();native_ids=set();results=[];excluded=set(excluded_ids);primary=set(primary_ids)
     # Give the frozen, corroborated guides priority when claiming a unique
     # redetected edge. Noncorroborated candidates cannot steal their matches.
     for g in sorted(registry["guides"],key=lambda x:(x["id"] in excluded,x["id"] not in primary,x["classification"]!="CORROBORATED_VERTICAL_CANDIDATE",x["id"])):
@@ -671,33 +722,41 @@ def measure_output(image,mask,registry,H,white=None,excluded_ids=(),primary_ids=
         d=q[1]-q[0];length=np.linalg.norm(d)
         if length<1e-9:continue
         u=d/length;normal=np.array([-u[1],u[0]])
-        options=[]
-        for i,v in enumerate(found):
-            if i in used or any(_same_edge(v,found[j],ww,hh) for j in used):continue
+        options=[];near=[];search={"global_near":0,"local_segments":0,"local_near":0,"duplicate_rejected":0}
+        def inspect(i,v,local=False):
+            if i in used or any(_same_edge(v,found[j],ww,hh) for j in used):
+                search["duplicate_rejected"]+=1;return
             z=v-q[0];along=z@u;offset=np.abs(z@normal)
             overlap=max(0.,min(along.max(),length)-max(along.min(),0.))
-            if overlap<.45*length or offset.max()>4:continue
-            options.append((float(offset.mean()+.8*(1-min(overlap/length,1))),i,v))
-        # When global detection misses a source edge, inspect its actual
-        # native-resolution neighborhood. Same spatial and overlap gates.
-        # A local observation cannot claim a physical edge already matched.
-        local_indices=set()
-        if not options:
-            for v in _local_output_segments(image,mask,q,(ww,hh)):
-                if any(_same_edge(v,found[i],ww,hh) for i in used):continue
-                z=v-q[0];along=z@u;offset=np.abs(z@normal)
-                overlap=max(0.,min(along.max(),length)-max(along.min(),0.))
-                if overlap<.45*length or offset.max()>4:continue
-                i=len(found);found.append(v);local_indices.add(i)
+            if overlap<max(5.,.08*length) or offset.max()>4:return
+            near.append((i,v));search["local_near" if local else "global_near"]+=1
+            if overlap>=.45*length:
                 options.append((float(offset.mean()+.8*(1-min(overlap/length,1))),i,v))
+        for i,v in enumerate(found):inspect(i,v,i in native_ids)
+        if not options:
+            local_segments=_local_output_segments(image,mask,q,(ww,hh))
+            search["local_segments"]=len(local_segments)
+            for v in local_segments:
+                i=len(found);found.append(v);native_ids.add(i);inspect(i,v,True)
         record={"id":g["id"],"band":g["band"],"before_deg":g["before_deg"],
                 "classification":g["classification"],"target_deg":None if g["id"] in excluded else TARGET,
-                "vertical_qa":g["id"] not in excluded,"redetected":False}
+                "vertical_qa":g["id"] not in excluded,"redetected":False,"search":search}
         if options:
             _,i,v=min(options,key=lambda o:(o[0],o[1]));used.add(i)
             record.update(redetected=True,residual_deg=float(_angles(v[None])[0]),
                           xyxy_norm=(v/[ww,hh]).ravel().tolist(),
-                          detector="NATIVE_ROI_LSD" if i in local_indices else "GLOBAL_LSD")
+                          detector="NATIVE_ROI_LSD" if i in native_ids else "GLOBAL_LSD")
+        else:
+            combined=_combine_measured_fragments(q,near)
+            if combined is not None:
+                v=combined["line"];used.update(combined["indices"])
+                record.update(redetected=True,residual_deg=float(_angles(v[None])[0]),
+                    xyxy_norm=(v/[ww,hh]).ravel().tolist(),detector="MEASURED_FRAGMENT_FIT",
+                    measured_fragments_norm=[(p/[ww,hh]).ravel().tolist() for p in combined["segments"]],
+                    measured_coverage_fraction=combined["coverage_fraction"],
+                    max_fit_error_px=combined["max_fit_error_px"])
+            else:
+                record["search"]["reason"]="NO_UNIQUE_MEASURED_EDGE_WITH_SUFFICIENT_COVERAGE"
         results.append(record)
     active=[r for r in results if r["vertical_qa"]]
     strong=[r for r in active if r["classification"]=="CORROBORATED_VERTICAL_CANDIDATE"]
@@ -717,6 +776,7 @@ def measure_output(image,mask,registry,H,white=None,excluded_ids=(),primary_ids=
         and all_after["p90_deg"]<=all_before["p90_deg"]+.15 and all_after["median_deg"]<=all_before["median_deg"]*.70)
     return {"status":"PASS" if passed else "HOLD","method":"INDEPENDENT_OUTPUT_LSD_SPATIAL_MATCH",
         "local_recovery_count":sum(r.get("detector")=="NATIVE_ROI_LSD" for r in results),
+        "fragment_recovery_count":sum(r.get("detector")=="MEASURED_FRAGMENT_FIT" for r in results),
         "source_registry_sha256":registry["registry_sha256"],"measurements":results,
         "all_before":all_before,"all_after":all_after,"corroborated_after":strong_after,"bands":bands,
         "redetected_count":len(measured),"excluded_ids":sorted(excluded),
