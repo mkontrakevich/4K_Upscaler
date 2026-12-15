@@ -63,14 +63,18 @@ def build_registry(observations,w,h):
         direct=obs.get("direct_vertical_tracks")
         # Old synthetic/explicit input is kept compatible, but live analysis
         # never promotes an extrapolated rescue segment to a measured guide.
-        pool=direct if direct is not None else (obs.get("primary_vertical_tracks") or obs.get("vertical_candidate_lines") or [])
+        pool=(direct+list(obs.get("local_direct_vertical_tracks") or [])) if direct is not None else (obs.get("primary_vertical_tracks") or obs.get("vertical_candidate_lines") or [])
         for item in pool:
             p=np.asarray(item.get("xyxy_norm",[]),float)
             if p.shape!=(4,) or not np.all(np.isfinite(p)) or np.any(p<0) or np.any(p>1):continue
             p=p.reshape(2,2)*[w,h]
             if p[1,1]<p[0,1]:p=p[::-1]
             d=p[1]-p[0]
-            if d[1]<.10*h or abs(d[0])>math.tan(math.radians(18))*d[1]:continue
+            # Short local pixel segments are evidence proposals, not automatic
+            # approval. Cross-profile corroboration and every existing angular,
+            # spatial and output QA gate remain mandatory.
+            minimum=.065 if item.get("detector")=="LOCAL_DIRECT_LSD" else .10
+            if d[1]<minimum*h or abs(d[0])>math.tan(math.radians(18))*d[1]:continue
             if np.min(p[:,0])<.008*w or np.max(p[:,0])>.992*w or p[0,1]<.004*h or p[1,1]>.996*h:continue
             candidates.append((profile,p))
     candidates.sort(key=lambda t:(-round(float(t[1][1,1]-t[1][0,1]),5),t[0],*t[1].ravel()))
@@ -106,7 +110,8 @@ def build_registry(observations,w,h):
         "native_dimensions":[w,h],"registry_sha256":hashlib.sha256(canonical.encode()).hexdigest(),
         "guides":guides,"source_only":True,"semantic_classification":"UNVERIFIED",
         "profiles":list(PROFILES),"count":len(guides),"unverified_proposals":proposals,
-        "selection_policy":"DIRECT_LSD_INTERIOR_SEGMENTS_SPATIALLY_STRATIFIED"}
+        "selection_policy":"DIRECT_LSD_INTERIOR_SEGMENTS_GLOBAL_AND_LOCAL_SPATIALLY_STRATIFIED",
+        "foreground_semantic_policy":"NEAR_CLEAR_STRUCTURAL_VERTICALS_ONLY_UNVERIFIED"}
 
 
 def _camera_matrix(w,h,focal):
@@ -337,9 +342,7 @@ def run_guided(rgb16,primary,focal,report,archive):
     from editorial_auto_roll_correction import _evidence
     h,w=rgb16.shape[:2]
     report("geometry_guides",50)
-    observations={"STANDARD":primary}
-    for profile in PROFILES[1:]:
-        observations[profile]=analyze(rgb16,profile=profile)
+    observations={profile:analyze(rgb16,profile=profile,include_local_guides=True) for profile in PROFILES}
     registry=build_registry(observations,w,h)
     report("geometry_correction",55)
     candidate,proof=apply(rgb16,registry,focal)
