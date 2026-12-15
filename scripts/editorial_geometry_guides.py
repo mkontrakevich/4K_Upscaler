@@ -231,6 +231,154 @@ def _primary_pair(p,guides,eligible,K,w,h):
     return trial,pair
 
 
+HORIZON_POLICY="INDEPENDENT_HORIZONTAL_VANISHING_FAMILIES_V1"
+
+
+def _horizon_segments(observations,w,h):
+    """Horizontal-world edge hypotheses, not horizontal screen-line targets."""
+    candidates=[]
+    for profile in PROFILES:
+        obs=observations.get(profile) or {}
+        for item in (obs.get("axis_diagnostic_lines") or {}).get("horizontal",[]):
+            p=np.asarray(item.get("xyxy_norm",[]),float)
+            if p.shape!=(4,) or not np.all(np.isfinite(p)) or np.any(p<.004) or np.any(p>.996):continue
+            p=p.reshape(2,2)*[w,h]
+            if p[1,0]<p[0,0]:p=p[::-1]
+            d=p[1]-p[0];L=np.linalg.norm(d)
+            if L<.055*w or abs(d[0])<.035*w or abs(d[1])>math.tan(math.radians(38))*abs(d[0]):continue
+            candidates.append(p)
+    candidates.sort(key=lambda p:(-float(np.linalg.norm(p[1]-p[0])),*p.ravel()))
+    distinct=[]
+    for p in candidates:
+        d=p[1]-p[0];L=np.linalg.norm(d);u=d/L;normal=np.array([-u[1],u[0]])
+        duplicate=False
+        for q in distinct:
+            z=q-p[0];along=z@u
+            overlap=max(0.,min(float(along.max()),L)-max(float(along.min()),0.))
+            if overlap>=.35*min(L,np.linalg.norm(q[1]-q[0])) and np.max(np.abs(z@normal))<=.004*min(w,h):
+                duplicate=True;break
+        if not duplicate:distinct.append(p)
+    # Bound hypothesis count while keeping spatially distributed evidence.
+    cells={}
+    for p in distinct:
+        x,y=p.mean(axis=0)/[w,h]
+        cells.setdefault((min(4,int(x*5)),min(4,int(y*5))),[]).append(p)
+    return np.asarray([a[i] for i in range(4) for a in cells.values() if len(a)>i][:80],float).reshape(-1,2,2)
+
+
+def _vp_errors(p,direction,K):
+    """Angular residual between measured edge and its predicted VP ray."""
+    vp=K@direction
+    rays=vp[:2]-p.mean(axis=1)*vp[2]
+    edges=p[:,1]-p[:,0]
+    cross=edges[:,0]*rays[:,1]-edges[:,1]*rays[:,0]
+    dot=np.sum(edges*rays,axis=1)
+    return np.degrees(np.arctan2(np.abs(cross),np.abs(dot)))
+
+
+def _horizontal_family(p,K,w,h):
+    if len(p)<4:return None
+    n=_normals(p,K);mid=p.mean(axis=1)
+    best=None
+    for i in range(len(p)):
+        for j in range(i+1,len(p)):
+            if np.linalg.norm((mid[i]-mid[j])/[w,h])<.10:continue
+            d=np.cross(n[i],n[j]);mag=np.linalg.norm(d)
+            if mag<1e-8:continue
+            d/=mag
+            if abs(d[1])>.35:continue
+            err=_vp_errors(p,d,K);keep=err<=.85
+            if keep.sum()<4 or np.ptp(mid[keep,1])<.10*h:continue
+            score=(int(keep.sum()),float(np.ptp(mid[keep,1])/h),-float(np.median(err[keep])))
+            if best is None or score>best[0]:best=(score,d,keep)
+    if best is None:return None
+    _,d,keep=best
+    _,_,vt=np.linalg.svd(n[keep],full_matrices=False)
+    refined=vt[-1];errors=_vp_errors(p,refined,K)
+    if abs(refined[1])<=.35 and np.max(errors[keep])<=.85:
+        d=refined
+    return d,keep
+
+
+def estimate_horizon(p,K,w,h):
+    """Independent horizon hypothesis from two distinct measured VP families.
+
+    The hypothesis is geometric, not semantic proof of an actual sea/sky
+    boundary. No individual receding edge is required to be horizontal.
+    """
+    base={"policy":HORIZON_POLICY,"status":"UNVERIFIED","line_count":len(p),
+          "semantic_verified":False}
+    first=_horizontal_family(p,K,w,h)
+    if first is None:return {**base,"reason":"FIRST_HORIZONTAL_FAMILY_UNCONFIRMED"}
+    a,ka=first;remaining=np.flatnonzero(~ka)
+    second=_horizontal_family(p[remaining],K,w,h)
+    if second is None:return {**base,"reason":"SECOND_HORIZONTAL_FAMILY_UNCONFIRMED"}
+    b,kb=second
+    separation=math.degrees(math.acos(float(np.clip(abs(np.dot(a,b)),0,1))))
+    # Distinct, substantially separated directions are essential to a stable horizon.
+    # No assumption that the building's horizontal axes are perpendicular.
+    if separation<45:return {**base,"reason":"HORIZONTAL_FAMILIES_TOO_CLOSE","separation_deg":separation}
+    normal=np.cross(a,b);normal/=max(np.linalg.norm(normal),1e-12)
+    if normal[1]<0:normal=-normal
+    if _rotation(normal,K) is None:return {**base,"reason":"HORIZON_OUTSIDE_CAMERA_ROTATION_LIMITS"}
+    families=[]
+    for direction,indices in ((a,np.flatnonzero(ka)),(b,remaining[np.flatnonzero(kb)])):
+        vp=K@direction
+        families.append({"line_count":len(indices),"direction":direction.tolist(),
+            "vanishing_point_homogeneous":(vp/np.linalg.norm(vp)).tolist(),
+            "residuals":_metrics(_vp_errors(p[indices],direction,K)),
+            "source_lines_norm":(p[indices]/[w,h]).reshape(-1,4).tolist()})
+    return {**base,"status":"HYPOTHESIS","normal":normal.tolist(),
+        "separation_deg":separation,"families":families}
+
+
+def _horizon_line(normal,K):
+    l=np.linalg.solve(K.T,np.asarray(normal,float))
+    return l/max(np.linalg.norm(l[:2]),1e-12)
+
+
+def _horizon_geometry(line,w,h):
+    a,b,c=np.asarray(line,float)
+    if abs(b)<1e-10:return {"tilt_deg":90.,"line_norm":None}
+    tilt=math.degrees(math.atan2(-a,b))
+    tilt=(tilt+90)%180-90
+    return {"tilt_deg":float(tilt),"line_norm":[0.,float(-c/b/h),1.,float(-(a*w+c)/b/h)],
+        "center_y_norm":float(-(a*w*.5+c)/b/h)}
+
+
+def horizon_constraint(pair,K,w,h,segments=None):
+    """Use a measured horizon jointly with the vertical pair if consistent."""
+    vp=np.asarray(pair["vanishing_direction_homogeneous"],float)
+    g=np.linalg.solve(K,vp);g/=np.linalg.norm(g)
+    if g[1]<0:g=-g
+    inferred=_horizon_line(g,K)
+    result={"policy":HORIZON_POLICY,"status":"INFERRED_ONLY",
+        "target_tilt_deg":0.,"source":"VERTICAL_VP_AND_CALIBRATION",
+        "source_line":_horizon_geometry(inferred,w,h),
+        "other_perspective_lines_horizontalized":False}
+    trial=_rotation(g,K)
+    if segments is not None:
+        measured=estimate_horizon(segments,K,w,h)
+        result["independent_source"]=measured
+        if measured["status"]=="HYPOTHESIS":
+            ng=np.asarray(measured["normal"],float)
+            diff=math.degrees(math.acos(float(np.clip(np.dot(g,ng),-1,1))))
+            line=_horizon_line(ng,K)
+            result.update(source="INDEPENDENT_HORIZONTAL_VP_FAMILIES",normal_difference_deg=diff,
+                source_line=_horizon_geometry(line,w,h),status="HOLD")
+            if diff<=1.2:
+                joint=2*g+ng;joint/=np.linalg.norm(joint)
+                proposed=_rotation(joint,K)
+                if proposed is not None:trial=proposed
+            projected=np.linalg.solve(trial[0].T,line)
+            result["projected_line"]=_horizon_geometry(projected,w,h)
+            if diff<=1.2 and abs(result["projected_line"]["tilt_deg"])<=.45:
+                result["status"]="AGREES"
+            return trial,result
+    result["projected_line"]=_horizon_geometry(np.linalg.solve(trial[0].T,inferred),w,h)
+    return trial,result
+
+
 def solve_registry(registry,focal_35mm):
     w,h=registry["native_dimensions"]
     evidence={"policy":POLICY,"status":"HOLD","registry_sha256":registry["registry_sha256"],
@@ -256,6 +404,10 @@ def solve_registry(registry,focal_35mm):
     evidence["fit_basis"]=fit_basis
     evidence["primary_pair"]=pair
     evidence["distributed_corroboration"]=distributed
+    segments=registry.get("horizon_segments_norm")
+    segments=None if segments is None else np.asarray(segments,float).reshape(-1,2,2)*[w,h]
+    trial,horizon=horizon_constraint(pair,K,w,h,segments)
+    evidence["horizon"]=horizon
     H,rotation=trial
     before=_angles(p);after=_angles(_project(p,H))
     # Fit without one width band, then measure that held-out band.
@@ -283,6 +435,8 @@ def solve_registry(registry,focal_35mm):
         and strong is not None and strong["median_deg"]<=MAX_MEDIAN and strong["p90_deg"]<=MAX_P90 and strong["max_deg"]<=MAX_RESIDUAL
         and all_after["p90_deg"]<=all_before["p90_deg"]+.15 and all_after["median_deg"]<=all_before["median_deg"]*.70
         and sum(v["status"]=="PASS" for v in held)>=3 and not any(v["status"]=="HOLD" for v in held))
+    # Independent disagreement is a hard stop, not an instruction to flatten all edges.
+    passed=bool(passed and horizon["status"]!="HOLD")
     evidence["model_gate"]="PASS" if passed else "HOLD"
     return H,evidence
 
@@ -392,7 +546,27 @@ def apply(rgb16,registry,focal_35mm):
     white=max(float(np.percentile(source_small,99.5)),1.)
     qa=measure_output(candidate,mask,registry,M,white=white)
     changed=sum(float(np.abs(candidate[y:y+128].astype(np.int32)-rgb16[y:y+128].astype(np.int32)).sum(dtype=np.float64)) for y in range(0,h,128))/(rgb16.size*65535.)
-    accepted=fit["model_gate"]=="PASS" and qa["status"]=="PASS" and changed>=.002
+    # Re-detect the horizon independently on actual output pixels, excluding fill.
+    horizon=fit.get("horizon") or {}
+    horizon_qa={"status":"UNVERIFIED","policy":HORIZON_POLICY,
+        "reason":"NO_INDEPENDENT_SOURCE_HORIZON"}
+    if horizon.get("status")=="AGREES":
+        from editorial_auto_perspective_analysis import analyze
+        observed={profile:analyze(candidate,valid_mask=mask,profile=profile) for profile in PROFILES[:2]}
+        K=np.asarray(fit["intrinsics"],float)
+        camera_out=(M@np.linalg.inv(np.asarray(fit["model_homography"],float)))@K
+        independently=estimate_horizon(_horizon_segments(observed,w,h),camera_out,w,h)
+        horizon_qa={"policy":HORIZON_POLICY,"status":"HOLD","independent_output":independently}
+        if independently["status"]=="HYPOTHESIS":
+            normal=np.asarray(independently["normal"],float)
+            line=_horizon_geometry(_horizon_line(normal,camera_out),w,h)
+            pitch=math.degrees(math.atan2(abs(normal[2]),normal[1]))
+            horizon_qa.update(output_line=line,residual_pitch_deg=pitch)
+            if abs(line["tilt_deg"])<=.45 and pitch<=1.05:horizon_qa["status"]="PASS"
+    elif horizon.get("status")=="HOLD":
+        horizon_qa={"policy":HORIZON_POLICY,"status":"HOLD","reason":"SOURCE_HORIZON_CONFLICT"}
+    qa["horizon"]=horizon_qa
+    accepted=fit["model_gate"]=="PASS" and qa["status"]=="PASS" and horizon_qa["status"]!="HOLD" and changed>=.002
     proof.update(status="APPLIED" if accepted else "HOLD",reason=None if accepted else "GUIDE_QA_UNCONFIRMED",
         geometry_transform="AUTO_VERTICAL_PERSPECTIVE_CORRECTION",homography=M.tolist(),
         crop_zoom=1.,crop_area_fraction=0.,canvas_fit_scale=scale,invalid_border_fraction=blank,
@@ -417,6 +591,7 @@ def run_guided(rgb16,primary,focal,report,archive):
     report("geometry_guides",50)
     observations={profile:analyze(rgb16,profile=profile,include_local_guides=True) for profile in PROFILES}
     registry=build_registry(observations,w,h,rgb16=rgb16)
+    registry["horizon_segments_norm"]=(_horizon_segments(observations,w,h)/[w,h]).reshape(-1,4).tolist()
     report("geometry_correction",55)
     candidate,proof=apply(rgb16,registry,focal)
     accepted=proof["status"]=="APPLIED"
@@ -448,6 +623,6 @@ def run_guided(rgb16,primary,focal,report,archive):
     return candidate if accepted else rgb16,proof,roll,{"policy":POLICY,
         "status":"APPLIED" if accepted else "UNCONFIRMED","attempt_count":1,"max_attempts":1,
         "selected_attempt":1 if accepted else 0,"attempts":[detail],
-        "selection_rule":"TWO_CLEAR_SOURCE_GUIDES_INDEPENDENT_SUPPORT_AND_OUTPUT_QA",
+        "selection_rule":"TWO_CLEAR_VERTICAL_GUIDES_AND_HORIZON_INDEPENDENT_QA",
         "source_pixels_modified_by_analysis":False,"HDR_applied":False,
         "generative_processing":False,"human_visual_QA":"PENDING"}
