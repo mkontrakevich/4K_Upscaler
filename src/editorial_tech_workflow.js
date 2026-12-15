@@ -216,6 +216,17 @@ async function proof(env,id,job){
          new Set(ap.guide_fit.primary_pair.ids).size!==2||
          !Array.isArray(ap.guide_fit?.independent_support_ids)||ap.guide_fit.independent_support_ids.length<6||
          ap.guide_fit.independent_support_ids.some(id=>ap.guide_fit.primary_pair.ids.includes(id))||
+         ap.guide_fit?.source_angle_filter?.policy!=="SOURCE_VERTICAL_ANGLE_ENVELOPE_V1"||
+         ap.guide_fit.source_angle_filter.stage!=="POST_OPTICS_PRE_WARP"||
+         !Array.isArray(ap.guide_fit.source_angle_filter.excluded_ids)||
+         ap.guide_fit.source_angle_filter.excluded_ids.some(id=>ap.guide_fit.primary_pair.ids.includes(id)||ap.guide_fit.independent_support_ids.includes(id))||
+         !Array.isArray(ap.guide_output_qa?.excluded_ids)||
+         JSON.stringify([...ap.guide_fit.source_angle_filter.excluded_ids].sort())!==JSON.stringify([...ap.guide_output_qa.excluded_ids].sort())||
+         !Array.isArray(ap.guide_fit.source_angle_filter.records)||
+         !ap.guide_fit.source_angle_filter.records.every(r=>Number.isFinite(r.signed_angle_deg)&&Number.isFinite(r.expected_vertical_angle_deg)&&Number.isFinite(r.angle_limit_deg)&&Number.isFinite(r.deviation_from_vp_deg)&&(
+           ap.guide_fit.source_angle_filter.excluded_ids.includes(r.id)?
+             r.role==="INCLINED_PLANE_HYPOTHESIS"&&Math.abs(r.signed_angle_deg)>r.angle_limit_deg&&r.deviation_from_vp_deg>3:
+             r.role==="VERTICAL_CANDIDATE"))||
          ap.guide_fit?.horizon?.policy!=="INDEPENDENT_HORIZONTAL_VANISHING_FAMILIES_V1"||
          !["AGREES","INFERRED_ONLY"].includes(ap.guide_fit.horizon.status)||
          ap.guide_fit.horizon.other_perspective_lines_horizontalized!==false||
