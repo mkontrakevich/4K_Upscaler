@@ -371,3 +371,11 @@ test("geometry overlay uses independent measured coordinates, stable candidate n
  drawGuideOverlay("intake-guide-result",[],false,null,[],[],registry,"UNVERIFIED");
  assert.equal("hidden" in result.attrs,true);
 });
+
+
+test("comparison passes the same source registry and independent horizon status to output overlay",()=>{
+ const show=between("async function showExperienceCandidate(","async function saveExperienceFeedback(");
+ assert.match(show,/drawGuideOverlay\("intake-guide-result"[^\n]*a\.guide_registry\?\.guides\|\|\[\],a\.guide_output_qa\?\.horizon\?\.status\)/);
+ assert.match(html,/#intake-experience-compare>label,#intake-guide-missing\{grid-column:1\/-1\}/);
+ assert.match(html,/data-guide="horizon-unverified"/);
+});
