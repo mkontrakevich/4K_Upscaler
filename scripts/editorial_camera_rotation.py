@@ -102,6 +102,7 @@ def preview(rgb16,focal_35mm):
     if blank>.45:return None,{**ev,"reason":"FULL_EXTENT_BACKGROUND_LIMIT"}
     view, before, after = render_and_measure(small,white,H,mask,ev["tracks"])
     ev["spatial_qa"]=spatial_qa(ev["tracks"])
+    ev["structural_evidence"]=structural_evidence(small,white,ev["tracks"])
     ev.update({"preview_dimensions":[ww,hh],"preview_homography":H.tolist(),"source_dimensions":[w,h],"blank_fraction":blank,
         "crop_fraction":0.,"redetected_before":metrics(before),"redetected_after":metrics(after),"redetection_count":len(after),
         "HDR_applied":False,"generative_processing":False,"human_visual_QA":"PENDING"})
@@ -151,3 +152,32 @@ def spatial_qa(tracks):
     return {"policy":"ALL_TRACKS_FIVE_WIDTH_BANDS_V1","bands":bands,
         "status":"HOLD" if any(b["status"]!="MEASURED_WITHIN_TARGET" for b in bands) else "MEASURED_WITHIN_TARGET",
         "semantic_classification":"UNVERIFIED","approval":"NOT_GRANTED"}
+
+
+def structural_evidence(image,white,tracks):
+    """Source-only junction evidence; never infer semantic class from fit residual."""
+    h,w=image.shape[:2]
+    rgb=np.uint8(np.rint(np.clip(image.astype(np.float32)/white*.96,0,1)**(1/2.2)*255))
+    gray=cv2.createCLAHE(clipLimit=2.,tileGridSize=(8,8)).apply(cv2.cvtColor(rgb,cv2.COLOR_RGB2GRAY))
+    raw=cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD).detect(gray)[0]
+    segments=[] if raw is None else raw.reshape(-1,2,2).astype(float)
+    results=[]
+    for t in tracks:
+        p=np.array(t["xyxy_norm"]).reshape(2,2)*[w,h]
+        d=p[1]-p[0];L=np.linalg.norm(d);u=d/max(L,1e-9)
+        junctions=[]
+        for v in segments:
+            e=v[1]-v[0];length=np.linalg.norm(e)
+            if length<.025*w or abs(np.dot(u,e)/max(length,1e-9))>.65:continue
+            A=np.column_stack((d,-e))
+            if abs(np.linalg.det(A))<1e-8:continue
+            a,b=np.linalg.solve(A,v[0]-p[0])
+            if not -.04<=a<=1.04 or not -.04<=b<=1.04:continue
+            if any(abs(a-j)<.08 for j in junctions):continue
+            junctions.append(float(a))
+        results.append({"index":t["index"],"length_fraction":float(L/h),
+            "cross_junction_count":len(junctions),"junction_positions":sorted(junctions),
+            "classification":"STRUCTURAL_CANDIDATE" if len(junctions)>=2 and L>=.10*h else "UNKNOWN",
+            "semantic_verified":False})
+    return {"policy":"SOURCE_JUNCTION_EVIDENCE_V1","tracks":results,
+        "exclusion_allowed":False,"warning":"Junctions can also occur on furniture or reflections; no semantic approval."}
