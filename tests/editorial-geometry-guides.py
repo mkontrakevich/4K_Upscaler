@@ -166,3 +166,19 @@ assert all(v["inlier_count"]>=4 for v in matched["families"])
 assert measure_matched_horizon(level_edges[:5],he["families"],R,K,w,h)["status"]=="UNVERIFIED"
 assert measure_matched_horizon(np.empty((0,2,2)),he["families"],R,K,w,h)["status"]=="UNVERIFIED"
 print("MATCHED_OUTPUT_HORIZON_WITH_DISTRACTORS_AND_MISSING_FAMILY_PASS")
+
+
+# Native-resolution local redetection must measure actual slanted output,
+# not substitute the predicted endpoints or force a 90-degree result.
+from editorial_geometry_guides import _local_output_segments
+lw,lh=2400,1600
+local=np.full((lh,lw,3),1200,np.uint16)
+cv2.line(local,(1150,400),(1180,1200),(2200,2200,2200),4)
+valid=np.ones((lh,lw),np.uint8)
+predicted=np.array([[1150.,400.],[1180.,1200.]])*0.75
+detected=_local_output_segments(local,valid,predicted,(1800,1200))
+assert detected, "native ROI must find a low-contrast measured edge"
+assert any(1.0<float(_angles(p[None])[0])<3.5 for p in detected),detected
+assert not _local_output_segments(np.full_like(local,1200),valid,predicted,(1800,1200))
+assert not _local_output_segments(local,np.zeros_like(valid),predicted,(1800,1200))
+print("NATIVE_ROI_REDETECTION_MEASURES_REAL_SLOPE_AND_REJECTS_FILL_PASS")
