@@ -182,3 +182,15 @@ assert any(1.0<float(_angles(p[None])[0])<3.5 for p in detected),detected
 assert not _local_output_segments(np.full_like(local,1200),valid,predicted,(1800,1200))
 assert not _local_output_segments(local,np.zeros_like(valid),predicted,(1800,1200))
 print("NATIVE_ROI_REDETECTION_MEASURES_REAL_SLOPE_AND_REJECTS_FILL_PASS")
+
+
+# The same local detector can recover a receding/horizontal-world edge,
+# without forcing its output angle or permitting artificial padding.
+local_h=np.full((lh,lw,3),1200,np.uint16)
+cv2.line(local_h,(750,680),(1550,710),(2200,2200,2200),4)
+predicted_h=np.array([[750.,680.],[1550.,710.]])*0.75
+detected_h=_local_output_segments(local_h,valid,predicted_h,(1800,1200),axis="horizontal")
+assert detected_h, "native ROI must find the real horizontal-family edge"
+assert any(1.0<abs(90.-float(_angles(p[None])[0]))<3.5 for p in detected_h),detected_h
+assert not _local_output_segments(local_h,np.zeros_like(valid),predicted_h,(1800,1200),axis="horizontal")
+print("NATIVE_ROI_HORIZON_REDETECTION_PRESERVES_MEASURED_ANGLE_PASS")
