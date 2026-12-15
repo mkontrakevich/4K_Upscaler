@@ -316,3 +316,36 @@ assert np.allclose(conflict_H,anchor_H,rtol=0,atol=1e-10)
 assert conflict_ev["primary_zero_lock"]["status"]=="PASS"
 assert conflict_ev["horizon"]["status"]=="HOLD" and conflict_ev["model_gate"]=="HOLD"
 print("EXACT_PRIMARY_ZERO_LOCK_WITH_INDEPENDENT_HORIZON_PASS")
+
+
+# Owner-approved quality envelope: partial re-detection is permitted only
+# when the anchors, independent evidence and measured quality agree.
+from editorial_geometry_guides import evaluate_visual_standard
+from copy import deepcopy
+ids=[str(i) for i in range(25)]
+f={"fit_basis":"CORROBORATED","primary_pair":{"ids":ids[:2]},
+   "independent_support_ids":ids[2:13],
+   "independent_support_metrics":{"median_deg":.30,"p90_deg":1.09,"max_deg":1.48},
+   "corroborated_projected_metrics":{"median_deg":.17,"p90_deg":1.01,"max_deg":1.48},
+   "projected_guides":[{"id":i,"residual_deg":.10} for i in ids[:2]],
+   "source_angle_filter":{"excluded_ids":ids[22:]},
+   "horizon":{"status":"AGREES","projected_line":{"tilt_deg":-.073}}}
+q={"measurements":[{"id":i,"band":n%2,"vertical_qa":n<22,"redetected":n<10 or 13<=n<20,
+    "classification":"CORROBORATED_VERTICAL_CANDIDATE" if n<13 else "UNCLASSIFIED","residual_deg":.30}
+    for n,i in enumerate(ids)],"excluded_ids":ids[22:],
+   "all_before":{"median_deg":3.49},"all_after":{"median_deg":.295,"p90_deg":1.167,"max_deg":1.467},
+   "corroborated_after":{"median_deg":.325,"p90_deg":1.053,"max_deg":1.395},
+   "horizon":{"status":"HOLD","independent_output":{"status":"UNVERIFIED","reason":"MATCHED_FAMILY_INSUFFICIENT"}}}
+assert evaluate_visual_standard(f,q)["status"]=="PASS"
+assert not evaluate_visual_standard(f,q)["output_horizon_independently_verified"]
+bad=deepcopy(q);bad["measurements"][0]["redetected"]=False
+assert evaluate_visual_standard(f,bad)["status"]=="HOLD"
+bad=deepcopy(q);bad["horizon"]["independent_output"]={"status":"HYPOTHESIS"}
+assert evaluate_visual_standard(f,bad)["status"]=="HOLD"
+bad=deepcopy(q);bad["all_after"]["max_deg"]=1.7
+assert evaluate_visual_standard(f,bad)["status"]=="HOLD"
+bad=deepcopy(q);bad["measurements"][1]["residual_deg"]=.7
+assert evaluate_visual_standard(f,bad)["status"]=="HOLD"
+bad=deepcopy(q);bad["measurements"][2]["redetected"]=False
+assert evaluate_visual_standard(f,bad)["status"]=="HOLD"
+print("OWNER_VISUAL_STANDARD_ACCEPTS_EQUIVALENT_AND_REJECTS_CONFLICTS_PASS")
