@@ -205,7 +205,26 @@ async function proof(env,id,job){
      )))throw Error("technical_QA_proof_HOLD:ROLL_PROOF");
   if((autoPerspective&&(
        qa.qa_checks?.AUTO_VERTICAL_PERSPECTIVE_CORRECTED!=="PASS"||
-       ap?.engine!=="AUTO_VERTICAL_PERSPECTIVE_V1"||
+       !["AUTO_VERTICAL_PERSPECTIVE_V1","GUIDE_CAMERA_ROTATION_V1"].includes(ap?.engine)||
+       (ap?.engine==="GUIDE_CAMERA_ROTATION_V1"&&(
+         ap.guide_policy!=="FIXED_GEOMETRY_GUIDES_V1"||
+         !/^[a-f0-9]{64}$/.test(ap.guide_registry_sha256||"")||
+         ap.guide_fit?.registry_sha256!==ap.guide_registry_sha256||
+         ap.guide_fit?.target_orientation_deg!==90||
+         ap.guide_fit?.model_gate!=="PASS"||
+         ap.guide_output_qa?.source_registry_sha256!==ap.guide_registry_sha256||
+         ap.guide_output_qa?.status!=="PASS"||
+         ap.guide_output_qa?.method!=="INDEPENDENT_OUTPUT_LSD_SPATIAL_MATCH"||
+         ap.guide_output_qa?.corroborated_after?.count<8||
+         !Number.isFinite(ap.guide_output_qa?.corroborated_after?.max_deg)||
+         ap.guide_output_qa.corroborated_after.max_deg>1.2||
+         ap.guide_output_qa.corroborated_after.p90_deg>1.05||
+         ap.guide_output_qa.corroborated_after.median_deg>.45||
+         !Array.isArray(ap.guide_output_qa?.bands)||ap.guide_output_qa.bands.length<3||
+         !ap.guide_output_qa.bands.every(b=>b.status==="PASS"&&b.count===b.measured_count)||
+         ap.crop_area_fraction!==0||ap.horizontal_depth_preserved_by_design!==true||
+         ap.facade_frontality_changed!==false
+       ))||
        ap?.geometry_transform!=="AUTO_VERTICAL_PERSPECTIVE_CORRECTION"||
        ap?.HDR_applied!==false||ap?.generative_processing!==false||
        !Number.isFinite(ap?.crop_area_fraction)||ap.crop_area_fraction<0||ap.crop_area_fraction>.30||
