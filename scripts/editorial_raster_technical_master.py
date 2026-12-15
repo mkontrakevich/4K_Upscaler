@@ -214,7 +214,8 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
                 scene=post_roll_analysis.get("scene") or {}
                 focal=source_metadata.get("focal_35mm")
                 semantic=semantic_advice or {}
-                optics_verified=(auto_optics or {}).get("distortion",{}).get("profile_verified") is True
+                distortion=(auto_optics or {}).get("distortion",{})
+                optics_verified=distortion.get("profile_verified") is True and distortion.get("status") in ("APPLIED","NO_CHANGE_NEEDED")
                 guide_eligible=(source_kind=="CAMERA_RAW" and optics_verified
                     and isinstance(focal,(int,float)) and 10<=focal<=100
                     and scene.get("intent")!="FRONT_CANDIDATE"
