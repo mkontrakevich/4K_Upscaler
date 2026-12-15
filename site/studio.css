@@ -119,7 +119,7 @@ body:has(#mg4k-shell.unified-tech-active)>.mobile-bar{display:none!important}
 @keyframes tech-progress-sweep{from{background-position:-65% 0}to{background-position:165% 0}}
 @keyframes tech-progress-stripes{from{background-position:0 0}to{background-position:55.42px 0}}
 @media(prefers-reduced-motion:reduce){
- #intake-progress[data-motion="active"],#studio-progress[data-motion="active"],
- #intake-progress[data-motion="active"]::-webkit-progress-value,#studio-progress[data-motion="active"]::-webkit-progress-value,
+ #intake-progress[data-motion="active"],#studio-progress[data-motion="active"]{animation:none;background-position:center}
+ #intake-progress[data-motion="active"]::-webkit-progress-value,#studio-progress[data-motion="active"]::-webkit-progress-value{animation:none}
  #intake-progress[data-motion="active"]::-moz-progress-bar,#studio-progress[data-motion="active"]::-moz-progress-bar{animation:none}
 }
