@@ -80,3 +80,35 @@ assert all(x["detector"]=="LOCAL_DIRECT_LSD" for x in observed["local_direct_ver
 assert not analyze(im)["local_direct_vertical_tracks"]
 assert np.array_equal(im,original)
 print("SPATIAL_LOCAL_GUIDE_PROPOSALS_WITHOUT_QA_BYPASS_PASS")
+
+# The horizon is the line joining two horizontal-world vanishing points.
+# Receding edges are allowed to remain oblique after correction.
+from editorial_geometry_guides import estimate_horizon,horizon_constraint,_horizon_line,_horizon_geometry
+families=[]
+for side in (-1,1):
+    vp=np.array([K[0,2]+side*1.6*K[0,0],K[1,2]])
+    for yy in (170.,245.,530.,610.,680.):
+        start=np.array([450. if side==1 else 750.,yy])
+        end=start+.20*(vp-start)
+        families.append([start,end])
+level_edges=np.asarray(families,float)
+tilted_edges=_project(level_edges,np.linalg.inv(R))
+he=estimate_horizon(tilted_edges,K,w,h)
+assert he["status"]=="HYPOTHESIS",he
+assert np.dot(he["normal"],g)>.99999,he
+rr={**reg,"horizon_segments_norm":(tilted_edges/[w,h]).reshape(-1,4).tolist()}
+H,ev=solve_registry(rr,24.)
+assert ev["horizon"]["status"]=="AGREES",ev["horizon"]
+assert abs(ev["horizon"]["projected_line"]["tilt_deg"])<.001
+assert ev["model_gate"]=="PASS",ev
+assert len(ev["primary_pair"]["ids"])==2 and len(ev["independent_support_ids"])==13
+assert not set(ev["primary_pair"]["ids"])&set(ev["independent_support_ids"])
+assert np.max(np.abs(_project(tilted_edges,H)-level_edges))<.01
+# One VP family alone cannot verify a horizon independently.
+assert estimate_horizon(tilted_edges[:5],K,w,h)["status"]=="UNVERIFIED"
+# An incompatible independently measured horizon must not be used to approve the vertical fit.
+rr={**reg,"horizon_segments_norm":(level_edges/[w,h]).reshape(-1,4).tolist()}
+H,ev=solve_registry(rr,24.)
+assert ev["horizon"]["status"]=="HOLD",ev["horizon"]
+assert ev["model_gate"]=="HOLD"
+print("TWO_PRIMARY_VERTICALS_INDEPENDENT_HORIZON_AND_PRESERVED_DEPTH_PASS")
