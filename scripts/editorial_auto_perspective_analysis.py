@@ -204,7 +204,7 @@ def _rescue_verticals(rgb8,gray,initial,valid=None):
         "distinct_tracks":len(tracks),"consensus_tracks":len(agree),"consensus_ratio":round(support,4),
         "spatial_bins":bins,"candidate_tilt_deg":round(tilt,4),"accepted":bool(accepted)}
 
-def analyze(rgb16, valid_mask=None, profile="STANDARD"):
+def analyze(rgb16, valid_mask=None, profile="STANDARD", include_local_guides=False):
     if profile not in ("STANDARD", "SHADOW_DETAIL", "LONG_STRUCTURAL_LINES"):
         raise ValueError("unsupported_geometry_analysis_profile")
     if not isinstance(rgb16, np.ndarray) or rgb16.ndim != 3 or rgb16.shape[2] != 3:
@@ -295,7 +295,7 @@ def analyze(rgb16, valid_mask=None, profile="STANDARD"):
                   abs(v["p"][2]-v["p"][0]) >= .035]
     direct_tracks=_vertical_tracks(verts)
     primary_tracks=direct_tracks
-    local_direct=_local_direct_verticals(gray,mask)
+    local_direct=_local_direct_verticals(gray,mask) if include_local_guides else []
     primary_weights=[v["length"] for v in verts]
     primary_tilt=_weighted_median([v["vertical_tilt_deg"] for v in verts],primary_weights) if verts else None
     primary_mad=_weighted_median([abs(v["vertical_tilt_deg"]-primary_tilt) for v in verts],primary_weights) if verts else None
