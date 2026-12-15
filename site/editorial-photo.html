@@ -22,6 +22,8 @@
 #intake-experience summary{cursor:pointer;font-weight:600}
 #intake-experience-compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}
 #intake-experience-compare figure{margin:0;min-width:0}
+#intake-experience-compare>label,#intake-guide-missing{grid-column:1/-1}
+#intake-guide-missing:empty{display:none}
 #intake-experience-compare[data-source-only="true"]{grid-template-columns:1fr}
 #intake-experience-candidate-figure[hidden]{display:none!important}
 .guide-preview{position:relative;line-height:0}
@@ -34,6 +36,7 @@
 .guide-preview line[data-guide="hold"]{stroke:#f05252}
 .guide-preview line[data-guide="horizon"]{stroke:#57b9ff;stroke-width:2.5}
 .guide-preview line[data-guide="horizon-calculated"]{stroke:#57b9ff;stroke-width:2.5;stroke-dasharray:9 4}
+.guide-preview line[data-guide="horizon-unverified"]{stroke:#77818c;stroke-width:2;stroke-dasharray:3 5}
 .guide-preview line[data-guide="horizon-hold"]{stroke:#f05252;stroke-width:2.5;stroke-dasharray:9 4}
 .guide-preview text{fill:white;stroke:#101820;stroke-width:3px;paint-order:stroke;font-size:25px;font-weight:600}
 .guide-preview line[data-guide="primary"]{stroke:#38d987;stroke-width:3.2}
@@ -1439,7 +1442,7 @@ function drawGuideOverlay(id,items,source,horizon=null,primaryIds=[],excludedIds
  }
  const p=horizon?.line_norm;
  if(valid(p)){
-  addLine(p,horizonMode==="INFERRED_ONLY"?"horizon-calculated":horizonMode==="HOLD"?"horizon-hold":"horizon");
+  addLine(p,horizonMode==="INFERRED_ONLY"?"horizon-calculated":horizonMode==="HOLD"?"horizon-hold":horizonMode==="PASS"||horizonMode==="AGREES"?"horizon":"horizon-unverified");
   label(12,(p[1]+p[3])*500-12,horizonMode==="INFERRED_ONLY"?"Горизонт · расчётный":horizonMode==="HOLD"?"Горизонт · конфликт":horizonMode==="PASS"||horizonMode==="AGREES"?"Горизонт · измеренный":"Горизонт · не подтверждён");
  }
  syncGuideVisibility(svg);
@@ -1463,7 +1466,7 @@ async function showExperienceCandidate(id,a,sourceOnly=false){
   drawGuideOverlay("intake-guide-source",a.guide_registry?.guides,true,a.guide_fit?.horizon?.source_line,a.guide_fit?.primary_pair?.ids||[],a.guide_fit?.source_angle_filter?.excluded_ids||[],a.guide_registry?.guides||[],a.guide_fit?.horizon?.status);
   if(sourceOnly){e("intake-experience-candidate-figure").hidden=true;e("intake-experience-compare").dataset.sourceOnly="true";e("intake-experience-compare").hidden=false;e("intake-experience-message").textContent="Исходные направляющие после оптической коррекции. Безопасное выравнивание пока не подтверждено.";return;}
   e("intake-experience-image").src=local[1];
-  drawGuideOverlay("intake-guide-result",a.guide_output_qa?.measurements?.filter(m=>m.redetected),false,a.guide_output_qa?.horizon?.output_line,a.guide_fit?.primary_pair?.ids||[],a.guide_fit?.source_angle_filter?.excluded_ids||[]);
+  drawGuideOverlay("intake-guide-result",a.guide_output_qa?.measurements?.filter(m=>m.redetected),false,a.guide_output_qa?.horizon?.output_line,a.guide_fit?.primary_pair?.ids||[],a.guide_fit?.source_angle_filter?.excluded_ids||[],a.guide_registry?.guides||[],a.guide_output_qa?.horizon?.status);
   e("intake-experience-caption").textContent="Попытка "+a.attempt_number+" · "+(a.selected_for_output?"выбрана":"отклонена");
   e("intake-experience-compare").hidden=false;
   const missing=(a.guide_output_qa?.measurements||[]).filter(m=>!m.redetected);
