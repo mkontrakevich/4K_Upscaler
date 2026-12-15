@@ -219,7 +219,7 @@ test("previous TECH task is restored only by explicit command",()=>{
 });
 
 test("failed technical proof is translated without claiming a verified result",()=>{
- const code=between("function technicalFailureMessage(error){","function renderTechnicalProgress(data){");
+ const code=between("function technicalFailureMessage(error){","let experienceFor=");
  const explain=new Script(code+";technicalFailureMessage").runInNewContext({});
  assert.match(explain("technical_QA_proof_HOLD:PERSPECTIVE_PROOF"),/перспективы/);
  assert.match(explain("technical_QA_proof_HOLD:TIFF_READBACK"),/TIFF/);
