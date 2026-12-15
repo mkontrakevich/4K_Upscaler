@@ -621,6 +621,36 @@ def _canvas(H,w,h):
     return M,q,drift,float(s)
 
 
+def _gradient_output_segments(proxy,valid):
+    """Independent gradient/Hough proposals with measured edge support.
+
+    No expected orientation is supplied. Every proposed segment must be
+    supported along its length by actual Canny pixels inside valid content.
+    """
+    segments=[]
+    for low,high in ((24,72),(48,144)):
+        edges=cv2.Canny(proxy,low,high,L2gradient=True)
+        edges[valid==0]=0
+        if not np.any(edges):continue
+        distance=cv2.distanceTransform((edges==0).astype(np.uint8),cv2.DIST_L2,5)
+        raw=cv2.HoughLinesP(edges,1,np.pi/720,threshold=24,minLineLength=24,maxLineGap=4)
+        if raw is None:continue
+        for p in raw.reshape(-1,2,2).astype(float):
+            length=float(np.linalg.norm(p[1]-p[0]))
+            if length<24:continue
+            samples=np.rint(np.linspace(p[0],p[1],max(33,int(np.ceil(length))+1))).astype(int)
+            if np.any(samples<0) or np.any(samples>=[proxy.shape[1],proxy.shape[0]]):continue
+            x,y=samples[:,0],samples[:,1]
+            if not np.all(valid[y,x]):continue
+            supported=distance[y,x]<=1.5
+            if float(supported.mean())<.85:continue
+            # Reject large unsupported gaps even when the average is high.
+            gaps=np.diff(np.flatnonzero(np.r_[True,supported,True]))-1
+            if gaps.max(initial=0)>max(4,int(.08*len(samples))):continue
+            segments.append(p)
+    return segments
+
+
 def _local_output_segments(image,mask,predicted,preview_size,axis="vertical"):
     """Native-pixel ROI redetection, using expected position only, never angle.
 
@@ -653,10 +683,8 @@ def _local_output_segments(image,mask,predicted,preview_size,axis="vertical"):
     proxy=np.uint8(np.rint(255*np.sqrt(np.clip((gray.astype(np.float32)-low)/(high-low),0,1))))
     proxies=[proxy,cv2.createCLAHE(clipLimit=2.5,tileGridSize=(4,8)).apply(proxy)]
     segments=[]
-    for im in proxies:
-        raw=cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD).detect(im)[0]
-        if raw is None:continue
-        for p in raw.reshape(-1,2,2).astype(float):
+    def retain(raw_segments):
+        for p in raw_segments:
             if p[1,1]<p[0,1]:p=p[::-1]
             samples=np.rint(np.linspace(p[0],p[1],33)).astype(int)
             if np.any(samples<0) or np.any(samples>=[rw,rh]) or not np.all(valid[samples[:,1],samples[:,0]]):continue
@@ -666,6 +694,13 @@ def _local_output_segments(image,mask,predicted,preview_size,axis="vertical"):
                 if pp[1,0]<pp[0,0]:pp=pp[::-1]
             elif pp[1,1]-pp[0,1]<.035*hh:continue
             segments.append(pp)
+    for im in proxies:
+        raw=cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD).detect(im)[0]
+        if raw is not None:retain(raw.reshape(-1,2,2).astype(float))
+    # Fallback only when native LSD produced no eligible segments. Global
+    # correspondence, uniqueness, model and angular gates remain unchanged.
+    if not segments:
+        for im in proxies:retain(_gradient_output_segments(im,valid))
     return segments
 
 
