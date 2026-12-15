@@ -312,6 +312,7 @@
         <div id="intake-experience-attempts"></div>
         <div id="intake-experience-compare" hidden>
           <label style="display:flex;align-items:center;gap:8px;min-height:44px"><input type="checkbox" id="intake-guide-toggle" checked> Направляющие</label>
+          <p id="intake-guide-missing" class="muted" role="status"></p>
           <figure><figcaption>До коррекции · после оптики</figcaption><div class="guide-preview"><img id="intake-experience-reference" alt="Исходная геометрия после оптики"><svg id="intake-guide-source" viewBox="0 0 1000 1000" preserveAspectRatio="none" hidden aria-label="Исходные направляющие"></svg></div></figure>
           <figure id="intake-experience-candidate-figure"><figcaption id="intake-experience-caption">Кандидат</figcaption><div class="guide-preview"><img id="intake-experience-image" alt="Реальный диагностический кандидат"><svg id="intake-guide-result" viewBox="0 0 1000 1000" preserveAspectRatio="none" hidden aria-label="Повторно измеренные направляющие"></svg></div></figure>
         </div>
@@ -1326,7 +1327,7 @@ const experienceNames={STANDARD:"Стандартный анализ",SHADOW_DET
 const experienceReasons={GUIDE_QA_UNCONFIRMED:"Не подтверждено выравнивание фиксированных опор",NO_SAFE_TRANSFORM:"Безопасная трансформация не найдена",PRIMARY_TRACK_QA_UNCONFIRMED:"Не пройдена проверка первичных вертикалей",PRESERVE_PREVIOUS_PARTIAL_RESULT:"Сохранён более безопасный частичный результат",PREVIOUS_VERTICAL_QA_BETTER:"Предыдущий вариант точнее",SAFE_CANDIDATE:"Кандидат прошёл автоматические проверки"};
 function clearExperienceImages(){
  for(const url of experienceUrls)URL.revokeObjectURL(url);
- experienceUrls=[];experienceSelected=null;
+ experienceUrls=[];experienceSelected=null;e("intake-guide-missing").textContent="";
  for(const id of ["intake-guide-source","intake-guide-result"]){e(id).replaceChildren();e(id).setAttribute("hidden","");}
  e("intake-experience-reference").removeAttribute("src");
  e("intake-experience-image").removeAttribute("src");
@@ -1341,6 +1342,7 @@ function resetExperience(){
 function renderExperienceAvailability(data){
  const panel=e("intake-experience");
  panel.hidden=!(data.technical_master_ready||["FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(data.status));
+ if(!panel.hidden&&experienceFor!==data.job_id&&(data.geometry_hold===true||data.status==="GEOMETRY_HOLD"))panel.open=true;
  if(!panel.hidden&&panel.open&&experienceFor!==data.job_id)loadExperience();
 }
 function experienceLine(parent,text){
@@ -1399,6 +1401,8 @@ async function loadExperience(){
    e("intake-experience-history").append(row);
   }
   for(const feedback of history?.feedback||[])experienceLine(e("intake-experience-feedback-history"),"Попытка "+feedback.attempt_number+" · "+({REFERENCE_GOOD:"Удачный пример",REJECTED:"Отклонено",UNCERTAIN:"Нужна проверка"}[feedback.assessment]||feedback.assessment)+" · "+feedback.note);
+  const diagnostic=(r?.attempts||[]).find(a=>a.guide_registry&&a.artifact_available&&a.selected_for_output)||(r?.attempts||[]).find(a=>a.guide_registry&&a.artifact_available);
+  if(diagnostic&&r.reference?.available)await showExperienceCandidate(id,diagnostic);
  }catch(err){
   if(intakeId===id&&seq===experienceRequest){experienceFor="";e("intake-experience-message").textContent=String(err.message||err);}
  }
@@ -1462,6 +1466,10 @@ async function showExperienceCandidate(id,a,sourceOnly=false){
   drawGuideOverlay("intake-guide-result",a.guide_output_qa?.measurements?.filter(m=>m.redetected),false,a.guide_output_qa?.horizon?.output_line,a.guide_fit?.primary_pair?.ids||[],a.guide_fit?.source_angle_filter?.excluded_ids||[]);
   e("intake-experience-caption").textContent="Попытка "+a.attempt_number+" · "+(a.selected_for_output?"выбрана":"отклонена");
   e("intake-experience-compare").hidden=false;
+  const missing=(a.guide_output_qa?.measurements||[]).filter(m=>!m.redetected);
+  const registry=a.guide_registry?.guides||[];
+  const missingNumbers=missing.map(m=>{const n=registry.findIndex(g=>g.id===m.id);return n<0?String(m.id).slice(0,6):String(n+1);});
+  e("intake-guide-missing").textContent=missingNumbers.length?"Не обнаружены повторно: "+missingNumbers.join(", "):"";
   experienceSelected={id,attempt_number:a.attempt_number,preview_sha256:a.artifact.sha256};
   e("intake-experience-note").value="";
   e("intake-experience-feedback").hidden=false;
