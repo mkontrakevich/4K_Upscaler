@@ -360,6 +360,7 @@ function measuredGeometryHold(q){
   if(q.final_plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED"||q.auto_optics_correction?.plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED")return true;
   if(q.correction?.perspective_corrected===true)return false;
   const vp=q.auto_vertical_perspective_correction;
+  if(vp?.engine==="GUIDE_CAMERA_ROTATION_V1"&&vp.status==="HOLD")return true;
   if(vp?.status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(vp.reason||"")&&vp.evidence?.angular_support_ratio>=.80)return true;
   const frontal=vp?.frontality_review;
   if(q.auto_geometry_analysis?.semantic_advice?.mode==="MAIN_PLANE"&&!(frontal?.intent==="FRONT_CANDIDATE"&&["APPLIED","NO_CHANGE_NEEDED"].includes(frontal.status)))return true;

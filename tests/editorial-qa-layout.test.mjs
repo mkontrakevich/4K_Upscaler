@@ -219,7 +219,7 @@ test("previous TECH task is restored only by explicit command",()=>{
 });
 
 test("failed technical proof is translated without claiming a verified result",()=>{
- const code=between("function technicalFailureMessage(error){","function renderTechnicalProgress(data){");
+ const code=between("function technicalFailureMessage(error){","let experienceFor=");
  const explain=new Script(code+";technicalFailureMessage").runInNewContext({});
  assert.match(explain("technical_QA_proof_HOLD:PERSPECTIVE_PROOF"),/перспективы/);
  assert.match(explain("technical_QA_proof_HOLD:TIFF_READBACK"),/TIFF/);
@@ -334,6 +334,52 @@ test("phase strip is mirrored by Studio and not duplicated inside embedded page"
  assert.match(css,/#studio-progress\{flex:1 1 100%;width:100%/);
  assert.match(css,/prefers-reduced-motion:reduce/);
 });
+
+
+test("geometry overlay uses independent measured coordinates, stable candidate numbers and a real SVG hidden attribute",()=>{
+ const code=between("function syncGuideVisibility(svg){","async function showExperienceCandidate(");
+ const node=()=>({children:[],dataset:{},attrs:{},textContent:"",
+   replaceChildren(){this.children=[]},append(x){this.children.push(x)},
+   get childElementCount(){return this.children.length},
+   setAttribute(k,v){this.attrs[k]=v},toggleAttribute(k,v){if(v)this.attrs[k]="";else delete this.attrs[k]},
+   addEventListener(k,fn){this.listener=fn}});
+ const nodes=new Map();const e=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id)};
+ const toggle=e("intake-guide-toggle");toggle.checked=true;
+ const {drawGuideOverlay}=new Script(code+";({drawGuideOverlay})").runInNewContext({e,document:{createElementNS:()=>node()}});
+ const registry=[{id:"a"},{id:"b"},{id:"c"}];
+ const items=[{id:"b",redetected:true,xyxy_norm:[.25,.1,.26,.7],residual_deg:1.3},
+ {id:"c",redetected:false,xyxy_norm:[.4,.1,.4,.7],residual_deg:0},
+ {id:"a",redetected:true,xyxy_norm:[.1,.2,.1,.8],residual_deg:.1}];
+ drawGuideOverlay("intake-guide-result",items,false,{line_norm:[0,.5,1,.5]},["a","b"],[],registry,"HOLD");
+ const result=e("intake-guide-result");
+ assert.equal(result.children.length,6);
+ assert.equal(result.children[0].attrs.x1,"250");
+ assert.equal(result.children[0].dataset.guide,"hold");
+ assert.equal(result.children[1].textContent,"О2 1.30°");
+ assert.equal(result.children[2].dataset.trackId,"a");
+ assert.equal(result.children[4].dataset.guide,"horizon-hold");
+ assert.match(result.children[5].textContent,/конфликт/);
+ assert.equal("hidden" in result.attrs,false);
+ toggle.checked=false;toggle.listener();assert.equal("hidden" in result.attrs,true);
+ toggle.checked=true;toggle.listener();assert.equal("hidden" in result.attrs,false);
+ drawGuideOverlay("intake-guide-source",[{id:"a",xyxy_norm:[.12,.2,.15,.8],before_deg:3}],true,{line_norm:[0,.4,1,.6]},["a"],[],registry,"INFERRED_ONLY");
+ const source=e("intake-guide-source");
+ assert.equal(source.children[0].attrs.x1,"120");
+ assert.equal(source.children[1].textContent,"О1 3.00°");
+ assert.equal(source.children[2].dataset.guide,"horizon-calculated");
+ assert.match(source.children[3].textContent,/расчётный/);
+ drawGuideOverlay("intake-guide-result",[],false,null,[],[],registry,"UNVERIFIED");
+ assert.equal("hidden" in result.attrs,true);
+});
+
+
+test("comparison passes the same source registry and independent horizon status to output overlay",()=>{
+ const show=between("async function showExperienceCandidate(","async function saveExperienceFeedback(");
+ assert.match(show,/drawGuideOverlay\("intake-guide-result"[^\n]*a\.guide_registry\?\.guides\|\|\[\],a\.guide_output_qa\?\.horizon\?\.status\)/);
+ assert.match(html,/#intake-experience-compare>label,#intake-guide-missing\{grid-column:1\/-1\}/);
+ assert.match(html,/data-guide="horizon-unverified"/);
+});
+
 
 
 test("continuous progress motion follows actual processing rather than numerical percent",()=>{
