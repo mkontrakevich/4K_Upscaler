@@ -101,6 +101,7 @@ def preview(rgb16,focal_35mm):
     blank=1-float(mask.mean())
     if blank>.45:return None,{**ev,"reason":"FULL_EXTENT_BACKGROUND_LIMIT"}
     view, before, after = render_and_measure(small,white,H,mask,ev["tracks"])
+    ev["spatial_qa"]=spatial_qa(ev["tracks"])
     ev.update({"preview_dimensions":[ww,hh],"preview_homography":H.tolist(),"source_dimensions":[w,h],"blank_fraction":blank,
         "crop_fraction":0.,"redetected_before":metrics(before),"redetected_after":metrics(after),"redetection_count":len(after),
         "HDR_applied":False,"generative_processing":False,"human_visual_QA":"PENDING"})
@@ -134,3 +135,19 @@ def render_and_measure(small,white,H,mask,tracks):
             _,j,v=min(local,key=lambda item:item[0]);used.add(j);t["redetected_deg"]=float(angles(v[None])[0])
             t["redetected_xyxy_norm"]=(v/[ww,hh]).ravel().tolist();before.append(t["before_deg"]);after.append(t["redetected_deg"])
     return view,before,after
+
+
+def spatial_qa(tracks):
+    """Report all detected tracks by source-width band; no residual-based exclusion."""
+    bands=[]
+    for i in range(5):
+        group=[t for t in tracks if min(4,max(0,int(5*(t["xyxy_norm"][0]+t["xyxy_norm"][2])/2)))==i]
+        measured=[t["redetected_deg"] for t in group if "redetected_deg" in t]
+        m=metrics(measured)
+        bands.append({"band":i,"source_count":len(group),"measured_count":len(measured),
+            "missing_indices":[t["index"] for t in group if "redetected_deg" not in t],
+            "metrics":m,"status":"UNVERIFIED" if len(measured)<2 or len(measured)!=len(group)
+            else ("HOLD" if m["max_deg"]>1.2 or m["p90_deg"]>1.05 else "MEASURED_WITHIN_TARGET")})
+    return {"policy":"ALL_TRACKS_FIVE_WIDTH_BANDS_V1","bands":bands,
+        "status":"HOLD" if any(b["status"]!="MEASURED_WITHIN_TARGET" for b in bands) else "MEASURED_WITHIN_TARGET",
+        "semantic_classification":"UNVERIFIED","approval":"NOT_GRANTED"}
