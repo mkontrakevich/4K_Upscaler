@@ -293,3 +293,26 @@ try:
 finally:
     guide_module._local_output_segments=original_local
 print("LOCAL_REJECTION_EVIDENCE_PRESERVES_HOLD_PASS")
+
+
+# The independent horizon must never pull the two primary verticals away
+# from mathematical zero, even when its normal differs slightly.
+anchor_H,anchor_ev=solve_registry(reg,24.)
+slightly_different=g+np.array([.003,0.,.002])
+slightly_different/=np.linalg.norm(slightly_different)
+other_H,_=_rotation(slightly_different,K)
+different_edges=_project(level_edges,np.linalg.inv(other_H))
+with_horizon={**reg,"horizon_segments_norm":(different_edges/[w,h]).reshape(-1,4).tolist()}
+locked_H,locked_ev=solve_registry(with_horizon,24.)
+assert locked_ev["horizon"]["status"]=="AGREES",locked_ev["horizon"]
+assert locked_ev["horizon"]["normal_difference_deg"]>.05
+assert np.allclose(locked_H,anchor_H,rtol=0,atol=1e-10)
+assert locked_ev["primary_zero_lock"]["status"]=="PASS",locked_ev
+assert max(locked_ev["primary_zero_lock"]["projected_residual_deg"])<=1e-6
+assert locked_ev["primary_zero_lock"]["measurement_basis"]=="MODEL_PROJECTION_NOT_PIXEL_QA"
+# A conflicting horizon retains the exact anchor lock but cannot approve.
+conflict_H,conflict_ev=solve_registry({**reg,"horizon_segments_norm":(level_edges/[w,h]).reshape(-1,4).tolist()},24.)
+assert np.allclose(conflict_H,anchor_H,rtol=0,atol=1e-10)
+assert conflict_ev["primary_zero_lock"]["status"]=="PASS"
+assert conflict_ev["horizon"]["status"]=="HOLD" and conflict_ev["model_gate"]=="HOLD"
+print("EXACT_PRIMARY_ZERO_LOCK_WITH_INDEPENDENT_HORIZON_PASS")
