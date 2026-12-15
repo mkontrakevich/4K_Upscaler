@@ -571,6 +571,48 @@ def _canvas(H,w,h):
     return M,q,drift,float(s)
 
 
+def _local_output_segments(image,mask,predicted,preview_size):
+    """Native-pixel ROI redetection, using expected position only, never angle.
+
+    Return measured endpoints in the same preview coordinates as global LSD.
+    No rotation, artificial line, projected endpoint substitution or fill.
+    """
+    h,w=image.shape[:2];ww,hh=preview_size
+    q=np.asarray(predicted,float)*[w/ww,h/hh]
+    if q.shape!=(2,2) or not np.all(np.isfinite(q)):return []
+    margin=max(24,int(round(18*max(w/ww,h/hh))))
+    lo=np.maximum(0,np.floor(q.min(axis=0)).astype(int)-margin)
+    hi=np.minimum([w,h],np.ceil(q.max(axis=0)).astype(int)+margin+1)
+    x,y=lo;u,v=hi
+    if u-x<12 or v-y<12:return []
+    crop=image[y:v,x:u];m=mask[y:v,x:u]
+    # Analyze only valid content, with local contrast suited to dark railings.
+    scale=min(1.,1400/max(crop.shape[:2]))
+    rw,rh=max(2,round((u-x)*scale)),max(2,round((v-y)*scale))
+    gray=cv2.cvtColor(crop,cv2.COLOR_RGB2GRAY)
+    gray=cv2.resize(gray,(rw,rh),interpolation=cv2.INTER_AREA)
+    valid=cv2.resize(m,(rw,rh),interpolation=cv2.INTER_AREA)
+    valid=cv2.erode((valid==1).astype(np.uint8),np.ones((7,7),np.uint8),borderType=cv2.BORDER_CONSTANT,borderValue=0)
+    values=gray[valid>0]
+    if values.size<50:return []
+    low,high=np.percentile(values,[2.,99.])
+    if high-low<16:return []
+    proxy=np.uint8(np.rint(255*np.sqrt(np.clip((gray.astype(np.float32)-low)/(high-low),0,1))))
+    proxies=[proxy,cv2.createCLAHE(clipLimit=2.5,tileGridSize=(4,8)).apply(proxy)]
+    segments=[]
+    for im in proxies:
+        raw=cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD).detect(im)[0]
+        if raw is None:continue
+        for p in raw.reshape(-1,2,2).astype(float):
+            if p[1,1]<p[0,1]:p=p[::-1]
+            samples=np.rint(np.linspace(p[0],p[1],33)).astype(int)
+            if np.any(samples<0) or np.any(samples>=[rw,rh]) or not np.all(valid[samples[:,1],samples[:,0]]):continue
+            pp=(p*[float(u-x)/rw,float(v-y)/rh]+[x,y])*[ww/w,hh/h]
+            if pp[1,1]-pp[0,1]<.035*hh:continue
+            segments.append(pp)
+    return segments
+
+
 def measure_output(image,mask,registry,H,white=None,excluded_ids=(),primary_ids=()):
     """Redetect real output lines, match by overlap without targeting 90°."""
     h,w=image.shape[:2];s=min(1.,1800/max(w,h));ww,hh=round(w*s),round(h*s)
@@ -605,18 +647,31 @@ def measure_output(image,mask,registry,H,white=None,excluded_ids=(),primary_ids=
         u=d/length;normal=np.array([-u[1],u[0]])
         options=[]
         for i,v in enumerate(found):
-            if i in used:continue
+            if i in used or any(_same_edge(v,found[j],ww,hh) for j in used):continue
             z=v-q[0];along=z@u;offset=np.abs(z@normal)
             overlap=max(0.,min(along.max(),length)-max(along.min(),0.))
             if overlap<.45*length or offset.max()>4:continue
             options.append((float(offset.mean()+.8*(1-min(overlap/length,1))),i,v))
+        # When global detection misses a source edge, inspect its actual
+        # native-resolution neighborhood. Same spatial and overlap gates.
+        # A local observation cannot claim a physical edge already matched.
+        local_indices=set()
+        if not options:
+            for v in _local_output_segments(image,mask,q,(ww,hh)):
+                if any(_same_edge(v,found[i],ww,hh) for i in used):continue
+                z=v-q[0];along=z@u;offset=np.abs(z@normal)
+                overlap=max(0.,min(along.max(),length)-max(along.min(),0.))
+                if overlap<.45*length or offset.max()>4:continue
+                i=len(found);found.append(v);local_indices.add(i)
+                options.append((float(offset.mean()+.8*(1-min(overlap/length,1))),i,v))
         record={"id":g["id"],"band":g["band"],"before_deg":g["before_deg"],
                 "classification":g["classification"],"target_deg":None if g["id"] in excluded else TARGET,
                 "vertical_qa":g["id"] not in excluded,"redetected":False}
         if options:
             _,i,v=min(options,key=lambda o:(o[0],o[1]));used.add(i)
             record.update(redetected=True,residual_deg=float(_angles(v[None])[0]),
-                          xyxy_norm=(v/[ww,hh]).ravel().tolist())
+                          xyxy_norm=(v/[ww,hh]).ravel().tolist(),
+                          detector="NATIVE_ROI_LSD" if i in local_indices else "GLOBAL_LSD")
         results.append(record)
     active=[r for r in results if r["vertical_qa"]]
     strong=[r for r in active if r["classification"]=="CORROBORATED_VERTICAL_CANDIDATE"]
@@ -635,6 +690,7 @@ def measure_output(image,mask,registry,H,white=None,excluded_ids=(),primary_ids=
         and len(measured)>=.80*len(active) and all_before and all_after
         and all_after["p90_deg"]<=all_before["p90_deg"]+.15 and all_after["median_deg"]<=all_before["median_deg"]*.70)
     return {"status":"PASS" if passed else "HOLD","method":"INDEPENDENT_OUTPUT_LSD_SPATIAL_MATCH",
+        "local_recovery_count":sum(r.get("detector")=="NATIVE_ROI_LSD" for r in results),
         "source_registry_sha256":registry["registry_sha256"],"measurements":results,
         "all_before":all_before,"all_after":all_after,"corroborated_after":strong_after,"bands":bands,
         "redetected_count":len(measured),"excluded_ids":sorted(excluded),
