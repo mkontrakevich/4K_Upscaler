@@ -38,6 +38,13 @@ assert len(ev["source_angle_filter"]["excluded_ids"])==1
 excluded=ev["source_angle_filter"]["excluded_ids"][0]
 assert next(x for x in mixed["guides"] if x["id"]==excluded)["before_deg"]>7.
 assert len(ev["independent_support_ids"])==13 and excluded not in ev["independent_support_ids"]
+# Adding a classified inclined guide cannot change the actual camera matrix.
+clean_H,clean_ev=solve_registry(reg,24.)
+assert ev["primary_pair"]["ids"]==clean_ev["primary_pair"]["ids"]
+assert np.allclose(H,clean_H,rtol=0,atol=1e-10)
+assert ev["transform_authority"]["excluded_inclined_ids"]==[excluded]
+assert excluded not in ev["transform_authority"]["vertical_anchor_ids"]
+assert ev["transform_authority"]["individual_oblique_angles_used"] is False
 # A moderately inconsistent line must not be discarded to make a result pass.
 ambiguous=np.array([[[570.,80.],[620.,630.]]])
 amb=build_registry({p:observation(np.concatenate([src,ambiguous])) for p in PROFILES},w,h)
@@ -49,7 +56,13 @@ im=np.full((h,w,3),4000,np.uint16)
 for p in src:
     cv2.line(im,tuple(np.rint(p[0]).astype(int)),tuple(np.rint(p[1]).astype(int)),(45000,45000,45000),3,cv2.LINE_AA)
 original=im.copy()
-candidate,proof=apply(im,reg,24.)
+stages=[]
+candidate,proof=apply(im,reg,24.,report=lambda *args:stages.append(args))
+assert stages==[("geometry_correction",55)],stages
+assert proof["guide_fit"]["transform_authority"]["stage"]=="POST_OPTICS_PRE_WARP"
+no_model_stages=[]
+no_model,no_model_proof=apply(im,reg,None,report=lambda *args:no_model_stages.append(args))
+assert no_model is None and no_model_stages==[],no_model_proof
 assert candidate is not None,proof
 assert candidate.dtype==np.uint16 and candidate.shape==im.shape and np.array_equal(im,original)
 assert proof["crop_area_fraction"]==0 and proof["horizontal_depth_preserved_by_design"] is True
