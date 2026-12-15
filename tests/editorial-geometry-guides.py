@@ -252,3 +252,18 @@ assert any(25.<float(_angles(p[None])[0])<28. for p in sparse_lines),sparse_line
 assert not _local_output_segments(np.full_like(sparse,1200),valid,sparse_q,(1800,1200))
 assert not _local_output_segments(sparse,np.zeros_like(valid),sparse_q,(1800,1200))
 print("SPARSE_NATIVE_EDGE_CONTRAST_AND_MASK_GUARDS_PASS")
+
+
+# Independent Canny/Hough fallback is driven by actual output gradients.
+from editorial_geometry_guides import _gradient_output_segments
+gradient=np.zeros((400,240),np.uint8)
+cv2.line(gradient,(60,35),(90,355),160,2)
+gradient_valid=np.ones_like(gradient)
+segments=_gradient_output_segments(gradient,gradient_valid)
+assert any(4.5<float(_angles(p[None])[0])<6.2 for p in segments),segments
+assert not _gradient_output_segments(np.zeros_like(gradient),gradient_valid)
+assert not _gradient_output_segments(gradient,np.zeros_like(gradient_valid))
+gradient_valid[140:250]=0
+assert all(not (p[:,1].min()<140 and p[:,1].max()>=250)
+    for p in _gradient_output_segments(gradient,gradient_valid))
+print("INDEPENDENT_GRADIENT_MEASURED_SLOPE_AND_MASK_PASS")
