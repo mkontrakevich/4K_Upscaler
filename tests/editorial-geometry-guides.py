@@ -210,3 +210,31 @@ assert abs(float(_angles(joined["line"][None])[0])-np.degrees(np.arctan(.06)))<.
 assert _combine_measured_fragments(q,[(0,f1),(1,f1.copy())]) is None
 assert _combine_measured_fragments(q,[(0,f1),(1,f2+[8.,0.])]) is None
 print("REAL_FRAGMENT_FIT_NO_DUPLICATE_OR_PROJECTED_ANGLE_PASS")
+
+
+# A source edge with a competing global match still deserves native recovery
+# after the shared global edge is assigned to its actual owner.
+import editorial_geometry_guides as guide_module
+competing=level_edges[0]+[0.,3.5]
+frozen=[{"source_lines_norm":(np.concatenate([level_edges[:5],competing[None]])/[w,h]).reshape(-1,4).tolist()},
+        {"source_lines_norm":(level_edges[5:]/[w,h]).reshape(-1,4).tolist()}]
+original_local=guide_module._local_output_segments
+calls=[]
+def recover_competing(image,mask,predicted,preview_size,axis="vertical"):
+    calls.append((predicted.copy(),axis))
+    return [competing.copy()] if np.allclose(predicted,competing,atol=.01) else []
+try:
+    guide_module._local_output_segments=recover_competing
+    recovered=measure_matched_horizon(level_edges,frozen,np.eye(3),K,w,h,
+        image=np.zeros((1,1,3)),mask=np.ones((1,1)))
+    assert recovered["post_assignment_recovery_count"]==1,recovered
+    assert recovered["families"][0]["matched_count"]==6,recovered
+    assert any(axis=="horizontal" and np.allclose(q,competing,atol=.01) for q,axis in calls)
+    guide_module._local_output_segments=lambda *args,**kwargs:[level_edges[0].copy()]
+    duplicate=measure_matched_horizon(level_edges,frozen,np.eye(3),K,w,h,
+        image=np.zeros((1,1,3)),mask=np.ones((1,1)))
+    assert duplicate["post_assignment_recovery_count"]==0,duplicate
+    assert duplicate["families"][0]["matched_count"]==5,duplicate
+finally:
+    guide_module._local_output_segments=original_local
+print("HORIZON_POST_ASSIGNMENT_NATIVE_RECOVERY_AND_NO_DUPLICATE_PASS")
