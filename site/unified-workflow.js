@@ -50,7 +50,7 @@ let importing=false,activeStage="tech",stage=0,scene=null,portrait=false,activeT
 const currentArtMatches=()=>!!activeTechId&&window.MG4KGetCurrentSource?.()===activeTechId;
 window.MG4KStudioSourceAllowed=id=>!!activeTechId&&id===activeTechId;
 function sceneLabel(type){const t=String(type||"").toLowerCase();return /portrait|портрет/.test(t)?"Портрет":/arch|interior|building/.test(t)?"Архитектура":/product|food|object/.test(t)?"Предметы":t?"Сцена":""}
-function updateStage(i,{message="",progress=null,indeterminate=false,guideText=null,phaseModel=null}={}){
+function updateStage(i,{message="",progress=null,indeterminate=false,guideText=null,phaseModel=null,animated=false}={}){
  stage=i;
  renderPhases(i<=1?phaseModel:null);
  nav.querySelectorAll(".workflow-step").forEach((el,j)=>{
@@ -61,6 +61,7 @@ function updateStage(i,{message="",progress=null,indeterminate=false,guideText=n
  guide.textContent=guideText||hints[i];tag.textContent=i>=2&&scene?(portrait?"Портрет · защита лица":sceneLabel(scene)):"";tag.hidden=!tag.textContent;
  detail.textContent=message;detail.hidden=!message;
  meter.hidden=typeof progress!=="number"&&!indeterminate;percent.hidden=typeof progress!=="number";
+ meter.dataset.motion=(!meter.hidden&&(animated||indeterminate))?"active":"idle";
  if(indeterminate&&typeof progress!=="number")meter.removeAttribute("value");
  else if(!meter.hidden){meter.value=Math.max(0,Math.min(100,progress));percent.textContent=Math.round(meter.value)+"%";}
 }
@@ -77,7 +78,7 @@ function jobStage(job){
  if(job.status==="done")updateStage(5);
  else if(job.status==="review"&&job.result_available!==false)updateStage(4,{message:job.passed===false||job.blocked||job.validation?.passed===false?"Проверка не пройдена. Утверждение недоступно.":""});
  else if(["failed","skipped"].includes(job.status))updateStage(3,{message:"Обработка остановлена. Проверьте причину в журнале."});
- else updateStage(3,{progress:p});
+ else updateStage(3,{progress:p,animated:true});
 }
 function syncArt(){
  const data=window.MG4KGetStudioState?.();scene=data?.scene||null;portrait=!!data?.portrait;
@@ -147,7 +148,7 @@ window.addEventListener("message",event=>{
  if(event.data?.type==="MG4K_TECH_STATE"){
   const d=event.data,id=String(d.jobId||"");
   if(id!==activeTechId){sourceEpoch++;activeTechId=id;importing=false;scene=null;portrait=false;showTech();}
-  if(activeStage==="tech"&&!importing)updateStage(id?1:0,{message:d.error||"",guideText:d.label||null,progress:typeof d.progress==="number"?d.progress:null,indeterminate:d.indeterminate===true,phaseModel:d.phaseModel||null});
+  if(activeStage==="tech"&&!importing)updateStage(id?1:0,{message:d.error||"",guideText:d.label||null,progress:typeof d.progress==="number"?d.progress:null,indeterminate:d.indeterminate===true,phaseModel:d.phaseModel||null,animated:d.animated===true});
  }
 });
 document.addEventListener("click",event=>{
