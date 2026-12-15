@@ -238,3 +238,17 @@ try:
 finally:
     guide_module._local_output_segments=original_local
 print("HORIZON_POST_ASSIGNMENT_NATIVE_RECOVERY_AND_NO_DUPLICATE_PASS")
+
+
+# A sparse real line is invisible to the 99th percentile in a wide ROI.
+# Recovery must use actual valid pixel contrast, not the predicted angle.
+sparse=np.full((lh,lw,3),1200,np.uint16)
+cv2.line(sparse,(800,200),(1300,1200),(2200,2200,2200),1)
+sparse_q=np.array([[800.,200.],[1300.,1200.]])*0.75
+assert np.percentile(sparse[:,:,0],[2.,99.]).tolist()==[1200.,1200.]
+sparse_lines=_local_output_segments(sparse,valid,sparse_q,(1800,1200))
+assert sparse_lines, "sparse measured edge must survive contrast normalization"
+assert any(25.<float(_angles(p[None])[0])<28. for p in sparse_lines),sparse_lines
+assert not _local_output_segments(np.full_like(sparse,1200),valid,sparse_q,(1800,1200))
+assert not _local_output_segments(sparse,np.zeros_like(valid),sparse_q,(1800,1200))
+print("SPARSE_NATIVE_EDGE_CONTRAST_AND_MASK_GUARDS_PASS")
