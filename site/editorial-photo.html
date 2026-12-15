@@ -34,6 +34,7 @@
 .guide-preview line[data-guide="hold"]{stroke:#e4b46a}
 .guide-preview line[data-guide="horizon"]{stroke:#f3eefb;stroke-width:2.5;stroke-dasharray:9 4}
 .guide-preview line[data-guide="primary"]{stroke:#55e7ef;stroke-width:3.2}
+.guide-preview line[data-guide="inclined"]{stroke:#ffb15c;stroke-width:2.5;stroke-dasharray:6 3}
 #intake-experience-compare img{display:block;width:100%;height:auto;background:#292929}
 #intake-experience-compare figcaption{font-size:12px;margin:4px 0}
 #intake-experience-attempts,#intake-experience-history{display:grid;gap:6px;margin:8px 0}
@@ -1370,6 +1371,7 @@ async function loadExperience(){
    if(a.guide_registry){
     const reg=a.guide_registry,fit=a.guide_fit||{},qa=a.guide_output_qa||{};
     experienceLine(row,"Зафиксировано направляющих: "+reg.count+" · повторно обнаружено: "+(qa.redetected_count??0)+" · цель: 90°");
+    if(fit.source_angle_filter)experienceLine(row,"Угловой фильтр: исключено наклонных кандидатов "+fit.source_angle_filter.excluded_ids.length+" · исходные углы сохранены в отчёте");
     if(fit.primary_pair)experienceLine(row,"Две опорные вертикали · "+(fit.primary_pair.direction==="PARALLEL_ROLL"?"параллельное направление":"точка схода"));
     if(fit.horizon){const hz=fit.horizon;experienceLine(row,"Горизонт: "+({AGREES:"согласован с вертикалями",HOLD:"противоречит вертикалям",INFERRED_ONLY:"расчётный, не подтверждён независимо"}[hz.status]||"не определён")+" · "+(Number.isFinite(hz.source_line?.tilt_deg)?hz.source_line.tilt_deg.toFixed(2)+"°":"")+" · цель 0°");if(qa.horizon)experienceLine(row,"Повторное измерение горизонта: "+({PASS:"подтверждено",HOLD:"не пройдено",UNVERIFIED:"не подтверждено"}[qa.horizon.status]||"не выполнено"));}
 
@@ -1397,7 +1399,7 @@ async function loadExperience(){
   if(intakeId===id&&seq===experienceRequest){experienceFor="";e("intake-experience-message").textContent=String(err.message||err);}
  }
 }
-function drawGuideOverlay(id,items,source,horizon=null,primaryIds=[]){
+function drawGuideOverlay(id,items,source,horizon=null,primaryIds=[],excludedIds=[]){
  const svg=e(id);svg.replaceChildren();
  const ns="http://www.w3.org/2000/svg";
  for(const item of items||[]){
@@ -1406,7 +1408,7 @@ function drawGuideOverlay(id,items,source,horizon=null,primaryIds=[]){
   const line=document.createElementNS(ns,"line");
   ["x1","y1","x2","y2"].forEach((k,i)=>line.setAttribute(k,String(p[i]*1000)));
   const state=item.classification==="UNCLASSIFIED"?"unknown":source?"source":item.residual_deg<=1.2?"pass":"hold";
-  line.dataset.guide=primaryIds.includes(item.id)?"primary":state;svg.append(line);
+  line.dataset.guide=excludedIds.includes(item.id)?"inclined":primaryIds.includes(item.id)?"primary":state;svg.append(line);
  }
  const p=horizon?.line_norm;
  if(Array.isArray(p)&&p.length===4&&p.every(Number.isFinite)){
@@ -1431,16 +1433,16 @@ async function showExperienceCandidate(id,a,sourceOnly=false){
   if(intakeId!==id||seq!==experienceRequest){local.forEach(URL.revokeObjectURL);return;}
   experienceUrls=local;
   e("intake-experience-reference").src=local[0];
-  drawGuideOverlay("intake-guide-source",a.guide_registry?.guides,true,a.guide_fit?.horizon?.source_line,a.guide_fit?.primary_pair?.ids||[]);
+  drawGuideOverlay("intake-guide-source",a.guide_registry?.guides,true,a.guide_fit?.horizon?.source_line,a.guide_fit?.primary_pair?.ids||[],a.guide_fit?.source_angle_filter?.excluded_ids||[]);
   if(sourceOnly){e("intake-experience-candidate-figure").hidden=true;e("intake-experience-compare").dataset.sourceOnly="true";e("intake-experience-compare").hidden=false;e("intake-experience-message").textContent="Исходные направляющие после оптической коррекции. Безопасное выравнивание пока не подтверждено.";return;}
   e("intake-experience-image").src=local[1];
-  drawGuideOverlay("intake-guide-result",a.guide_output_qa?.measurements?.filter(m=>m.redetected),false,a.guide_output_qa?.horizon?.output_line,a.guide_fit?.primary_pair?.ids||[]);
+  drawGuideOverlay("intake-guide-result",a.guide_output_qa?.measurements?.filter(m=>m.redetected),false,a.guide_output_qa?.horizon?.output_line,a.guide_fit?.primary_pair?.ids||[],a.guide_fit?.source_angle_filter?.excluded_ids||[]);
   e("intake-experience-caption").textContent="Попытка "+a.attempt_number+" · "+(a.selected_for_output?"выбрана":"отклонена");
   e("intake-experience-compare").hidden=false;
   experienceSelected={id,attempt_number:a.attempt_number,preview_sha256:a.artifact.sha256};
   e("intake-experience-note").value="";
   e("intake-experience-feedback").hidden=false;
-  e("intake-experience-message").textContent=a.guide_registry?"Толстые голубые — две базовые вертикали; белый пунктир — горизонт. Остальные линии служат проверкой, а не целью принудительного выравнивания. Статус горизонта указан в отчёте.":"Единая яркость предпросмотра; только геометрия. Изображения уменьшены для сравнения.";
+  e("intake-experience-message").textContent=a.guide_registry?"Толстые голубые — две базовые вертикали; белый пунктир — горизонт. Оранжевый пунктир — исключённые наклонные кандидаты. Остальные линии служат проверкой, а не целью принудительного выравнивания. Статус горизонта указан в отчёте.":"Единая яркость предпросмотра; только геометрия. Изображения уменьшены для сравнения.";
  }catch(err){local.forEach(URL.revokeObjectURL);if(intakeId===id&&seq===experienceRequest)e("intake-experience-message").textContent=String(err.message||err);}
 }
 async function saveExperienceFeedback(){
