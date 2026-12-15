@@ -455,13 +455,14 @@ def _horizon_geometry(line,w,h):
 
 
 def horizon_constraint(pair,K,w,h,segments=None):
-    """Use a measured horizon jointly with the vertical pair if consistent."""
+    """Lock the primary vertical VP; independently verify horizon consistency."""
     vp=np.asarray(pair["vanishing_direction_homogeneous"],float)
     g=np.linalg.solve(K,vp);g/=np.linalg.norm(g)
     if g[1]<0:g=-g
     inferred=_horizon_line(g,K)
     result={"policy":HORIZON_POLICY,"status":"INFERRED_ONLY",
         "target_tilt_deg":0.,"source":"VERTICAL_VP_AND_CALIBRATION",
+        "rotation_authority":"PRIMARY_VERTICAL_VP_EXACT_LOCK_V1",
         "source_line":_horizon_geometry(inferred,w,h),
         "other_perspective_lines_horizontalized":False}
     trial=_rotation(g,K)
@@ -474,10 +475,10 @@ def horizon_constraint(pair,K,w,h,segments=None):
             line=_horizon_line(ng,K)
             result.update(source="INDEPENDENT_HORIZONTAL_VP_FAMILIES",normal_difference_deg=diff,
                 source_line=_horizon_geometry(line,w,h),status="HOLD")
-            if diff<=1.2:
-                joint=2*g+ng;joint/=np.linalg.norm(joint)
-                proposed=_rotation(joint,K)
-                if proposed is not None:trial=proposed
+            # Lock gravity to the two measured primary verticals: averaging
+            # normals would deliberately introduce residual anchor tilt.
+            # The independent horizon is a constraint/check, not permission
+            # to sacrifice either anchor. Incompatibility remains HOLD.
             projected=np.linalg.solve(trial[0].T,line)
             result["projected_line"]=_horizon_geometry(projected,w,h)
             if diff<=1.2 and abs(result["projected_line"]["tilt_deg"])<=.45:
@@ -573,6 +574,13 @@ def solve_registry(registry,focal_35mm):
         "horizontal_authority":horizon["source"],"horizon_status":horizon["status"],
         "individual_oblique_angles_used":False,"target_vertical_deg":90.,"target_horizon_deg":0.}
     before=_angles(p);after=_angles(_project(p,H))
+    anchor_errors=after[pair["indices"]]
+    anchor_lock=bool(np.all(np.isfinite(anchor_errors)) and np.max(anchor_errors)<=1e-6)
+    evidence["primary_zero_lock"]={"status":"PASS" if anchor_lock else "HOLD",
+        "target_deviation_deg":0.,"numerical_tolerance_deg":1e-6,
+        "projected_residual_deg":[float(v) for v in anchor_errors],
+        "ids":list(pair["ids"]),"measurement_basis":"MODEL_PROJECTION_NOT_PIXEL_QA"}
+
     # Fit without one width band, then measure that held-out band.
     # This is not a semantic oracle, but guards against fitting only one side.
     held=[]
@@ -600,7 +608,7 @@ def solve_registry(registry,focal_35mm):
         and all_after["p90_deg"]<=all_before["p90_deg"]+.15 and all_after["median_deg"]<=all_before["median_deg"]*.70
         and sum(v["status"]=="PASS" for v in held)>=3 and not any(v["status"]=="HOLD" for v in held))
     # Independent disagreement is a hard stop, not an instruction to flatten all edges.
-    passed=bool(passed and horizon["status"]!="HOLD")
+    passed=bool(passed and anchor_lock and horizon["status"]!="HOLD")
     evidence["model_gate"]="PASS" if passed else "HOLD"
     return H,evidence
 
