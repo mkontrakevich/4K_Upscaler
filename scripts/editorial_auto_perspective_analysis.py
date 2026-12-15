@@ -63,6 +63,41 @@ def _line_features(gray, minimum_fraction=.035):
     return found
 
 
+def _local_direct_verticals(gray, valid=None):
+    """Additional pixel-measured LSD segments in overlapping width bands.
+
+    Keep the global analysis unchanged. This pass only supplements the
+    guide registry, with no inference of physical depth or semantic class.
+    """
+    h,w=gray.shape
+    found=[]
+    for band in range(5):
+        lo=max(0,int((band/5-.06)*w))
+        hi=min(w,int(((band+1)/5+.06)*w))
+        tile=gray[:,lo:hi].copy()
+        local=_line_features(tile,.045)
+        for item in local:
+            x,y,u,v=item["p"]
+            x=(x*(hi-lo)+lo)/w;u=(u*(hi-lo)+lo)/w
+            dx=(u-x)*w;dy=(v-y)*h
+            if dy<.065*h or abs(dx)>math.tan(math.radians(12))*dy:continue
+            if min(x,u)<.008 or max(x,u)>.992 or min(y,v)<.004 or max(y,v)>.996:continue
+            mid=(x+u)/2
+            if min(4,max(0,int(mid*5)))!=band:continue
+            # Tile borders can also create false segments.
+            if min(x,u)*w<lo+4 or max(x,u)*w>hi-4:continue
+            if valid is not None:
+                t=np.linspace(0,1,33)
+                xx=np.clip(np.rint((x+t*(u-x))*w).astype(int),0,w-1)
+                yy=np.clip(np.rint((y+t*(v-y))*h).astype(int),0,h-1)
+                if not np.all(valid[yy,xx]):continue
+            found.append({"p":[x,y,u,v],"angle_deg":math.degrees(math.atan2(dy,dx))%180,
+                "vertical_tilt_deg":math.degrees(math.atan2(dx,dy)),
+                "length":math.hypot(dx,dy),"mid_x":mid,"mid_y":(y+v)/2,
+                "detector":"LOCAL_DIRECT_LSD"})
+    return found
+
+
 def _intersection(a, b):
     p, q = a["p"], b["p"]
     l1 = np.cross([p[0], p[1], 1.0], [p[2], p[3], 1.0])
@@ -260,6 +295,7 @@ def analyze(rgb16, valid_mask=None, profile="STANDARD"):
                   abs(v["p"][2]-v["p"][0]) >= .035]
     direct_tracks=_vertical_tracks(verts)
     primary_tracks=direct_tracks
+    local_direct=_local_direct_verticals(gray,mask)
     primary_weights=[v["length"] for v in verts]
     primary_tilt=_weighted_median([v["vertical_tilt_deg"] for v in verts],primary_weights) if verts else None
     primary_mad=_weighted_median([abs(v["vertical_tilt_deg"]-primary_tilt) for v in verts],primary_weights) if verts else None
@@ -341,7 +377,7 @@ def analyze(rgb16, valid_mask=None, profile="STANDARD"):
         chosen=[group[i] for i in range(24) for group in bins if len(group)>i]
         return [{"xyxy_norm":[round(float(x),7) for x in item["p"]],
                  "orientation_deg":round(item["angle_deg"],3),
-                 "detector":"DIRECT_LSD"} for item in chosen]
+                 "detector":item.get("detector","DIRECT_LSD")} for item in chosen]
     # Keep a separate spatially stratified near-horizontal family for frontal
     # QA. The 60 longest lines can concentrate on a single portion of a grid.
     # Limit duplicates within each cell before the global evidence cap.
@@ -381,6 +417,8 @@ def analyze(rgb16, valid_mask=None, profile="STANDARD"):
       "vertical_track_count":len(_vertical_tracks(verts)),
       "primary_vertical_tracks":diagnostic(_vertical_tracks(verts)),
       "direct_vertical_tracks":direct_diagnostic(direct_tracks),
+      "local_direct_vertical_tracks":direct_diagnostic(local_direct),
+      "local_direct_vertical_track_count":len(local_direct),
       "direct_vertical_track_count":len(direct_tracks),
       "vertical_p90_abs_deg":round(float(np.percentile([abs(v["vertical_tilt_deg"]) for v in verts],90)),4) if verts else None,
       "vertical_candidate_lines":diagnostic(_vertical_tracks(verts+rescue)),
