@@ -4,6 +4,8 @@ on:
     paths:
       - 'scripts/editorial_adaptive_geometry.py'
       - 'scripts/editorial_geometry_experience.py'
+      - 'scripts/editorial_geometry_guides.py'
+      - 'tests/editorial-geometry-guides.py'
       - 'scripts/editorial_geometry_regression_case.py'
       - 'scripts/editorial_auto_perspective_analysis.py'
       - 'scripts/editorial_auto_vertical_perspective.py'
