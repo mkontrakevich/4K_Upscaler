@@ -194,3 +194,19 @@ assert detected_h, "native ROI must find the real horizontal-family edge"
 assert any(1.0<abs(90.-float(_angles(p[None])[0]))<3.5 for p in detected_h),detected_h
 assert not _local_output_segments(local_h,np.zeros_like(valid),predicted_h,(1800,1200),axis="horizontal")
 print("NATIVE_ROI_HORIZON_REDETECTION_PRESERVES_MEASURED_ANGLE_PASS")
+
+
+# Disjoint real fragments may support a measured line; duplicated short
+# detections cannot manufacture coverage or substitute a predicted slope.
+from editorial_geometry_guides import _combine_measured_fragments
+q=np.array([[100.,10.],[106.,110.]])
+f1=np.array([[100.,10.],[101.5,35.]])
+f2=np.array([[103.6,70.],[105.1,95.]])
+joined=_combine_measured_fragments(q,[(0,f1),(1,f2)])
+assert joined is not None, "two measured fragments cover half the guide"
+assert .49<=joined["coverage_fraction"]<=.51
+assert set(joined["indices"])=={0,1}
+assert abs(float(_angles(joined["line"][None])[0])-np.degrees(np.arctan(.06)))<.01
+assert _combine_measured_fragments(q,[(0,f1),(1,f1.copy())]) is None
+assert _combine_measured_fragments(q,[(0,f1),(1,f2+[8.,0.])]) is None
+print("REAL_FRAGMENT_FIT_NO_DUPLICATE_OR_PROJECTED_ANGLE_PASS")
