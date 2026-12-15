@@ -65,3 +65,18 @@ diagnostic=build_registry({"STANDARD":{"direct_vertical_tracks":observation(src)
 H,ev=solve_registry(diagnostic,24.)
 assert H is not None and ev["fit_basis"]=="ALL_DIRECT_DIAGNOSTIC" and ev["model_gate"]=="HOLD"
 print("DIRECT_SOURCE_SEGMENTS_AND_NO_UNCORROBORATED_APPROVAL_PASS")
+
+# Local measured short segments are retained as hypotheses, not a bypass of
+# independent profile support or the spatial/angle acceptance tests.
+short={"xyxy_norm":[.72,.70,.724,.78],"detector":"LOCAL_DIRECT_LSD"}
+local_registry=build_registry({"STANDARD":{"direct_vertical_tracks":[],"local_direct_vertical_tracks":[short]}},w,h)
+assert local_registry["count"]==1
+assert local_registry["guides"][0]["classification"]=="UNCLASSIFIED"
+assert solve_registry(local_registry,24.)[0] is None
+from editorial_auto_perspective_analysis import analyze
+observed=analyze(im,include_local_guides=True)
+assert "local_direct_vertical_tracks" in observed
+assert all(x["detector"]=="LOCAL_DIRECT_LSD" for x in observed["local_direct_vertical_tracks"])
+assert not analyze(im)["local_direct_vertical_tracks"]
+assert np.array_equal(im,original)
+print("SPATIAL_LOCAL_GUIDE_PROPOSALS_WITHOUT_QA_BYPASS_PASS")
