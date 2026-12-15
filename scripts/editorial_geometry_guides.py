@@ -810,7 +810,7 @@ def measure_output(image,mask,registry,H,white=None,excluded_ids=(),primary_ids=
             _,i,v=min(options,key=lambda o:(o[0],o[1]));used.add(i)
             record.update(redetected=True,residual_deg=float(_angles(v[None])[0]),
                           xyxy_norm=(v/[ww,hh]).ravel().tolist(),
-                          detector="NATIVE_ROI_LSD" if i in native_ids else "GLOBAL_LSD")
+                          detector="NATIVE_ROI_PIXEL_LSD_OR_GRADIENT" if i in native_ids else "GLOBAL_LSD")
         else:
             combined=_combine_measured_fragments(q,near)
             if combined is not None:
@@ -840,7 +840,8 @@ def measure_output(image,mask,registry,H,white=None,excluded_ids=(),primary_ids=
         and len(measured)>=.80*len(active) and all_before and all_after
         and all_after["p90_deg"]<=all_before["p90_deg"]+.15 and all_after["median_deg"]<=all_before["median_deg"]*.70)
     return {"status":"PASS" if passed else "HOLD","method":"INDEPENDENT_OUTPUT_LSD_SPATIAL_MATCH",
-        "local_recovery_count":sum(r.get("detector")=="NATIVE_ROI_LSD" for r in results),
+        "native_detector_policy":"LSD_WITH_GRADIENT_HOUGH_FALLBACK_V1",
+        "local_recovery_count":sum(r.get("detector")=="NATIVE_ROI_PIXEL_LSD_OR_GRADIENT" for r in results),
         "fragment_recovery_count":sum(r.get("detector")=="MEASURED_FRAGMENT_FIT" for r in results),
         "source_registry_sha256":registry["registry_sha256"],"measurements":results,
         "all_before":all_before,"all_after":all_after,"corroborated_after":strong_after,"bands":bands,
