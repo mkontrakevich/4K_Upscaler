@@ -1305,7 +1305,7 @@ function technicalFailureMessage(error){
  return descriptions[group]||"Не пройдена техническая проверка результата. Конкретный критерий в прежней версии не записан.";
 }
 let experienceFor="",experienceRequest=0,experienceUrls=[],experienceSelected=null,experienceData=null;
-const experienceNames={STANDARD:"Стандартный анализ",SHADOW_DETAIL:"Анализ теней",LONG_STRUCTURAL_LINES:"Конструктивные линии"};
+const experienceNames={STANDARD:"Стандартный анализ",SHADOW_DETAIL:"Анализ теней",LONG_STRUCTURAL_LINES:"Конструктивные линии",FIXED_GUIDES:"Фиксированные направляющие"};
 const experienceReasons={NO_SAFE_TRANSFORM:"Безопасная трансформация не найдена",PRIMARY_TRACK_QA_UNCONFIRMED:"Не пройдена проверка первичных вертикалей",PRESERVE_PREVIOUS_PARTIAL_RESULT:"Сохранён более безопасный частичный результат",PREVIOUS_VERTICAL_QA_BETTER:"Предыдущий вариант точнее",SAFE_CANDIDATE:"Кандидат прошёл автоматические проверки"};
 function clearExperienceImages(){
  for(const url of experienceUrls)URL.revokeObjectURL(url);
@@ -1443,7 +1443,7 @@ function renderTechnicalProgress(data){
  const draftComplete=data.technical_master_ready===true&&data.status==="GEOMETRY_HOLD";
  const needsReview=data.processing_summary?.quality==="REVIEW_REQUIRED"||draftComplete;
  const bar=e("intake-progress"),line=e("intake-live-stage"),out=e("intake-live-percent");
- const stages={revision_queued:"В очереди",queued:"В очереди",technical_dispatch:"Подготовка",source_receive:"Получение оригинала",waiting_for_processing_slot:"Ожидание процессора",technical_master:"Техническая обработка",source_decode:"Чтение оригинала",optics_correction:"Оптика",geometry_analysis:"Анализ геометрии",geometry_correction:"Коррекция геометрии",geometry_retry_1:"Повторный анализ · попытка 2 из 3",geometry_retry_2:"Повторный анализ · попытка 3 из 3",photometric_correction:"Свет и цвет",requested_correction:"Исправление замечаний",master_encoding:"Создание мастера",master_verification:"Проверка результата",master_storage:"Сохранение результата",technical_qa_ready:"Готово"};
+ const stages={revision_queued:"В очереди",queued:"В очереди",technical_dispatch:"Подготовка",source_receive:"Получение оригинала",waiting_for_processing_slot:"Ожидание процессора",technical_master:"Техническая обработка",source_decode:"Чтение оригинала",optics_correction:"Оптика",geometry_analysis:"Анализ геометрии",geometry_guides:"Построение направляющих",geometry_correction:"Коррекция геометрии",geometry_retry_1:"Повторный анализ · попытка 2 из 3",geometry_retry_2:"Повторный анализ · попытка 3 из 3",photometric_correction:"Свет и цвет",requested_correction:"Исправление замечаний",master_encoding:"Создание мастера",master_verification:"Проверка результата",master_storage:"Сохранение результата",technical_qa_ready:"Готово"};
  let label=pending?"Доработка V"+(revision+1)+" · отправка замечаний":
  (revision>1?"Доработка V"+revision+" · ":"")+(draftComplete?"Обработка завершена · геометрия не подтверждена":draftIsResult?"Черновик доступен · геометрия не утверждена":failed?"Остановлено":finished?"Готово":stages[data.stage]||"Обработка");
  let progress=pending?null:finished||draftComplete?100:running&&Number.isFinite(data.progress)?Math.max(0,Math.min(99,data.progress)):null;
