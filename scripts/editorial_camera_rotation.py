@@ -182,7 +182,7 @@ def spatial_qa(tracks):
         bands.append({"band":i,"source_count":len(group),"measured_count":len(measured),
             "missing_indices":[t["index"] for t in group if "redetected_deg" not in t],
             "metrics":m,"status":"UNVERIFIED" if len(measured)<2 or len(measured)!=len(group)
-            else ("HOLD" if m["max_deg"]>1.2 or m["p90_deg"]>1.05 else "MEASURED_WITHIN_TARGET")})
+            else ("HOLD" if m["max_deg"]>1.2 or m["p90_deg"]>1.05 or m["median_deg"]>0.2 else "MEASURED_WITHIN_TARGET")})
     return {"policy":"ALL_TRACKS_FIVE_WIDTH_BANDS_V1","bands":bands,
         "status":"HOLD" if any(b["status"]!="MEASURED_WITHIN_TARGET" for b in bands) else "MEASURED_WITHIN_TARGET",
         "semantic_classification":"UNVERIFIED","approval":"NOT_GRANTED"}
