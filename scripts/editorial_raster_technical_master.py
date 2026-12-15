@@ -207,8 +207,27 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
                                              "archive_error":type(error).__name__}
                     else:
                         geometry_experience["history_error"]=type(error).__name__
-                rgb16,auto_perspective,auto_geometry,adaptive_geometry=adaptive_run(
-                    rgb16,post_roll_analysis,semantic_advice,report,archive,preferred)
+                # Guide-first vertical correction on a verified optical basis.
+                # Preserve the established frontal, protected-scene and raster
+                # paths until independently validated by their own regression.
+                v=post_roll_analysis.get("verticals") or {}
+                scene=post_roll_analysis.get("scene") or {}
+                focal=source_metadata.get("focal_35mm")
+                semantic=semantic_advice or {}
+                optics_verified=(auto_optics or {}).get("distortion",{}).get("profile_verified") is True
+                guide_eligible=(source_kind=="CAMERA_RAW" and optics_verified
+                    and isinstance(focal,(int,float)) and 10<=focal<=100
+                    and scene.get("intent")!="FRONT_CANDIDATE"
+                    and semantic.get("mode")!="MAIN_PLANE"
+                    and semantic.get("type") not in ("PORTRAIT","REPORTAGE","PANORAMA","LANDSCAPE","STAGE")
+                    and isinstance(v.get("median_tilt_deg"),(int,float)) and abs(v["median_tilt_deg"])>=.55)
+                if guide_eligible:
+                    from editorial_geometry_guides import run_guided
+                    rgb16,auto_perspective,auto_geometry,adaptive_geometry=run_guided(
+                        rgb16,post_roll_analysis,focal,report,archive)
+                else:
+                    rgb16,auto_perspective,auto_geometry,adaptive_geometry=adaptive_run(
+                        rgb16,post_roll_analysis,semantic_advice,report,archive,preferred)
                 # A downstream photometry/encoding failure must not discard
                 # already rendered geometry candidates.
                 try:
