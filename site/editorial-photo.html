@@ -32,7 +32,10 @@
 .guide-preview line[data-guide="source"]{stroke:#f4cb48}
 .guide-preview line[data-guide="pass"]{stroke:#f4cb48}
 .guide-preview line[data-guide="hold"]{stroke:#f05252}
-.guide-preview line[data-guide="horizon"]{stroke:#f3eefb;stroke-width:2.5;stroke-dasharray:9 4}
+.guide-preview line[data-guide="horizon"]{stroke:#57b9ff;stroke-width:2.5}
+.guide-preview line[data-guide="horizon-calculated"]{stroke:#57b9ff;stroke-width:2.5;stroke-dasharray:9 4}
+.guide-preview line[data-guide="horizon-hold"]{stroke:#f05252;stroke-width:2.5;stroke-dasharray:9 4}
+.guide-preview text{fill:white;stroke:#101820;stroke-width:3px;paint-order:stroke;font-size:25px;font-weight:600}
 .guide-preview line[data-guide="primary"]{stroke:#38d987;stroke-width:3.2}
 .guide-preview line[data-guide="inclined"]{stroke:#77818c;stroke-width:2.5;stroke-dasharray:6 3}
 #intake-experience-compare img{display:block;width:100%;height:auto;background:#292929}
@@ -1400,26 +1403,44 @@ async function loadExperience(){
   if(intakeId===id&&seq===experienceRequest){experienceFor="";e("intake-experience-message").textContent=String(err.message||err);}
  }
 }
-function drawGuideOverlay(id,items,source,horizon=null,primaryIds=[],excludedIds=[]){
+function syncGuideVisibility(svg){
+ svg.toggleAttribute("hidden",!svg.childElementCount||!e("intake-guide-toggle").checked);
+}
+function drawGuideOverlay(id,items,source,horizon=null,primaryIds=[],excludedIds=[],registry=[],horizonMode="UNVERIFIED"){
  const svg=e(id);svg.replaceChildren();
  const ns="http://www.w3.org/2000/svg";
- for(const item of items||[]){
-  const p=item.xyxy_norm;
-  if(!Array.isArray(p)||p.length!==4||!p.every(x=>Number.isFinite(x)&&x>=0&&x<=1))continue;
+ const numbering=new Map(registry.map((g,i)=>[g.id,i+1]));
+ const valid=p=>Array.isArray(p)&&p.length===4&&p.every(x=>Number.isFinite(x)&&x>=0&&x<=1);
+ const addLine=(p,state)=>{
   const line=document.createElementNS(ns,"line");
   ["x1","y1","x2","y2"].forEach((k,i)=>line.setAttribute(k,String(p[i]*1000)));
-  const state=item.classification==="UNCLASSIFIED"?"unknown":source?"source":item.residual_deg<=1.2?"pass":"hold";
-  line.dataset.guide=excludedIds.includes(item.id)?"inclined":primaryIds.includes(item.id)?"primary":state;svg.append(line);
+  line.dataset.guide=state;svg.append(line);return line;
+ };
+ const label=(x,y,value)=>{
+  const t=document.createElementNS(ns,"text");
+  t.setAttribute("x",String(Math.max(8,Math.min(850,x))));
+  t.setAttribute("y",String(Math.max(28,Math.min(980,y))));
+  t.textContent=value;svg.append(t);
+ };
+ for(const item of items||[]){
+  const p=item.xyxy_norm;if(!valid(p)||(!source&&!item.redetected))continue;
+  const angle=source?item.before_deg:item.residual_deg;
+  const excluded=excludedIds.includes(item.id)||item.vertical_qa===false;
+  const primary=primaryIds.includes(item.id);
+  const state=excluded?"inclined":!source&&Number.isFinite(angle)&&Math.abs(angle)>1.2?"hold":primary?"primary":item.classification==="UNCLASSIFIED"||!Number.isFinite(angle)?"unknown":source?"source":"pass";
+  const line=addLine(p,state);line.dataset.trackId=item.id;
+  const n=numbering.get(item.id);
+  const caption=(primary?"О":"")+(n===undefined?String(item.id).slice(0,6):String(n))+(Number.isFinite(angle)?" "+angle.toFixed(2)+"°":"");
+  label((p[0]+p[2])*500+8,(p[1]+p[3])*500,caption);
  }
  const p=horizon?.line_norm;
- if(Array.isArray(p)&&p.length===4&&p.every(Number.isFinite)){
-  const line=document.createElementNS(ns,"line");
-  ["x1","y1","x2","y2"].forEach((k,i)=>line.setAttribute(k,String(p[i]*1000)));
-  line.dataset.guide="horizon";svg.append(line);
+ if(valid(p)){
+  addLine(p,horizonMode==="INFERRED_ONLY"?"horizon-calculated":horizonMode==="HOLD"?"horizon-hold":"horizon");
+  label(12,(p[1]+p[3])*500-12,horizonMode==="INFERRED_ONLY"?"Горизонт · расчётный":horizonMode==="HOLD"?"Горизонт · конфликт":horizonMode==="PASS"||horizonMode==="AGREES"?"Горизонт · измеренный":"Горизонт · не подтверждён");
  }
- svg.hidden=!svg.childElementCount||!e("intake-guide-toggle").checked;
+ syncGuideVisibility(svg);
 }
-e("intake-guide-toggle").addEventListener("change",()=>{for(const id of ["intake-guide-source","intake-guide-result"]){const svg=e(id);svg.hidden=!svg.childElementCount||!e("intake-guide-toggle").checked;}});
+e("intake-guide-toggle").addEventListener("change",()=>{for(const id of ["intake-guide-source","intake-guide-result"])syncGuideVisibility(e(id));});
 async function showExperienceCandidate(id,a,sourceOnly=false){
  const seq=++experienceRequest;
  clearExperienceImages();
@@ -1435,7 +1456,7 @@ async function showExperienceCandidate(id,a,sourceOnly=false){
   if(intakeId!==id||seq!==experienceRequest){local.forEach(URL.revokeObjectURL);return;}
   experienceUrls=local;
   e("intake-experience-reference").src=local[0];
-  drawGuideOverlay("intake-guide-source",a.guide_registry?.guides,true,a.guide_fit?.horizon?.source_line,a.guide_fit?.primary_pair?.ids||[],a.guide_fit?.source_angle_filter?.excluded_ids||[]);
+  drawGuideOverlay("intake-guide-source",a.guide_registry?.guides,true,a.guide_fit?.horizon?.source_line,a.guide_fit?.primary_pair?.ids||[],a.guide_fit?.source_angle_filter?.excluded_ids||[],a.guide_registry?.guides||[],a.guide_fit?.horizon?.status);
   if(sourceOnly){e("intake-experience-candidate-figure").hidden=true;e("intake-experience-compare").dataset.sourceOnly="true";e("intake-experience-compare").hidden=false;e("intake-experience-message").textContent="Исходные направляющие после оптической коррекции. Безопасное выравнивание пока не подтверждено.";return;}
   e("intake-experience-image").src=local[1];
   drawGuideOverlay("intake-guide-result",a.guide_output_qa?.measurements?.filter(m=>m.redetected),false,a.guide_output_qa?.horizon?.output_line,a.guide_fit?.primary_pair?.ids||[],a.guide_fit?.source_angle_filter?.excluded_ids||[]);
@@ -1444,7 +1465,7 @@ async function showExperienceCandidate(id,a,sourceOnly=false){
   experienceSelected={id,attempt_number:a.attempt_number,preview_sha256:a.artifact.sha256};
   e("intake-experience-note").value="";
   e("intake-experience-feedback").hidden=false;
-  e("intake-experience-message").textContent=a.guide_registry?"Зелёные — две базовые вертикали; жёлтые — контрольные; красные — превышение допуска; серые — исключённые. Белый пунктир — горизонт. Остальные линии служат проверкой, а не целью принудительного выравнивания. Статус горизонта указан в отчёте.":"Единая яркость предпросмотра; только геометрия. Изображения уменьшены для сравнения.";
+  e("intake-experience-message").textContent=a.guide_registry?"Зелёные — две базовые вертикали; жёлтые — контрольные; красные — превышение допуска; серые — исключённые. Синий — измеренный горизонт, синий пунктир — расчётный, красный пунктир — конфликт. Номера соответствуют реестру кандидатов, а не утверждённым физическим опорам. Остальные линии служат проверкой, а не целью принудительного выравнивания. Статус горизонта указан в отчёте.":"Единая яркость предпросмотра; только геометрия. Изображения уменьшены для сравнения.";
  }catch(err){local.forEach(URL.revokeObjectURL);if(intakeId===id&&seq===experienceRequest)e("intake-experience-message").textContent=String(err.message||err);}
 }
 async function saveExperienceFeedback(){
