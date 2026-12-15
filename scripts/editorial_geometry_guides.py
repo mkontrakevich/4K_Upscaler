@@ -289,7 +289,9 @@ def apply(rgb16,registry,focal_35mm):
     if blank>.45:return None,{**proof,"reason":"GUIDE_FULL_EXTENT_BACKGROUND_LIMIT"}
     candidate=cv2.warpPerspective(rgb16,M,(w,h),flags=cv2.INTER_LINEAR,borderMode=cv2.BORDER_CONSTANT,borderValue=(32768,32768,32768))
     candidate[mask==0]=32768
-    qa=measure_output(candidate,mask,registry,M)
+    source_small=cv2.resize(rgb16,(max(1,round(w*min(1.,1800/max(w,h)))),max(1,round(h*min(1.,1800/max(w,h))))),interpolation=cv2.INTER_AREA)
+    white=max(float(np.percentile(source_small,99.5)),1.)
+    qa=measure_output(candidate,mask,registry,M,white=white)
     changed=sum(float(np.abs(candidate[y:y+128].astype(np.int32)-rgb16[y:y+128].astype(np.int32)).sum(dtype=np.float64)) for y in range(0,h,128))/(rgb16.size*65535.)
     accepted=fit["model_gate"]=="PASS" and qa["status"]=="PASS" and changed>=.002
     proof.update(status="APPLIED" if accepted else "HOLD",reason=None if accepted else "GUIDE_QA_UNCONFIRMED",
@@ -306,3 +308,49 @@ def apply(rgb16,registry,focal_35mm):
         operations=[{"op":"GUIDE_CAMERA_ROTATION","target_orientation_deg":TARGET,"interpolation":"LINEAR"}],
         guide_output_qa=qa,diagnostic_candidate=True)
     return candidate,proof
+
+
+def run_guided(rgb16,primary,focal,report,archive):
+    """Same gate for every guide-based candidate, no fall-through on HOLD."""
+    from editorial_auto_perspective_analysis import analyze
+    from editorial_auto_roll_correction import _evidence
+    h,w=rgb16.shape[:2]
+    report("geometry_guides",50)
+    observations={"STANDARD":primary}
+    for profile in PROFILES[1:]:
+        observations[profile]=analyze(rgb16,profile=profile)
+    registry=build_registry(observations,w,h)
+    report("geometry_correction",55)
+    candidate,proof=apply(rgb16,registry,focal)
+    accepted=proof["status"]=="APPLIED"
+    detail={"profile":"FIXED_GUIDES","attempt_number":1,
+        "scene":(primary.get("scene") or {}).get("intent","UNKNOWN"),
+        "measured_tilt_deg":(primary.get("verticals") or {}).get("median_tilt_deg"),
+        "vertical_tracks":registry["count"],
+        "perspective_status":proof["status"],"perspective_reason":proof.get("reason"),
+        "residual_deg":proof.get("vertical_residual_after_deg"),
+        "rendered_candidate":candidate is not None,"selected_for_output":accepted,
+        "selection":"SAFE_CANDIDATE" if accepted else "GUIDE_QA_UNCONFIRMED",
+        "guide_registry":registry,"guide_fit":proof.get("guide_fit"),
+        "guide_output_qa":proof.get("guide_output_qa"),
+        "archive_status":"NO_TRANSFORMED_OUTPUT" if candidate is None else "NOT_CONFIGURED"}
+    if candidate is not None:
+        detail["transform"]={k:proof.get(k) for k in ("engine","geometry_transform","homography","canvas_review","operations","vertical_residual_after_deg","crop_area_fraction","invalid_border_fraction")}
+        if archive is not None:
+            try:
+                detail["artifact"]=archive(1,candidate,proof)
+                detail["archive_status"]="SAVED"
+            except Exception as error:
+                detail["archive_status"]="ARCHIVE_FAILED_"+type(error).__name__
+    if not accepted:
+        # Keep rejected raster solely in diagnostic archive, never as master.
+        proof={k:v for k,v in proof.items() if k not in ("homography","canvas_review","canvas_policy_version")}
+        proof.update(geometry_transform="IDENTITY",operations=[],crop_area_fraction=0.,
+            invalid_border_fraction=0.,vertical_residual_after_deg=None)
+    roll=_evidence("HOLD","SINGLE_SPATIAL_WARP_POLICY",primary)
+    return candidate if accepted else rgb16,proof,roll,{"policy":POLICY,
+        "status":"APPLIED" if accepted else "UNCONFIRMED","attempt_count":1,"max_attempts":1,
+        "selected_attempt":1 if accepted else 0,"attempts":[detail],
+        "selection_rule":"FIXED_SOURCE_GUIDES_COMMON_CAMERA_ROTATION_AND_OUTPUT_QA",
+        "source_pixels_modified_by_analysis":False,"HDR_applied":False,
+        "generative_processing":False,"human_visual_QA":"PENDING"}
