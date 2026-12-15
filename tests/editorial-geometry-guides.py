@@ -1,0 +1,52 @@
+from pathlib import Path
+import sys
+import cv2
+import numpy as np
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
+from editorial_geometry_guides import (build_registry,solve_registry,apply,_camera_matrix,_rotation,
+                                       _project,_angles,PROFILES)
+
+w,h=1200,800
+K=_camera_matrix(w,h,24.)
+g=np.array([.055,1.,-.08]);g/=np.linalg.norm(g)
+R,_=_rotation(g,K)
+assert np.allclose((np.linalg.inv(K)@R@K)@g,[0,1,0],atol=1e-10)
+# Independent physical guide families distributed over the entire width.
+vertical=np.array([[[x,150.],[x,650.]] for x in np.linspace(95,1105,15)])
+src=_project(vertical,np.linalg.inv(R))
+def observation(points):
+    return {"vertical_candidate_lines":[{"xyxy_norm":(p/[w,h]).ravel().tolist()} for p in points]}
+obs={profile:observation(src) for profile in PROFILES}
+reg=build_registry(obs,w,h)
+assert reg["count"]==15,reg
+assert all(len(p["profiles"])==3 and not p["semantic_verified"] for p in reg["guides"])
+reordered=build_registry({k:observation(src[::-1]) for k in reversed(PROFILES)},w,h)
+assert reordered["registry_sha256"]==reg["registry_sha256"]
+H,ev=solve_registry(reg,24.)
+assert H is not None and ev["model_gate"]=="PASS",ev
+assert np.max(_angles(_project(src,H)))<.001,ev
+assert len(ev["holdout_bands"])>=4
+assert solve_registry(reg,None)[0] is None
+weak=build_registry({"STANDARD":observation(src)},w,h)
+assert solve_registry(weak,24.)[0] is None
+# A repeated nonvertical edge cannot be dropped simply because it disagrees.
+bad=np.array([[[570.,80.],[640.,630.]]])
+mixed=build_registry({p:observation(np.concatenate([src,bad])) for p in PROFILES},w,h)
+H,ev=solve_registry(mixed,24.)
+assert H is not None and ev["model_gate"]=="HOLD",ev
+# Actual line pixels are generated from the same analytic tilted geometry.
+im=np.full((h,w,3),4000,np.uint16)
+for p in src:
+    cv2.line(im,tuple(np.rint(p[0]).astype(int)),tuple(np.rint(p[1]).astype(int)),(45000,45000,45000),3,cv2.LINE_AA)
+original=im.copy()
+candidate,proof=apply(im,reg,24.)
+assert candidate is not None,proof
+assert candidate.dtype==np.uint16 and candidate.shape==im.shape and np.array_equal(im,original)
+assert proof["crop_area_fraction"]==0 and proof["horizontal_depth_preserved_by_design"] is True
+assert proof["guide_output_qa"]["source_registry_sha256"]==reg["registry_sha256"]
+assert len(proof["guide_output_qa"]["measurements"])==reg["count"]
+# A blank image must never claim a physical pass, even with mathematically valid guides.
+blank=np.full_like(im,4000)
+_,failure=apply(blank,reg,24.)
+assert failure["status"]=="HOLD"
+print("FIXED_GUIDE_REGISTRY_CAMERA_ROTATION_AND_PIXEL_QA_PASS")
