@@ -28,7 +28,7 @@ assert np.max(_angles(_project(src,H)))<.001,ev
 assert len(ev["holdout_bands"])>=4
 assert solve_registry(reg,None)[0] is None
 weak=build_registry({"STANDARD":observation(src)},w,h)
-assert solve_registry(weak,24.)[0] is None
+assert solve_registry(weak,24.)[1]["model_gate"]=="HOLD"
 # A repeated nonvertical edge cannot be dropped simply because it disagrees.
 bad=np.array([[[570.,80.],[640.,630.]]])
 mixed=build_registry({p:observation(np.concatenate([src,bad])) for p in PROFILES},w,h)
@@ -50,3 +50,18 @@ blank=np.full_like(im,4000)
 _,failure=apply(blank,reg,24.)
 assert failure["status"]=="HOLD"
 print("FIXED_GUIDE_REGISTRY_CAMERA_ROTATION_AND_PIXEL_QA_PASS")
+
+# Image borders and extrapolated rescue proposals cannot become structural guides.
+edge=np.array([[[1.,90.],[1.,700.]]])
+direct={profile:{"direct_vertical_tracks":observation(src)["vertical_candidate_lines"],
+                 "vertical_candidate_lines":observation(np.concatenate([src,edge,bad]))["vertical_candidate_lines"]}
+        for profile in PROFILES}
+dreg=build_registry(direct,w,h)
+assert dreg["count"]==15
+assert len(dreg["unverified_proposals"])==3*17
+assert dreg["registry_sha256"]==reg["registry_sha256"]
+# A model from uncorroborated direct segments remains diagnostic, never accepted.
+diagnostic=build_registry({"STANDARD":{"direct_vertical_tracks":observation(src)["vertical_candidate_lines"]}},w,h)
+H,ev=solve_registry(diagnostic,24.)
+assert H is not None and ev["fit_basis"]=="ALL_DIRECT_DIAGNOSTIC" and ev["model_gate"]=="HOLD"
+print("DIRECT_SOURCE_SEGMENTS_AND_NO_UNCORROBORATED_APPROVAL_PASS")
