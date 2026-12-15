@@ -15,7 +15,7 @@ def engine_fingerprint():
     files=("editorial_adaptive_geometry.py","editorial_auto_perspective_analysis.py",
            "editorial_auto_vertical_perspective.py","editorial_auto_roll_correction.py",
            "editorial_auto_optics.py","editorial_facade_geometry.py",
-           "editorial_geometry_experience.py","editorial_raster_technical_master.py")
+           "editorial_geometry_experience.py","editorial_geometry_guides.py","editorial_raster_technical_master.py")
     hashes={name:hashlib.sha256((root/name).read_bytes()).hexdigest() for name in files}
     return hashlib.sha256(json.dumps(hashes,sort_keys=True).encode()).hexdigest(),hashes
 
