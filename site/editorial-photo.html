@@ -22,6 +22,8 @@
 #intake-experience summary{cursor:pointer;font-weight:600}
 #intake-experience-compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}
 #intake-experience-compare figure{margin:0;min-width:0}
+#intake-experience-compare[data-source-only="true"]{grid-template-columns:1fr}
+#intake-experience-candidate-figure[hidden]{display:none!important}
 .guide-preview{position:relative;line-height:0}
 .guide-preview svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .guide-preview svg[hidden]{display:none}
@@ -304,7 +306,7 @@
         <div id="intake-experience-attempts"></div>
         <div id="intake-experience-compare" hidden>
           <figure><figcaption>До коррекции · после оптики</figcaption><div class="guide-preview"><img id="intake-experience-reference" alt="Исходная геометрия после оптики"><svg id="intake-guide-source" viewBox="0 0 1000 1000" preserveAspectRatio="none" hidden aria-label="Исходные направляющие"></svg></div></figure>
-          <figure><figcaption id="intake-experience-caption">Кандидат</figcaption><div class="guide-preview"><img id="intake-experience-image" alt="Реальный диагностический кандидат"><svg id="intake-guide-result" viewBox="0 0 1000 1000" preserveAspectRatio="none" hidden aria-label="Повторно измеренные направляющие"></svg></div></figure>
+          <figure id="intake-experience-candidate-figure"><figcaption id="intake-experience-caption">Кандидат</figcaption><div class="guide-preview"><img id="intake-experience-image" alt="Реальный диагностический кандидат"><svg id="intake-guide-result" viewBox="0 0 1000 1000" preserveAspectRatio="none" hidden aria-label="Повторно измеренные направляющие"></svg></div></figure>
         </div>
         <div id="intake-experience-feedback" hidden>
           <label for="intake-experience-assessment">Оценка кандидата (не утверждение мастера)</label>
@@ -1321,7 +1323,7 @@ function clearExperienceImages(){
  for(const id of ["intake-guide-source","intake-guide-result"]){e(id).replaceChildren();e(id).setAttribute("hidden","");}
  e("intake-experience-reference").removeAttribute("src");
  e("intake-experience-image").removeAttribute("src");
- e("intake-experience-compare").hidden=true;e("intake-experience-feedback").hidden=true;
+ e("intake-experience-compare").hidden=true;e("intake-experience-compare").dataset.sourceOnly="false";e("intake-experience-candidate-figure").hidden=false;e("intake-experience-feedback").hidden=true;
 }
 function resetExperience(){
  experienceRequest++;experienceFor="";experienceData=null;clearExperienceImages();
@@ -1373,7 +1375,10 @@ async function loadExperience(){
     button.textContent="Сравнить кандидат "+a.attempt_number;
     button.addEventListener("click",()=>showExperienceCandidate(id,a));
     row.append(button);
-   }else experienceLine(row,a.rendered_candidate?"Превью не удалось сохранить":"Преобразованный кадр не создан");
+   }else {
+    experienceLine(row,a.rendered_candidate?"Превью не удалось сохранить":"Преобразованный кадр не создан");
+    if(a.guide_registry&&r.reference?.available){const button=document.createElement("button");button.type="button";button.className="btn mutebtn";button.textContent="Показать исходные направляющие";button.addEventListener("click",()=>showExperienceCandidate(id,a,true));row.append(button);}
+   }
    e("intake-experience-attempts").append(row);
   }
   for(const p of history?.previous||[]){
@@ -1400,13 +1405,13 @@ function drawGuideOverlay(id,items,source){
  }
  if(svg.childElementCount)svg.removeAttribute("hidden");else svg.setAttribute("hidden","");
 }
-async function showExperienceCandidate(id,a){
+async function showExperienceCandidate(id,a,sourceOnly=false){
  const seq=++experienceRequest;
  clearExperienceImages();
  e("intake-experience-message").textContent="Загружаем реальные превью…";
  const local=[];
  try{
-  for(const n of [0,a.attempt_number]){
+  for(const n of sourceOnly?[0]:[0,a.attempt_number]){
    const res=await fetch(base+"/job/geometry-experience-preview?job="+encodeURIComponent(id)+"&attempt="+n,{headers:sessionHeaders(),cache:"no-store"});
    if(!res.ok)throw Error("Превью недоступно или не прошло проверку целостности");
    const blob=await res.blob();if(blob.type!=="image/jpeg")throw Error("Неверный формат превью");
@@ -1414,8 +1419,10 @@ async function showExperienceCandidate(id,a){
   }
   if(intakeId!==id||seq!==experienceRequest){local.forEach(URL.revokeObjectURL);return;}
   experienceUrls=local;
-  e("intake-experience-reference").src=local[0];e("intake-experience-image").src=local[1];
+  e("intake-experience-reference").src=local[0];
   drawGuideOverlay("intake-guide-source",a.guide_registry?.guides,true);
+  if(sourceOnly){e("intake-experience-candidate-figure").hidden=true;e("intake-experience-compare").dataset.sourceOnly="true";e("intake-experience-compare").hidden=false;e("intake-experience-message").textContent="Исходные направляющие после оптической коррекции. Безопасное выравнивание пока не подтверждено.";return;}
+  e("intake-experience-image").src=local[1];
   drawGuideOverlay("intake-guide-result",a.guide_output_qa?.measurements?.filter(m=>m.redetected),false);
   e("intake-experience-caption").textContent="Попытка "+a.attempt_number+" · "+(a.selected_for_output?"выбрана":"отклонена");
   e("intake-experience-compare").hidden=false;
