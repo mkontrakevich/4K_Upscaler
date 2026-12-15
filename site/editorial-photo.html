@@ -1472,7 +1472,7 @@ function renderTechnicalProgress(data){
  else{bar.hidden=false;if(progress===null)bar.removeAttribute("value");else bar.value=progress;}
  if(bar.dataset){bar.dataset.quality=needsReview?"review":"normal";bar.dataset.motion=animated?"active":"idle";}
  bar.title="Завершённость этапов обработки, не оценка качества";
- if(studioEmbedded)window.parent.postMessage({type:"MG4K_TECH_STATE",jobId:data.job_id||intakeId,status:pending?"REWORK_SUBMITTING":data.status,stage:data.stage,revision:pending?revision+1:revision,label,progress,phaseModel,animated,indeterminate:visible&&!failed&&!canvasFailed&&progress===null&&(!canvas||canvas.active===true)&&!(finished&&!canvas),canStart:data.can_start_processing===true,canApprove:data.can_approve===true,error:data.error?technicalFailureMessage(data.error):null},location.origin);
+ if(studioEmbedded)window.parent.postMessage({type:"MG4K_TECH_STATE",jobId:data.job_id||intakeId,status:pending?"REWORK_SUBMITTING":data.status,stage:data.stage,revision:pending?revision+1:revision,animated,label,progress,phaseModel,indeterminate:visible&&!failed&&!canvasFailed&&progress===null&&(!canvas||canvas.active===true)&&!(finished&&!canvas),canStart:data.can_start_processing===true,canApprove:data.can_approve===true,error:data.error?technicalFailureMessage(data.error):null},location.origin);
 }
 
 function deriveTechPhases(data,pending=false){
