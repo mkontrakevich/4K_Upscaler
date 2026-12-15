@@ -88,3 +88,38 @@ body:has(#mg4k-shell.unified-tech-active)>.mobile-bar{display:none!important}
 @keyframes tech-phase-travel{from{transform:translateX(0)}to{transform:translateX(175%)}}
 @media(prefers-reduced-motion:reduce){.tech-phase[data-state="active"] .tech-phase-track::after{animation:none;width:100%}}
 @media(max-width:480px){.tech-phase-strip{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 10px}.tech-phase small{font-size:11px}}
+
+
+/* Continuous motion during processing, including measured 0% and unchanged milestones.
+   The native value remains authoritative; the moving highlight never estimates progress. */
+#intake-progress,#studio-progress{
+ appearance:none;-webkit-appearance:none;border:0;border-radius:4px;
+ background:#34424d;overflow:hidden;color:#74d4f0;
+}
+#intake-progress[hidden],#studio-progress[hidden]{display:none!important}
+#intake-progress::-webkit-progress-bar,#studio-progress::-webkit-progress-bar{background:transparent;border-radius:4px}
+#intake-progress::-webkit-progress-value,#studio-progress::-webkit-progress-value{background:#74d4f0;border-radius:4px;transition:width .25s ease}
+#intake-progress::-moz-progress-bar,#studio-progress::-moz-progress-bar{background:#74d4f0;border-radius:4px}
+#intake-progress[data-quality="review"]:not([data-motion="active"])::-webkit-progress-value,#studio-progress[data-quality="review"]:not([data-motion="active"])::-webkit-progress-value{background:#e4b46a}
+#intake-progress[data-quality="review"]:not([data-motion="active"])::-moz-progress-bar,#studio-progress[data-quality="review"]:not([data-motion="active"])::-moz-progress-bar{background:#e4b46a}
+#intake-progress[data-motion="active"],#studio-progress[data-motion="active"]{
+ background-color:#234253;
+ background-image:linear-gradient(90deg,transparent 0%,#39778d 32%,#8de6ff 50%,#39778d 68%,transparent 100%);
+ background-size:38% 100%;background-repeat:no-repeat;
+ animation:tech-progress-sweep 1.8s linear infinite;
+}
+#intake-progress[data-motion="active"]::-webkit-progress-value,#studio-progress[data-motion="active"]::-webkit-progress-value{
+ background:repeating-linear-gradient(120deg,#4ab3d2 0 12px,#76d7f0 12px 24px);
+ background-size:55.42px 100%;animation:tech-progress-stripes 1.1s linear infinite;
+}
+#intake-progress[data-motion="active"]::-moz-progress-bar,#studio-progress[data-motion="active"]::-moz-progress-bar{
+ background:repeating-linear-gradient(120deg,#4ab3d2 0 12px,#76d7f0 12px 24px);
+ background-size:55.42px 100%;animation:tech-progress-stripes 1.1s linear infinite;
+}
+@keyframes tech-progress-sweep{from{background-position:-65% 0}to{background-position:165% 0}}
+@keyframes tech-progress-stripes{from{background-position:0 0}to{background-position:55.42px 0}}
+@media(prefers-reduced-motion:reduce){
+ #intake-progress[data-motion="active"],#studio-progress[data-motion="active"],
+ #intake-progress[data-motion="active"]::-webkit-progress-value,#studio-progress[data-motion="active"]::-webkit-progress-value,
+ #intake-progress[data-motion="active"]::-moz-progress-bar,#studio-progress[data-motion="active"]::-moz-progress-bar{animation:none}
+}
