@@ -277,7 +277,14 @@
       <div class="metric" id="intake-status-row" hidden><span class="muted">Состояние</span><strong id="intake-status" class="status" aria-live="polite">Ожидание загрузки</strong></div>
       <div class="metric intake-technical-stage"><span class="muted">Этап</span><strong id="intake-stage">—</strong></div>
       <div id="intake-live-stage" hidden><span id="intake-live-action"></span><output id="intake-live-percent"></output></div>
-      <progress id="intake-progress" max="100" value="0" hidden class="qa-progress" style="width:100%;height:12px"></progress>
+      <progress id="intake-progress" max="100" value="0" hidden class="qa-progress" style="width:100%;height:12px" aria-label="Прогресс текущей обработки"></progress>
+      <section id="intake-phase-strip" class="tech-phase-strip" hidden aria-label="Этапы технической обработки">
+        <div class="tech-phase" id="intake-phase-optics" data-state="pending"><span class="tech-phase-track"></span><strong>Оптика</strong><small id="intake-phase-optics-label">Ожидает</small></div>
+        <div class="tech-phase" id="intake-phase-geometry" data-state="pending"><span class="tech-phase-track"></span><strong>Геометрия</strong><small id="intake-phase-geometry-label">Ожидает</small></div>
+        <div class="tech-phase" id="intake-phase-photometry" data-state="pending"><span class="tech-phase-track"></span><strong>Свет и цвет</strong><small id="intake-phase-photometry-label">Ожидает</small></div>
+        <div class="tech-phase" id="intake-phase-canvas" data-state="pending"><span class="tech-phase-track"></span><strong>Заполнение</strong><small id="intake-phase-canvas-label">Ожидает</small></div>
+        <p class="tech-phase-note" id="intake-phase-note"></p>
+      </section>
       <section id="intake-stage-report" hidden aria-label="Результаты обработки">
         <h3>Результаты обработки</h3>
         <p id="intake-stage-report-result" role="status"></p>
@@ -1456,12 +1463,90 @@ function renderTechnicalProgress(data){
  line.hidden=!visible;
  e("intake-live-action").textContent=label;
  out.textContent=progress===null?"":Math.round(progress)+"%";
+ const phaseModel=deriveTechPhases(data,pending);
+ renderTechPhases(phaseModel);
  if(!visible){bar.value=0;bar.hidden=true;}
  else if((failed&&!draftComplete&&!data.canvas_geometry_warning||canvasFailed)&&!pending){bar.hidden=true;}
  else{bar.hidden=false;if(progress===null)bar.removeAttribute("value");else bar.value=progress;}
  if(bar.dataset)bar.dataset.quality=needsReview?"review":"normal";
  bar.title="Завершённость этапов обработки, не оценка качества";
- if(studioEmbedded)window.parent.postMessage({type:"MG4K_TECH_STATE",jobId:data.job_id||intakeId,status:pending?"REWORK_SUBMITTING":data.status,stage:data.stage,revision:pending?revision+1:revision,label,progress,indeterminate:visible&&!failed&&!canvasFailed&&progress===null&&(!canvas||canvas.active===true)&&!(finished&&!canvas),canStart:data.can_start_processing===true,canApprove:data.can_approve===true,error:data.error?technicalFailureMessage(data.error):null},location.origin);
+ if(studioEmbedded)window.parent.postMessage({type:"MG4K_TECH_STATE",jobId:data.job_id||intakeId,status:pending?"REWORK_SUBMITTING":data.status,stage:data.stage,revision:pending?revision+1:revision,label,progress,phaseModel,indeterminate:visible&&!failed&&!canvasFailed&&progress===null&&(!canvas||canvas.active===true)&&!(finished&&!canvas),canStart:data.can_start_processing===true,canApprove:data.can_approve===true,error:data.error?technicalFailureMessage(data.error):null},location.origin);
+}
+
+function deriveTechPhases(data,pending=false){
+ const defs=[["optics","Оптика"],["geometry","Геометрия"],["photometry","Свет и цвет"],["canvas","Заполнение"]];
+ const steps=defs.map(([id,label])=>({id,label,state:"pending",status:"Ожидает"}));
+ const set=(id,state,status)=>Object.assign(steps.find(x=>x.id===id),{state,status});
+ const active=["QUEUED","PROCESSING","UPLOADING","TECHNICAL_QA_PENDING"].includes(data.status);
+ const failed=["FAILED","HOLD","QA_INTEGRITY_HOLD"].includes(data.status);
+ const report=data.processing_summary;
+ const ready=data.technical_master_ready===true;
+ const approved=data.approval?.decision==="APPROVED"||data.mg4k_imported===true;
+ const stage=data.stage||"";
+ let current=/^optics_/.test(stage)?0:/^geometry_/.test(stage)?1:stage==="photometric_correction"?2:
+   ["master_encoding","master_verification","master_storage","technical_qa_ready"].includes(stage)?3:-1;
+ if(stage==="requested_correction"){
+   const cats=data.technical_correction?.categories||[];
+   current=cats.includes("geometry")?1:cats.some(x=>x==="color"||x==="exposure")?2:-1;
+ }
+ let note="Подготовка исходника. Проценты отражают обработку, а не качество.";
+ if(pending)return {visible:true,steps,note:"Отправка замечаний. Новый результат ещё не проверен.",scope:"technical"};
+ if(active||failed){
+   const partial=stage==="requested_correction"||data.technical_correction?.requested===true;
+   for(let i=0;i<3;i++){
+     if(!partial&&i<current)set(steps[i].id,"review","Этап пройден · проверяется");
+     else if(i===current)set(steps[i].id,failed?"hold":"active",failed?"Остановлено":
+       stage==="geometry_retry_1"?"Попытка 2 из 3":stage==="geometry_retry_2"?"Попытка 3 из 3":"Выполняется");
+   }
+   note=failed?"Обработка остановлена. Результат не подтверждён.":
+     current===3?"Сохранение и проверка TIFF. Качество этапов ещё не подтверждено.":
+     "Техническая обработка · процент по серверным этапам.";
+ }
+ if(ready&&report){
+   const rows=Array.isArray(report.rows)?report.rows:[];
+   const assess=(id,keys)=>{
+     const entries=keys.map(k=>rows.find(r=>r.id===k)).filter(Boolean);
+     if(!entries.length||entries.length<keys.length){set(id,"review","Нет полной диагностики");return;}
+     if(entries.some(r=>["UNCONFIRMED","PARTIAL","NOT_PERFORMED","REVIEW_REQUIRED","PENDING"].includes(r.status))){set(id,"hold","Требуется проверка");return;}
+     if(entries.every(r=>["PRESERVED","NO_CHANGE_NEEDED","NOT_APPLICABLE"].includes(r.status))){set(id,"skipped","Без дополнительной правки");return;}
+     if(entries.every(r=>["APPLIED","PRESERVED","NO_CHANGE_NEEDED","NOT_APPLICABLE","MEASURED"].includes(r.status))){set(id,"done","Выполнено");return;}
+     set(id,"review","Требуется проверка");
+   };
+   assess("optics",["optics","ca","vignette"]);
+   assess("geometry",["verticals","perspective"]);
+   assess("photometry",["exposure","color"]);
+   if(data.geometry_hold||report.quality==="GEOMETRY_REVIEW_REQUIRED"||data.geometry_retry_unchanged)set("geometry","hold","Не подтверждена");
+   else if(!approved&&steps[1].state==="done")set("geometry","review","Визуальная приёмка");
+   note=approved?"Технический мастер утверждён.":data.approval?.decision==="REJECTED"?"Мастер отклонён.":
+     data.approval?.decision==="REWORK_REQUESTED"?"Мастер возвращён на доработку.":
+     data.geometry_hold||report.quality==="GEOMETRY_REVIEW_REQUIRED"?"Геометрия не подтверждена. 100% обработки не означает приёмку.":
+     "Техническая обработка завершена. Требуется визуальная приёмка.";
+ }else if(ready){
+   for(let i=0;i<3;i++)set(steps[i].id,"review","Нет полной диагностики");
+   if(data.geometry_hold)set("geometry","hold","Не подтверждена");
+   note=approved?"Мастер утверждён; отчёт этапов недоступен.":"Мастер создан; требуется проверка.";
+ }
+ const canvas=data.canvas_fill;
+ let scope="technical";
+ if(ready||canvas){
+   if(canvas?.decision==="APPROVED"&&canvas.can_download===true){set("canvas","done","Утверждено");scope="canvas";note="Заполнение утверждено.";}
+   else if(["FAILED","HOLD"].includes(canvas?.status)||canvas?.decision==="REJECTED"){set("canvas","hold","Не принято");scope="canvas";note="Заполнение остановлено или отклонено. Исходный мастер сохранён.";}
+   else if(canvas?.can_review===true){set("canvas","review","Визуальная приёмка");scope="canvas";note="Проверьте заполнение окружения.";}
+   else if(canvas?.active===true){set("canvas","active","Выполняется");scope="canvas";note="Заполнение окружения · отдельный прогресс.";}
+   else if(data.canvas_fill_available){set("canvas","pending",approved||data.canvas_geometry_warning?"Готово к запуску":"После приёмки геометрии");}
+   else if(ready&&report?.rows?.find(r=>r.id==="canvas")?.status==="NOT_APPLICABLE"){set("canvas","skipped","Не требуется");}
+ }
+ if(data.canvas_geometry_warning){set("geometry","hold","Не подтверждена");note+=" Геометрия не утверждена.";}
+ return {visible:!!(data.job_id||active||failed||ready||canvas),steps,note,scope};
+}
+function renderTechPhases(model){
+ const panel=e("intake-phase-strip");panel.hidden=!model.visible;
+ for(const step of model.steps){
+   const node=e("intake-phase-"+step.id);
+   if(node.dataset)node.dataset.state=step.state;
+   e("intake-phase-"+step.id+"-label").textContent=step.status;
+ }
+ e("intake-phase-note").textContent=model.note;
 }
 function setIntake(data){
  intakeState=data;
@@ -1641,6 +1726,8 @@ async function downloadTechnicalDiagnostics(){
 }
 function clearIntakeBuffer(){
  resetExperience();
+ renderTechPhases(deriveTechPhases({}));
+ e("intake-progress").hidden=true;e("intake-live-stage").hidden=true;
  if(intakePoll)clearInterval(intakePoll);intakePoll=null;
  intakeId="";reworkSubmitting=false;
  sourceUI={phase:"idle",filename:"",error:"",kind:""};renderSourceUI();
