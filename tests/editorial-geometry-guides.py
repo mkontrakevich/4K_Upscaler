@@ -267,3 +267,29 @@ gradient_valid[140:250]=0
 assert all(not (p[:,1].min()<140 and p[:,1].max()>=250)
     for p in _gradient_output_segments(gradient,gradient_valid))
 print("INDEPENDENT_GRADIENT_MEASURED_SLOPE_AND_MASK_PASS")
+
+
+# Missing guide diagnostics retain measured candidates and explain rejection
+# without changing thresholds or marking the projected query as a detection.
+from editorial_geometry_guides import measure_output
+diagnostic_query=np.array([[240.,200.],[240.,600.]])
+diagnostic_registry={"registry_sha256":"test-frozen-ledger","guides":[
+    {"id":"diagnostic-edge","xyxy_norm":(diagnostic_query/[w,h]).ravel().tolist(),
+     "classification":"CORROBORATED_VERTICAL_CANDIDATE","band":1,"before_deg":0.}]}
+original_local=guide_module._local_output_segments
+try:
+    guide_module._local_output_segments=lambda *args,**kwargs:[
+        diagnostic_query+[9.,0.],np.array([[240.,200.],[240.,280.]])]
+    diagnostic_qa=measure_output(np.full((h,w,3),4000,np.uint16),
+        np.ones((h,w),np.uint8),diagnostic_registry,np.eye(3))
+    record=diagnostic_qa["measurements"][0]
+    assert not record["redetected"] and diagnostic_qa["status"]=="HOLD"
+    assert record["search"]["local_rejections"]=={"SPATIAL_OFFSET":1,"FRAGMENT_ONLY":1},record
+    assert np.allclose(record["search"]["projected_query_norm"],(diagnostic_query/[w,h]).ravel())
+    evidence=record["search"]["local_evidence"]
+    assert abs(evidence[0]["max_offset_preview_px"]-9.)<1e-8
+    assert abs(evidence[1]["overlap_fraction"]-.2)<1e-8
+    assert not np.allclose(evidence[0]["xyxy_norm"],record["search"]["projected_query_norm"])
+finally:
+    guide_module._local_output_segments=original_local
+print("LOCAL_REJECTION_EVIDENCE_PRESERVES_HOLD_PASS")
