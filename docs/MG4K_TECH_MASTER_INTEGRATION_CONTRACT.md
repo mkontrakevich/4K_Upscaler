@@ -297,3 +297,10 @@ geometry after a previously approved result is visibly marked. GEO-001
 real-image test checks provenance/archive and reports reference alignment;
 a visual pass and final acceptance remain independent. Issue #125 remains
 open until actual candidate inspection and deployment are verified.
+
+
+### Dynamic phase indicator — TECH MASTER / MG4K Studio
+
+The TECH header exposes four actual operation groups in processor order: optical profile, camera geometry (including retry count), exposure and color, then optional masked Canvas Fill. Source loading and TIFF verification remain the active-operation text. The existing percentage represents server-reported technical processing milestones, or the separate Canvas Fill processing percentage when that stage starts; it is not overall project completion, time estimation, or a quality score.
+
+Before the terminal proof arrives, prior groups are marked as traversed but awaiting verification. After processing, each group is derived from the verified operation report. Missing evidence, partial correction, or geometry HOLD must not appear as a successful green phase. Geometry visual acceptance and Canvas Fill acceptance are independent. If a canvas is not needed, the stage is explicitly marked not required. New jobs and revisions reset the state; an embedded TECH page emits the same phase model to the Studio shell and suppresses its duplicate strip. Existing approval, cost confirmation, processing order and handoff policies are unchanged.
