@@ -646,6 +646,9 @@ def _local_output_segments(image,mask,predicted,preview_size,axis="vertical"):
     values=gray[valid>0]
     if values.size<50:return []
     low,high=np.percentile(values,[2.,99.])
+    # Sparse real edges may be below the 99th percentile.
+    if high-low<16:
+        low,high=float(values.min()),float(values.max())
     if high-low<16:return []
     proxy=np.uint8(np.rint(255*np.sqrt(np.clip((gray.astype(np.float32)-low)/(high-low),0,1))))
     proxies=[proxy,cv2.createCLAHE(clipLimit=2.5,tileGridSize=(4,8)).apply(proxy)]
