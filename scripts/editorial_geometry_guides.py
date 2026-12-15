@@ -332,7 +332,7 @@ def estimate_horizon(p,K,w,h):
         "separation_deg":separation,"families":families}
 
 
-def measure_matched_horizon(output,source_families,H,K,w,h):
+def measure_matched_horizon(output,source_families,H,K,w,h,image=None,mask=None):
     """Independently measured output edges, matched by position to frozen source families.
 
     Predicted segments are correspondence hints only; vanishing directions are
@@ -343,7 +343,9 @@ def measure_matched_horizon(output,source_families,H,K,w,h):
     if len(source_families)!=2:return {**base,"reason":"SOURCE_FAMILIES_MISSING"}
     # Pixel-space distances normalized to the diagnostic preview resolution.
     scale=min(1.,1800/max(w,h))
-    out=np.asarray(output,float).reshape(-1,2,2)
+    out=list(np.asarray(output,float).reshape(-1,2,2))
+    ww,hh=round(w*scale),round(h*scale)
+    local_ids=set()
     proposals=[]
     groups=[]
     for f,family in enumerate(source_families):
@@ -354,17 +356,38 @@ def measure_matched_horizon(output,source_families,H,K,w,h):
             d=q[1]-q[0];L=np.linalg.norm(d)
             if L<1e-9:continue
             u=d/L;normal=np.array([-u[1],u[0]])
-            for i,v in enumerate(out*scale):
+            def match(v):
                 z=v-q[0];along=z@u
                 overlap=max(0.,min(float(along.max()),L)-max(float(along.min()),0.))
                 offset=float(np.max(np.abs(z@normal)))
-                if overlap<.45*min(L,np.linalg.norm(v[1]-v[0])) or offset>4.:continue
-                if overlap<.25*L:continue
-                proposals.append((offset,-overlap,f,j,i))
+                if overlap<.45*min(L,np.linalg.norm(v[1]-v[0])) or offset>4. or overlap<.25*L:return None
+                return offset,-overlap
+            existing=[]
+            for i,v in enumerate(out):
+                score=match(v*scale)
+                if score is not None:existing.append((*score,f,j,i))
+            if not existing and image is not None and mask is not None:
+                for v in _local_output_segments(image,mask,q*[ww/(w*scale),hh/(h*scale)],(ww,hh),axis="horizontal"):
+                    full=v*[w/ww,h/hh]
+                    score=match(full*scale)
+                    if score is None:continue
+                    i=len(out);out.append(full);local_ids.add(i)
+                    existing.append((*score,f,j,i))
+            proposals.extend(existing)
+    out=np.asarray(out,float).reshape(-1,2,2)
     used_out=set();used_source=set()
+    def same_edge(i,k):
+        p,q=out[i]*scale,out[k]*scale
+        d=p[1]-p[0];L=np.linalg.norm(d)
+        if L<1e-9:return False
+        u=d/L;normal=np.array([-u[1],u[0]])
+        z=q-p[0];along=z@u
+        overlap=max(0.,min(float(along.max()),L)-max(float(along.min()),0.))
+        return overlap>=.35*min(L,np.linalg.norm(q[1]-q[0])) and float(np.max(np.abs(z@normal)))<=2.
     for _,__,f,j,i in sorted(proposals):
-        if i in used_out or (f,j) in used_source:continue
+        if i in used_out or (f,j) in used_source or any(same_edge(i,k) for k in used_out):continue
         used_out.add(i);used_source.add((f,j));groups[f].append(i)
+    base["local_recovery_count"]=len(used_out&local_ids)
     fits=[];evidence=[]
     for family,indices in zip(source_families,groups):
         p=out[indices]
@@ -571,7 +594,7 @@ def _canvas(H,w,h):
     return M,q,drift,float(s)
 
 
-def _local_output_segments(image,mask,predicted,preview_size):
+def _local_output_segments(image,mask,predicted,preview_size,axis="vertical"):
     """Native-pixel ROI redetection, using expected position only, never angle.
 
     Return measured endpoints in the same preview coordinates as global LSD.
@@ -608,7 +631,10 @@ def _local_output_segments(image,mask,predicted,preview_size):
             samples=np.rint(np.linspace(p[0],p[1],33)).astype(int)
             if np.any(samples<0) or np.any(samples>=[rw,rh]) or not np.all(valid[samples[:,1],samples[:,0]]):continue
             pp=(p*[float(u-x)/rw,float(v-y)/rh]+[x,y])*[ww/w,hh/h]
-            if pp[1,1]-pp[0,1]<.035*hh:continue
+            if axis=="horizontal":
+                if abs(pp[1,0]-pp[0,0])<.035*ww:continue
+                if pp[1,0]<pp[0,0]:pp=pp[::-1]
+            elif pp[1,1]-pp[0,1]<.035*hh:continue
             segments.append(pp)
     return segments
 
@@ -735,7 +761,7 @@ def apply(rgb16,registry,focal_35mm,report=lambda *_:None):
         camera_out=(M@np.linalg.inv(np.asarray(fit["model_homography"],float)))@K
         output_segments=_horizon_segments(observed,w,h)
         independent_global=estimate_horizon(output_segments,camera_out,w,h)
-        independently=measure_matched_horizon(output_segments,horizon["independent_source"]["families"],M,camera_out,w,h)
+        independently=measure_matched_horizon(output_segments,horizon["independent_source"]["families"],M,camera_out,w,h,image=candidate,mask=mask)
         horizon_qa={"policy":HORIZON_POLICY,"status":"HOLD","independent_output":independently,
                     "global_output_observation":independent_global}
         if independently["status"]=="HYPOTHESIS":
