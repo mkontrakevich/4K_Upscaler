@@ -60,7 +60,10 @@ def build_registry(observations,w,h):
     candidates=[]
     for profile in PROFILES:
         obs=observations.get(profile) or {}
-        pool=obs.get("vertical_candidate_lines") or obs.get("primary_vertical_tracks") or []
+        direct=obs.get("direct_vertical_tracks")
+        # Old synthetic/explicit input is kept compatible, but live analysis
+        # never promotes an extrapolated rescue segment to a measured guide.
+        pool=direct if direct is not None else (obs.get("primary_vertical_tracks") or obs.get("vertical_candidate_lines") or [])
         for item in pool:
             p=np.asarray(item.get("xyxy_norm",[]),float)
             if p.shape!=(4,) or not np.all(np.isfinite(p)) or np.any(p<0) or np.any(p>1):continue
@@ -68,6 +71,7 @@ def build_registry(observations,w,h):
             if p[1,1]<p[0,1]:p=p[::-1]
             d=p[1]-p[0]
             if d[1]<.10*h or abs(d[0])>math.tan(math.radians(18))*d[1]:continue
+            if np.min(p[:,0])<.008*w or np.max(p[:,0])>.992*w or p[0,1]<.004*h or p[1,1]>.996*h:continue
             candidates.append((profile,p))
     candidates.sort(key=lambda t:(-round(float(t[1][1,1]-t[1][0,1]),5),t[0],*t[1].ravel()))
     groups=[]
@@ -91,11 +95,18 @@ def build_registry(observations,w,h):
             "classification":"CORROBORATED_VERTICAL_CANDIDATE" if corroborated else "UNCLASSIFIED",
             "semantic_verified":False,"before_deg":float(_angles(p[None])[0])})
     guides.sort(key=lambda g:(g["band"],g["xyxy_norm"],g["id"]))
+    # Preserve the non-direct proposals in a separate ledger. They may help
+    # diagnose missed structure, but are not independent measured line segments.
+    proposals=[{"profile":profile,"xyxy_norm":item.get("xyxy_norm"),
+                "classification":"UNVERIFIED_RESCUE_OR_CANDIDATE"}
+               for profile in PROFILES if "direct_vertical_tracks" in (observations.get(profile) or {})
+               for item in (observations.get(profile) or {}).get("vertical_candidate_lines",[])]
     canonical=json.dumps(guides,sort_keys=True,separators=(",",":"))
     return {"policy":POLICY,"coordinate_basis":"POST_OPTICS_PRE_WARP","target_orientation_deg":TARGET,
         "native_dimensions":[w,h],"registry_sha256":hashlib.sha256(canonical.encode()).hexdigest(),
         "guides":guides,"source_only":True,"semantic_classification":"UNVERIFIED",
-        "profiles":list(PROFILES),"count":len(guides)}
+        "profiles":list(PROFILES),"count":len(guides),"unverified_proposals":proposals,
+        "selection_policy":"DIRECT_LSD_INTERIOR_SEGMENTS_SPATIALLY_STRATIFIED"}
 
 
 def _camera_matrix(w,h,focal):
@@ -160,11 +171,19 @@ def solve_registry(registry,focal_35mm):
     bands=np.asarray([g["band"] for g in guides])
     reliable=np.asarray([g["classification"]=="CORROBORATED_VERTICAL_CANDIDATE" for g in guides],bool)
     evidence["corroborated_count"]=int(reliable.sum())
-    if reliable.sum()<8 or len(set(bands[reliable]))<3 or np.ptp(p[reliable].mean(axis=1)[:,0])<.35*w:
-        return None,{**evidence,"reason":"INSUFFICIENT_DISTRIBUTED_CORROBORATED_GUIDES"}
+    distributed=bool(reliable.sum()>=8 and len(set(bands[reliable]))>=3
+        and np.ptp(p[reliable].mean(axis=1)[:,0])>=.35*w)
     K=_camera_matrix(w,h,focal_35mm)
-    trial=_fit(p[reliable],bands[reliable],K)
-    if trial is None:return None,{**evidence,"reason":"NO_COMMON_VERTICAL_DIRECTION"}
+    trial=_fit(p[reliable],bands[reliable],K) if distributed else None
+    fit_basis="CORROBORATED"
+    if trial is None:
+        # Diagnostic hypothesis only. It exposes a real correction preview
+        # even when corroboration failed, but can NEVER pass the production gate.
+        fit_basis="ALL_DIRECT_DIAGNOSTIC"
+        trial=_fit(p,bands,K) if len(p)>=6 and len(set(bands))>=3 else None
+    if trial is None:return None,{**evidence,"reason":"NO_COMMON_VERTICAL_DIRECTION" if distributed else "INSUFFICIENT_DISTRIBUTED_CORROBORATED_GUIDES"}
+    evidence["fit_basis"]=fit_basis
+    evidence["distributed_corroboration"]=distributed
     H,rotation=trial
     before=_angles(p);after=_angles(_project(p,H))
     # Fit without one width band, then measure that held-out band.
@@ -183,7 +202,7 @@ def solve_registry(registry,focal_35mm):
         "projected_guides":[{"id":g["id"],"residual_deg":float(e),"model_agreement":bool(e<=SUPPORT_TOLERANCE)} for g,e in zip(guides,after)]})
     # No classification by outcome: all corroborated guides remain mandatory;
     # every unclassified guide stays in the all-population tail check.
-    passed=(strong["median_deg"]<=MAX_MEDIAN and strong["p90_deg"]<=MAX_P90 and strong["max_deg"]<=MAX_RESIDUAL
+    passed=(fit_basis=="CORROBORATED" and distributed and strong is not None and strong["median_deg"]<=MAX_MEDIAN and strong["p90_deg"]<=MAX_P90 and strong["max_deg"]<=MAX_RESIDUAL
         and all_after["p90_deg"]<=all_before["p90_deg"]+.15 and all_after["median_deg"]<=all_before["median_deg"]*.70
         and sum(v["status"]=="PASS" for v in held)>=3 and not any(v["status"]=="HOLD" for v in held))
     evidence["model_gate"]="PASS" if passed else "HOLD"
@@ -230,7 +249,9 @@ def measure_output(image,mask,registry,H,white=None):
                 if any(_same_edge(v,q,ww,hh) for q in found):continue
                 found.append(v)
     used=set();results=[]
-    for g in registry["guides"]:
+    # Give the frozen, corroborated guides priority when claiming a unique
+    # redetected edge. Noncorroborated candidates cannot steal their matches.
+    for g in sorted(registry["guides"],key=lambda x:(x["classification"]!="CORROBORATED_VERTICAL_CANDIDATE",x["id"])):
         p=np.asarray(g["xyxy_norm"],float).reshape(2,2)*[w,h]
         q=_project(p[None],H)[0]*[ww/w,hh/h]
         d=q[1]-q[0];length=np.linalg.norm(d)
