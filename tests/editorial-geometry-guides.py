@@ -112,3 +112,21 @@ H,ev=solve_registry(rr,24.)
 assert ev["horizon"]["status"]=="HOLD",ev["horizon"]
 assert ev["model_gate"]=="HOLD"
 print("TWO_PRIMARY_VERTICALS_INDEPENDENT_HORIZON_AND_PRESERVED_DEPTH_PASS")
+
+# Float signed-angle classification is source-only; true steep verticals
+# following the same vanishing point remain candidates.
+from editorial_geometry_guides import source_angle_filter,_primary_pair
+pair_trial,pair=_primary_pair(src,reg["guides"],np.ones(len(src),bool),K,w,h)
+assert pair_trial is not None
+# Use exact source ledger ordering for the filter.
+pts=np.asarray([v["xyxy_norm"] for v in reg["guides"]]).reshape(-1,2,2)*[w,h]
+_,pair=_primary_pair(pts,reg["guides"],np.ones(len(pts),bool),K,w,h)
+steep=np.array([[[600.,200.],[740.,700.]]])
+extra={"id":"inclined-plane-test","profiles":["STANDARD","SHADOW_DETAIL"],"length_fraction":.6}
+fil=source_angle_filter(np.concatenate([pts,steep]),reg["guides"]+[extra],pair,K)
+assert fil["excluded_ids"]==["inclined-plane-test"],fil
+assert all(v["role"]=="VERTICAL_CANDIDATE" for v in fil["records"][:-1])
+assert all(isinstance(v["signed_angle_deg"],float) for v in fil["records"])
+assert fil["stage"]=="POST_OPTICS_PRE_WARP"
+assert not set(fil["excluded_ids"])&set(pair["ids"])
+print("SOURCE_FLOAT_ANGLE_FILTER_PRESERVES_TRUE_PERSPECTIVE_VERTICALS_PASS")
