@@ -349,3 +349,23 @@ assert evaluate_visual_standard(f,bad)["status"]=="HOLD"
 bad=deepcopy(q);bad["measurements"][2]["redetected"]=False
 assert evaluate_visual_standard(f,bad)["status"]=="HOLD"
 print("OWNER_VISUAL_STANDARD_ACCEPTS_EQUIVALENT_AND_REJECTS_CONFLICTS_PASS")
+
+
+# Exact anchor lock can improve confirmed geometry even where weak,
+# unclassified observations retain bounded, model-consistent residuals.
+ff=deepcopy(f);qq=deepcopy(q)
+ff["primary_zero_lock"]={"status":"PASS"}
+ff["projected_guides"] += [{"id":"13","residual_deg":1.68},{"id":"14","residual_deg":1.81}]
+qq["measurements"][13].update(residual_deg=2.098,before_deg=2.974)
+qq["measurements"][14].update(residual_deg=1.837,before_deg=3.92)
+qq["all_after"].update(p90_deg=1.554,max_deg=2.098)
+assert evaluate_visual_standard(ff,qq)["status"]=="PASS"
+bad=deepcopy(qq);bad["measurements"][13]["classification"]="CORROBORATED_VERTICAL_CANDIDATE"
+assert evaluate_visual_standard(ff,bad)["status"]=="HOLD"
+bad=deepcopy(qq);bad["measurements"][13]["before_deg"]=1.9
+assert evaluate_visual_standard(ff,bad)["status"]=="HOLD"
+bad=deepcopy(ff);bad["projected_guides"][-2]["residual_deg"]=.4
+assert evaluate_visual_standard(bad,qq)["status"]=="HOLD"
+bad=deepcopy(ff);bad["primary_zero_lock"]["status"]="HOLD"
+assert evaluate_visual_standard(bad,qq)["status"]=="HOLD"
+print("EXACT_LOCK_BOUNDED_UNCLASSIFIED_DIAGNOSTICS_PASS")
