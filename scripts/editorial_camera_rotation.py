@@ -34,7 +34,24 @@ def detect(image, white):
             if min(4,max(0,int(5*p[:,0].mean()/w)))!=band:continue
             candidates.append(p)
         local.extend(distinct_tracks(candidates,w,h)[:24])
-    return np.array(global_lines+local,float).reshape(-1,2,2)
+    # Independent edge-based proposals: recover fragmented low-contrast structures.
+    # Preserve all existing hypotheses; never classify a Hough line as architectural.
+    edges=cv2.Canny(gray,35,105,L2gradient=True)
+    extra=[]
+    for band in range(5):
+        lo=max(0,int((band/5-.06)*w));hi=min(w,int(((band+1)/5+.06)*w))
+        raw=cv2.HoughLinesP(edges[:,lo:hi].copy(),1,np.pi/720,threshold=25,
+                            minLineLength=max(20,int(.035*h)),maxLineGap=max(3,int(.012*h)))
+        candidates=[]
+        for p in ([] if raw is None else raw.reshape(-1,2,2)):
+            p=np.asarray(p,float)+[lo,0]
+            if p[1,1]<p[0,1]:p=p[::-1]
+            d=p[1]-p[0]
+            if d[1]<.035*h or abs(d[0])>.23*d[1]:continue
+            if min(4,max(0,int(5*p[:,0].mean()/w)))!=band:continue
+            candidates.append(p)
+        extra.extend(distinct_tracks(candidates,w,h)[:12])
+    return np.array(global_lines+local+extra,float).reshape(-1,2,2)
 
 def distinct_tracks(lines,w,h):
     tracks=[]
