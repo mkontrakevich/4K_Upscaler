@@ -872,6 +872,50 @@ def measure_output(image,mask,registry,H,white=None,excluded_ids=(),primary_ids=
         "missing_ids":[r["id"] for r in active if not r["redetected"]]}
 
 
+AUTO_ACCEPTANCE_POLICY="GEO001_VISUAL_STANDARD_V1"
+
+
+def evaluate_visual_standard(fit,qa):
+    """Owner-approved geometry quality envelope; never alter raw QA evidence."""
+    def finite_le(v,limit):
+        return isinstance(v,(int,float)) and math.isfinite(v) and 0<=v<=limit
+    def metrics(v,med,p90,maximum):
+        return bool(v and finite_le(v.get("median_deg"),med) and finite_le(v.get("p90_deg"),p90) and finite_le(v.get("max_deg"),maximum))
+    anchors=(fit.get("primary_pair") or {}).get("ids",[])
+    rows=qa.get("measurements") or []
+    active=[r for r in rows if r.get("vertical_qa") is True]
+    measured=[r for r in active if r.get("redetected") is True]
+    strong=[r for r in active if r.get("classification")=="CORROBORATED_VERTICAL_CANDIDATE"]
+    strong_measured=[r for r in strong if r.get("redetected") is True]
+    by_id={r.get("id"):r for r in measured}
+    projected={r.get("id"):r for r in fit.get("projected_guides",[])}
+    h=fit.get("horizon") or {};hq=qa.get("horizon") or {};ind=hq.get("independent_output") or {}
+    before=qa.get("all_before") or {};after=qa.get("all_after") or {}
+    checks={
+        "corroborated_anchors":fit.get("fit_basis")=="CORROBORATED" and len(anchors)==2 and len(set(anchors))==2 and all(
+            i in by_id and by_id[i].get("classification")=="CORROBORATED_VERTICAL_CANDIDATE"
+            and finite_le(by_id[i].get("residual_deg"),.45) and finite_le((projected.get(i) or {}).get("residual_deg"),.15) for i in anchors),
+        "independent_support":len(set(fit.get("independent_support_ids",[]))-set(anchors))>=6
+            and metrics(fit.get("independent_support_metrics"),.45,1.25,1.55)
+            and metrics(fit.get("corroborated_projected_metrics"),.45,1.25,1.55),
+        "measured_coverage":len(active)>=8 and len(strong_measured)>=8 and len(measured)>=.75*len(active)
+            and len(strong_measured)>=.75*len(strong) and len({r.get("band") for r in strong_measured})>=2,
+        "measured_angles":metrics(after,.45,1.25,1.55) and metrics(qa.get("corroborated_after"),.45,1.25,1.55)
+            and isinstance(before.get("median_deg"),(int,float)) and before["median_deg"]>0
+            and after["median_deg"]<=.20*before["median_deg"],
+        "horizon":h.get("status")=="AGREES" and isinstance(h.get("projected_line",{}).get("tilt_deg"),(float,int))
+            and finite_le(abs(h["projected_line"]["tilt_deg"]),.45)
+            and (hq.get("status")=="PASS" or (hq.get("status")=="HOLD" and ind.get("status")=="UNVERIFIED"
+                and ind.get("reason")=="MATCHED_FAMILY_INSUFFICIENT")),
+        "frozen_exclusions":set(qa.get("excluded_ids",[]))==set((fit.get("source_angle_filter") or {}).get("excluded_ids",[]))
+            and not (set(anchors)&set(qa.get("excluded_ids",[]))) and len({r.get("id") for r in rows})==len(rows),
+    }
+    return {"policy":AUTO_ACCEPTANCE_POLICY,"status":"PASS" if all(checks.values()) else "HOLD",
+            "checks":{k:bool(v) for k,v in checks.items()},
+            "output_horizon_independently_verified":hq.get("status")=="PASS",
+            "measurement_coverage":{"active":len(active),"measured":len(measured),"corroborated":len(strong),"corroborated_measured":len(strong_measured)}}
+
+
 def apply(rgb16,registry,focal_35mm,report=lambda *_:None):
     """One full-resolution warp from post-optics pixels; return diagnostic on HOLD."""
     h,w=rgb16.shape[:2]
@@ -921,7 +965,11 @@ def apply(rgb16,registry,focal_35mm,report=lambda *_:None):
     elif horizon.get("status")=="HOLD":
         horizon_qa={"policy":HORIZON_POLICY,"status":"HOLD","reason":"SOURCE_HORIZON_CONFLICT"}
     qa["horizon"]=horizon_qa
-    accepted=fit["model_gate"]=="PASS" and qa["status"]=="PASS" and horizon_qa["status"]!="HOLD" and changed>=.002
+    visual_standard=evaluate_visual_standard(fit,qa)
+    strict=fit["model_gate"]=="PASS" and qa["status"]=="PASS" and horizon_qa["status"]!="HOLD"
+    accepted=(strict or visual_standard["status"]=="PASS") and changed>=.002
+    proof["geometry_acceptance"]={**visual_standard,"decision":"AUTO_ACCEPTED" if accepted else "HOLD",
+        "basis":"STRICT_MEASURED_QA" if strict else AUTO_ACCEPTANCE_POLICY}
     proof.update(status="APPLIED" if accepted else "HOLD",reason=None if accepted else "GUIDE_QA_UNCONFIRMED",
         geometry_transform="AUTO_VERTICAL_PERSPECTIVE_CORRECTION",homography=M.tolist(),
         crop_zoom=1.,crop_area_fraction=0.,canvas_fit_scale=scale,invalid_border_fraction=blank,
@@ -959,6 +1007,7 @@ def run_guided(rgb16,primary,focal,report,archive):
         "selection":"SAFE_CANDIDATE" if accepted else "GUIDE_QA_UNCONFIRMED",
         "guide_registry":registry,"guide_fit":proof.get("guide_fit"),
         "guide_output_qa":proof.get("guide_output_qa"),
+        "geometry_acceptance":proof.get("geometry_acceptance"),
         "archive_status":"NO_TRANSFORMED_OUTPUT" if candidate is None else "NOT_CONFIGURED"}
     if candidate is not None:
         detail["transform"]={k:proof.get(k) for k in ("engine","geometry_transform","homography","canvas_review","operations","vertical_residual_after_deg","crop_area_fraction","invalid_border_fraction")}
