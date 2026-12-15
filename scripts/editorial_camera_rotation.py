@@ -17,7 +17,24 @@ def detect(image, white):
         if p[1,1]<p[0,1]:p=p[::-1]
         d=p[1]-p[0]
         if d[1]>=.065*h and abs(d[0])<=.23*d[1]:lines.append(p)
-    return np.array(sorted(lines,key=lambda p:p[1,1]-p[0,1],reverse=True)[:120],float).reshape(-1,2,2)
+    # Retain global evidence, then search overlapping native-pixel width bands.
+    # Shorter segments are additional hypotheses, never semantic exclusions.
+    global_lines=sorted(lines,key=lambda p:p[1,1]-p[0,1],reverse=True)[:120]
+    local=[]
+    for band in range(5):
+        lo=max(0,int((band/5-.06)*w));hi=min(w,int(((band+1)/5+.06)*w))
+        tile=gray[:,lo:hi].copy()
+        raw=cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD).detect(tile)[0]
+        candidates=[]
+        for p in ([] if raw is None else raw.reshape(-1,2,2)):
+            p=np.asarray(p,float)+[lo,0]
+            if p[1,1]<p[0,1]:p=p[::-1]
+            d=p[1]-p[0]
+            if d[1]<.035*h or abs(d[0])>.23*d[1]:continue
+            if min(4,max(0,int(5*p[:,0].mean()/w)))!=band:continue
+            candidates.append(p)
+        local.extend(distinct_tracks(candidates,w,h)[:24])
+    return np.array(global_lines+local,float).reshape(-1,2,2)
 
 def distinct_tracks(lines,w,h):
     tracks=[]
