@@ -150,10 +150,23 @@ def render_and_measure(small,white,H,mask,tracks):
     view=np.uint8(np.rint(np.clip(warped.astype(np.float32)/white*.96,0,1)**(1/2.2)*255));view[mask==0]=36
     gray=cv2.createCLAHE(clipLimit=2.,tileGridSize=(8,8)).apply(cv2.cvtColor(view,cv2.COLOR_RGB2GRAY))
     detected=cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD).detect(gray)[0]
-    found=np.empty((0,2,2)) if detected is None else detected.reshape(-1,2,2).astype(float)
+    lsd=np.empty((0,2,2)) if detected is None else detected.reshape(-1,2,2).astype(float)
+    # Detect independently on rendered pixels, never on projected source segments.
+    edges=cv2.Canny(gray,35,105,L2gradient=True)
+    hough=[]
+    for band in range(5):
+        lo=max(0,int((band/5-.06)*ww));hi=min(ww,int(((band+1)/5+.06)*ww))
+        raw=cv2.HoughLinesP(edges[:,lo:hi].copy(),1,np.pi/720,threshold=25,
+                            minLineLength=max(20,int(.035*hh)),maxLineGap=max(3,int(.012*hh)))
+        for p in ([] if raw is None else raw.reshape(-1,2,2)):
+            p=np.asarray(p,float)+[lo,0]
+            if min(4,max(0,int(5*p[:,0].mean()/ww)))==band:hough.append(p)
+    found=np.concatenate([lsd,np.asarray(hough,float).reshape(-1,2,2)])
+    methods=["LSD"]*len(lsd)+["HOUGH"]*len(hough)
     used=set();after=[];before=[]
     # Spatial overlap, not target angle, chooses matches on the output pixels.
     for t in tracks:
+        for key in ("redetected_deg","redetected_xyxy_norm","redetected_method"):t.pop(key,None)
         p=np.array(t["xyxy_norm"]).reshape(2,2)*[ww,hh];q=project(p[None],H)[0]
         d=q[1]-q[0];L=np.linalg.norm(d);u=d/max(L,1e-9);normal=np.array([-u[1],u[0]]);local=[]
         for j,v in enumerate(found):
@@ -168,6 +181,7 @@ def render_and_measure(small,white,H,mask,tracks):
             local.append((float(perp.mean()+.8*(1-min(overlap/L,1))),j,v))
         if local:
             _,j,v=min(local,key=lambda item:item[0]);used.add(j);t["redetected_deg"]=float(angles(v[None])[0])
+            t["redetected_method"]=methods[j]
             t["redetected_xyxy_norm"]=(v/[ww,hh]).ravel().tolist();before.append(t["before_deg"]);after.append(t["redetected_deg"])
     return view,before,after
 
