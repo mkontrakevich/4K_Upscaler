@@ -29,11 +29,21 @@ assert len(ev["holdout_bands"])>=4
 assert solve_registry(reg,None)[0] is None
 weak=build_registry({"STANDARD":observation(src)},w,h)
 assert solve_registry(weak,24.)[1]["model_gate"]=="HOLD"
-# A repeated nonvertical edge cannot be dropped simply because it disagrees.
+# A clearly inclined repeated edge is classified BEFORE rendering.
 bad=np.array([[[570.,80.],[640.,630.]]])
 mixed=build_registry({p:observation(np.concatenate([src,bad])) for p in PROFILES},w,h)
 H,ev=solve_registry(mixed,24.)
+assert H is not None and ev["model_gate"]=="PASS",ev
+assert len(ev["source_angle_filter"]["excluded_ids"])==1
+excluded=ev["source_angle_filter"]["excluded_ids"][0]
+assert next(x for x in mixed["guides"] if x["id"]==excluded)["before_deg"]>7.
+assert len(ev["independent_support_ids"])==13 and excluded not in ev["independent_support_ids"]
+# A moderately inconsistent line must not be discarded to make a result pass.
+ambiguous=np.array([[[570.,80.],[620.,630.]]])
+amb=build_registry({p:observation(np.concatenate([src,ambiguous])) for p in PROFILES},w,h)
+H,ev=solve_registry(amb,24.)
 assert H is not None and ev["model_gate"]=="HOLD",ev
+assert not ev["source_angle_filter"]["excluded_ids"],ev
 # Actual line pixels are generated from the same analytic tilted geometry.
 im=np.full((h,w,3),4000,np.uint16)
 for p in src:
