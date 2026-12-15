@@ -332,6 +332,64 @@ def estimate_horizon(p,K,w,h):
         "separation_deg":separation,"families":families}
 
 
+def measure_matched_horizon(output,source_families,H,K,w,h):
+    """Independently measured output edges, matched by position to frozen source families.
+
+    Predicted segments are correspondence hints only; vanishing directions are
+    refitted from redetected pixels. Never substitute projected source angles.
+    """
+    base={"policy":"SOURCE_MATCHED_HORIZON_V1","status":"UNVERIFIED",
+          "line_count":len(output),"semantic_verified":False}
+    if len(source_families)!=2:return {**base,"reason":"SOURCE_FAMILIES_MISSING"}
+    # Pixel-space distances normalized to the diagnostic preview resolution.
+    scale=min(1.,1800/max(w,h))
+    out=np.asarray(output,float).reshape(-1,2,2)
+    proposals=[]
+    groups=[]
+    for f,family in enumerate(source_families):
+        source=np.asarray(family["source_lines_norm"],float).reshape(-1,2,2)*[w,h]
+        predicted=_project(source,H)*scale
+        groups.append([])
+        for j,q in enumerate(predicted):
+            d=q[1]-q[0];L=np.linalg.norm(d)
+            if L<1e-9:continue
+            u=d/L;normal=np.array([-u[1],u[0]])
+            for i,v in enumerate(out*scale):
+                z=v-q[0];along=z@u
+                overlap=max(0.,min(float(along.max()),L)-max(float(along.min()),0.))
+                offset=float(np.max(np.abs(z@normal)))
+                if overlap<.45*min(L,np.linalg.norm(v[1]-v[0])) or offset>4.:continue
+                if overlap<.25*L:continue
+                proposals.append((offset,-overlap,f,j,i))
+    used_out=set();used_source=set()
+    for _,__,f,j,i in sorted(proposals):
+        if i in used_out or (f,j) in used_source:continue
+        used_out.add(i);used_source.add((f,j));groups[f].append(i)
+    fits=[];evidence=[]
+    for family,indices in zip(source_families,groups):
+        p=out[indices]
+        fitted=_horizontal_family(p,K,w,h)
+        item={"source_count":len(family["source_lines_norm"]),"matched_count":len(indices)}
+        if fitted is None:
+            evidence.append(item)
+            fits.append(None)
+            continue
+        d,keep=fitted
+        item.update(direction=d.tolist(),inlier_count=int(keep.sum()),
+                    residuals=_metrics(_vp_errors(p[keep],d,K)),
+                    output_lines_norm=(p[keep]/[w,h]).reshape(-1,4).tolist())
+        evidence.append(item);fits.append(d)
+    if any(v is None for v in fits):return {**base,"reason":"MATCHED_FAMILY_INSUFFICIENT","families":evidence}
+    a,b=fits
+    separation=math.degrees(math.acos(float(np.clip(abs(np.dot(a,b)),0,1))))
+    if separation<45:return {**base,"reason":"MATCHED_FAMILIES_TOO_CLOSE","separation_deg":separation,"families":evidence}
+    normal=np.cross(a,b);normal/=max(np.linalg.norm(normal),1e-12)
+    if normal[1]<0:normal=-normal
+    if _rotation(normal,K) is None:return {**base,"reason":"MATCHED_HORIZON_OUTSIDE_CAMERA_LIMITS","families":evidence}
+    return {**base,"status":"HYPOTHESIS","normal":normal.tolist(),
+            "separation_deg":separation,"families":evidence}
+
+
 def _horizon_line(normal,K):
     l=np.linalg.solve(K.T,np.asarray(normal,float))
     return l/max(np.linalg.norm(l[:2]),1e-12)
@@ -619,8 +677,11 @@ def apply(rgb16,registry,focal_35mm,report=lambda *_:None):
         observed={profile:analyze(candidate,valid_mask=mask,profile=profile) for profile in PROFILES[:2]}
         K=np.asarray(fit["intrinsics"],float)
         camera_out=(M@np.linalg.inv(np.asarray(fit["model_homography"],float)))@K
-        independently=estimate_horizon(_horizon_segments(observed,w,h),camera_out,w,h)
-        horizon_qa={"policy":HORIZON_POLICY,"status":"HOLD","independent_output":independently}
+        output_segments=_horizon_segments(observed,w,h)
+        independent_global=estimate_horizon(output_segments,camera_out,w,h)
+        independently=measure_matched_horizon(output_segments,horizon["independent_source"]["families"],M,camera_out,w,h)
+        horizon_qa={"policy":HORIZON_POLICY,"status":"HOLD","independent_output":independently,
+                    "global_output_observation":independent_global}
         if independently["status"]=="HYPOTHESIS":
             normal=np.asarray(independently["normal"],float)
             line=_horizon_geometry(_horizon_line(normal,camera_out),w,h)
