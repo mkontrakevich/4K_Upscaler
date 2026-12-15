@@ -29,12 +29,12 @@
 .guide-preview svg[hidden]{display:none}
 .guide-preview line{vector-effect:non-scaling-stroke;stroke-width:1.75;stroke-linecap:round;filter:drop-shadow(0 0 1px #111)}
 .guide-preview line[data-guide="unknown"]{stroke:#d4a36a;stroke-dasharray:4 3}
-.guide-preview line[data-guide="source"]{stroke:#74d4f0}
-.guide-preview line[data-guide="pass"]{stroke:#75ad90}
-.guide-preview line[data-guide="hold"]{stroke:#e4b46a}
+.guide-preview line[data-guide="source"]{stroke:#f4cb48}
+.guide-preview line[data-guide="pass"]{stroke:#f4cb48}
+.guide-preview line[data-guide="hold"]{stroke:#f05252}
 .guide-preview line[data-guide="horizon"]{stroke:#f3eefb;stroke-width:2.5;stroke-dasharray:9 4}
-.guide-preview line[data-guide="primary"]{stroke:#55e7ef;stroke-width:3.2}
-.guide-preview line[data-guide="inclined"]{stroke:#ffb15c;stroke-width:2.5;stroke-dasharray:6 3}
+.guide-preview line[data-guide="primary"]{stroke:#38d987;stroke-width:3.2}
+.guide-preview line[data-guide="inclined"]{stroke:#77818c;stroke-width:2.5;stroke-dasharray:6 3}
 #intake-experience-compare img{display:block;width:100%;height:auto;background:#292929}
 #intake-experience-compare figcaption{font-size:12px;margin:4px 0}
 #intake-experience-attempts,#intake-experience-history{display:grid;gap:6px;margin:8px 0}
@@ -308,6 +308,7 @@
         <p id="intake-experience-message" role="status" class="muted"></p>
         <div id="intake-experience-attempts"></div>
         <div id="intake-experience-compare" hidden>
+          <label style="display:flex;align-items:center;gap:8px;min-height:44px"><input type="checkbox" id="intake-guide-toggle" checked> Направляющие</label>
           <figure><figcaption>До коррекции · после оптики</figcaption><div class="guide-preview"><img id="intake-experience-reference" alt="Исходная геометрия после оптики"><svg id="intake-guide-source" viewBox="0 0 1000 1000" preserveAspectRatio="none" hidden aria-label="Исходные направляющие"></svg></div></figure>
           <figure id="intake-experience-candidate-figure"><figcaption id="intake-experience-caption">Кандидат</figcaption><div class="guide-preview"><img id="intake-experience-image" alt="Реальный диагностический кандидат"><svg id="intake-guide-result" viewBox="0 0 1000 1000" preserveAspectRatio="none" hidden aria-label="Повторно измеренные направляющие"></svg></div></figure>
         </div>
@@ -1416,8 +1417,9 @@ function drawGuideOverlay(id,items,source,horizon=null,primaryIds=[],excludedIds
   ["x1","y1","x2","y2"].forEach((k,i)=>line.setAttribute(k,String(p[i]*1000)));
   line.dataset.guide="horizon";svg.append(line);
  }
- if(svg.childElementCount)svg.removeAttribute("hidden");else svg.setAttribute("hidden","");
+ svg.hidden=!svg.childElementCount||!e("intake-guide-toggle").checked;
 }
+e("intake-guide-toggle").addEventListener("change",()=>{for(const id of ["intake-guide-source","intake-guide-result"]){const svg=e(id);svg.hidden=!svg.childElementCount||!e("intake-guide-toggle").checked;}});
 async function showExperienceCandidate(id,a,sourceOnly=false){
  const seq=++experienceRequest;
  clearExperienceImages();
@@ -1442,7 +1444,7 @@ async function showExperienceCandidate(id,a,sourceOnly=false){
   experienceSelected={id,attempt_number:a.attempt_number,preview_sha256:a.artifact.sha256};
   e("intake-experience-note").value="";
   e("intake-experience-feedback").hidden=false;
-  e("intake-experience-message").textContent=a.guide_registry?"Толстые голубые — две базовые вертикали; белый пунктир — горизонт. Оранжевый пунктир — исключённые наклонные кандидаты. Остальные линии служат проверкой, а не целью принудительного выравнивания. Статус горизонта указан в отчёте.":"Единая яркость предпросмотра; только геометрия. Изображения уменьшены для сравнения.";
+  e("intake-experience-message").textContent=a.guide_registry?"Зелёные — две базовые вертикали; жёлтые — контрольные; красные — превышение допуска; серые — исключённые. Белый пунктир — горизонт. Остальные линии служат проверкой, а не целью принудительного выравнивания. Статус горизонта указан в отчёте.":"Единая яркость предпросмотра; только геометрия. Изображения уменьшены для сравнения.";
  }catch(err){local.forEach(URL.revokeObjectURL);if(intakeId===id&&seq===experienceRequest)e("intake-experience-message").textContent=String(err.message||err);}
 }
 async function saveExperienceFeedback(){
