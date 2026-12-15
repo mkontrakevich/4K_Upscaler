@@ -212,6 +212,23 @@ async function proof(env,id,job){
          ap.guide_fit?.registry_sha256!==ap.guide_registry_sha256||
          ap.guide_fit?.target_orientation_deg!==90||
          ap.guide_fit?.model_gate!=="PASS"||
+         !Array.isArray(ap.guide_fit?.primary_pair?.ids)||ap.guide_fit.primary_pair.ids.length!==2||
+         new Set(ap.guide_fit.primary_pair.ids).size!==2||
+         !Array.isArray(ap.guide_fit?.independent_support_ids)||ap.guide_fit.independent_support_ids.length<6||
+         ap.guide_fit.independent_support_ids.some(id=>ap.guide_fit.primary_pair.ids.includes(id))||
+         ap.guide_fit?.horizon?.policy!=="INDEPENDENT_HORIZONTAL_VANISHING_FAMILIES_V1"||
+         !["AGREES","INFERRED_ONLY"].includes(ap.guide_fit.horizon.status)||
+         ap.guide_fit.horizon.other_perspective_lines_horizontalized!==false||
+         !Number.isFinite(ap.guide_fit.horizon.projected_line?.tilt_deg)||
+         Math.abs(ap.guide_fit.horizon.projected_line.tilt_deg)>.45||
+         (ap.guide_fit.horizon.status==="AGREES"&&(
+           ap.guide_output_qa?.horizon?.status!=="PASS"||
+           !Number.isFinite(ap.guide_output_qa.horizon.output_line?.tilt_deg)||
+           Math.abs(ap.guide_output_qa.horizon.output_line.tilt_deg)>.45||
+           !Number.isFinite(ap.guide_output_qa.horizon.residual_pitch_deg)||
+           ap.guide_output_qa.horizon.residual_pitch_deg>1.05
+         ))||
+         (ap.guide_fit.horizon.status==="INFERRED_ONLY"&&ap.guide_output_qa?.horizon?.status!=="UNVERIFIED")||
          ap.guide_output_qa?.source_registry_sha256!==ap.guide_registry_sha256||
          ap.guide_output_qa?.status!=="PASS"||
          ap.guide_output_qa?.method!=="INDEPENDENT_OUTPUT_LSD_SPATIAL_MATCH"||
