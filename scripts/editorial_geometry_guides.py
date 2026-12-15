@@ -458,6 +458,12 @@ def solve_registry(registry,focal_35mm):
     trial,horizon=horizon_constraint(pair,K,w,h,segments)
     evidence["horizon"]=horizon
     H,rotation=trial
+    # The transform authority is frozen before touching source pixels. Excluded
+    # oblique tracks are diagnostic-only, never an angle target or fit input.
+    evidence["transform_authority"]={"stage":"POST_OPTICS_PRE_WARP",
+        "vertical_anchor_ids":list(pair["ids"]),"excluded_inclined_ids":sorted(excluded),
+        "horizontal_authority":horizon["source"],"horizon_status":horizon["status"],
+        "individual_oblique_angles_used":False,"target_vertical_deg":90.,"target_horizon_deg":0.}
     before=_angles(p);after=_angles(_project(p,H))
     # Fit without one width band, then measure that held-out band.
     # This is not a semantic oracle, but guards against fitting only one side.
@@ -578,7 +584,7 @@ def measure_output(image,mask,registry,H,white=None,excluded_ids=(),primary_ids=
         "missing_ids":[r["id"] for r in active if not r["redetected"]]}
 
 
-def apply(rgb16,registry,focal_35mm):
+def apply(rgb16,registry,focal_35mm,report=lambda *_:None):
     """One full-resolution warp from post-optics pixels; return diagnostic on HOLD."""
     h,w=rgb16.shape[:2]
     H,fit=solve_registry(registry,focal_35mm)
@@ -594,6 +600,9 @@ def apply(rgb16,registry,focal_35mm):
     mask=cv2.warpPerspective(np.ones((h,w),np.uint8),M,(w,h),flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=0)
     blank=round(1-float(mask.mean()),8)
     if blank>.45:return None,{**proof,"reason":"GUIDE_FULL_EXTENT_BACKGROUND_LIMIT"}
+    # Announce transformation only after the source guides and excluded angles
+    # have been locked and the full-extent matrix has passed the canvas checks.
+    report("geometry_correction",55)
     candidate=cv2.warpPerspective(rgb16,M,(w,h),flags=cv2.INTER_LINEAR,borderMode=cv2.BORDER_CONSTANT,borderValue=(32768,32768,32768))
     candidate[mask==0]=32768
     source_small=cv2.resize(rgb16,(max(1,round(w*min(1.,1800/max(w,h)))),max(1,round(h*min(1.,1800/max(w,h))))),interpolation=cv2.INTER_AREA)
@@ -647,8 +656,7 @@ def run_guided(rgb16,primary,focal,report,archive):
     observations={profile:analyze(rgb16,profile=profile,include_local_guides=True) for profile in PROFILES}
     registry=build_registry(observations,w,h,rgb16=rgb16)
     registry["horizon_segments_norm"]=(_horizon_segments(observations,w,h)/[w,h]).reshape(-1,4).tolist()
-    report("geometry_correction",55)
-    candidate,proof=apply(rgb16,registry,focal)
+    candidate,proof=apply(rgb16,registry,focal,report=report)
     accepted=proof["status"]=="APPLIED"
     detail={"profile":"FIXED_GUIDES","attempt_number":1,
         "scene":(primary.get("scene") or {}).get("intent","UNKNOWN"),
