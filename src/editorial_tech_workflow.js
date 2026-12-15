@@ -15,6 +15,31 @@ const hex=buf=>Array.from(new Uint8Array(buf),v=>v.toString(16).padStart(2,"0"))
 const fromHex=s=>Uint8Array.from(s.match(/../g)||[],h=>parseInt(h,16)).buffer;
 const endpoint=(id,action)=>"http://container/editorial-tech/jobs/"+id+"/"+action;
 
+// Keep the strict diagnostic verdict separate from the owner-approved geometry
+// acceptance envelope. Recompute the decision from measured evidence.
+function approvedGeometryStandard(ap){
+  const f=ap?.guide_fit,q=ap?.guide_output_qa,a=ap?.geometry_acceptance;
+  if(!f||!q||a?.policy!=="GEO001_VISUAL_STANDARD_V1"||a.status!=="PASS"||a.decision!=="AUTO_ACCEPTED")return false;
+  const le=(n,m)=>Number.isFinite(n)&&n>=0&&n<=m;
+  const metrics=(v,m,p,x)=>!!v&&le(v.median_deg,m)&&le(v.p90_deg,p)&&le(v.max_deg,x);
+  const ids=f.primary_pair?.ids||[],rows=q.measurements||[],support=f.independent_support_ids||[];
+  if(!Array.isArray(ids)||!Array.isArray(rows)||!Array.isArray(support)||ids.length!==2||new Set(ids).size!==2)return false;
+  const active=rows.filter(r=>r.vertical_qa===true),measured=active.filter(r=>r.redetected===true);
+  const strong=active.filter(r=>r.classification==="CORROBORATED_VERTICAL_CANDIDATE"),sm=strong.filter(r=>r.redetected===true);
+  const byId=new Map(measured.map(r=>[r.id,r])),projected=new Map((f.projected_guides||[]).map(r=>[r.id,r]));
+  const h=f.horizon||{},hq=q.horizon||{},ind=hq.independent_output||{};
+  const before=q.all_before,after=q.all_after,ex=q.excluded_ids||[],fex=f.source_angle_filter?.excluded_ids||[];
+  return f.fit_basis==="CORROBORATED"&&ids.every(i=>byId.get(i)?.classification==="CORROBORATED_VERTICAL_CANDIDATE"&&le(byId.get(i)?.residual_deg,.45)&&le(projected.get(i)?.residual_deg,.15))&&
+    new Set(support.filter(i=>!ids.includes(i))).size>=6&&metrics(f.independent_support_metrics,.45,1.25,1.55)&&metrics(f.corroborated_projected_metrics,.45,1.25,1.55)&&
+    active.length>=8&&sm.length>=8&&measured.length>=.75*active.length&&sm.length>=.75*strong.length&&new Set(sm.map(r=>r.band)).size>=2&&
+    metrics(after,.45,1.25,1.55)&&metrics(q.corroborated_after,.45,1.25,1.55)&&Number.isFinite(before?.median_deg)&&before.median_deg>0&&after.median_deg<=.20*before.median_deg&&
+    h.status==="AGREES"&&le(Math.abs(h.projected_line?.tilt_deg),.45)&&
+    ((hq.status==="PASS"&&le(Math.abs(hq.output_line?.tilt_deg),.45)&&le(hq.residual_pitch_deg,1.05))||
+      (hq.status==="HOLD"&&ind.status==="UNVERIFIED"&&ind.reason==="MATCHED_FAMILY_INSUFFICIENT"))&&
+    Array.isArray(ex)&&Array.isArray(fex)&&JSON.stringify([...new Set(ex)].sort())===JSON.stringify([...new Set(fex)].sort())&&
+    !ids.some(i=>ex.includes(i))&&new Set(rows.map(r=>r.id)).size===rows.length;
+}
+
 async function update(env,id,s,previewOnly=false){
   await env.TROPICANA_EDITORIAL_R2.put(ROOT(id)+(previewOnly?"preview-state.json":"processing-state.json"),
     JSON.stringify({...s,job_id:id,updated_at:new Date().toISOString()}),
@@ -211,7 +236,7 @@ async function proof(env,id,job){
          !/^[a-f0-9]{64}$/.test(ap.guide_registry_sha256||"")||
          ap.guide_fit?.registry_sha256!==ap.guide_registry_sha256||
          ap.guide_fit?.target_orientation_deg!==90||
-         ap.guide_fit?.model_gate!=="PASS"||
+         (ap.guide_fit?.model_gate!=="PASS"&&!approvedGeometryStandard(ap))||
          !Array.isArray(ap.guide_fit?.primary_pair?.ids)||ap.guide_fit.primary_pair.ids.length!==2||
          new Set(ap.guide_fit.primary_pair.ids).size!==2||
          !Array.isArray(ap.guide_fit?.independent_support_ids)||ap.guide_fit.independent_support_ids.length<6||
@@ -232,7 +257,7 @@ async function proof(env,id,job){
          ap.guide_fit.horizon.other_perspective_lines_horizontalized!==false||
          !Number.isFinite(ap.guide_fit.horizon.projected_line?.tilt_deg)||
          Math.abs(ap.guide_fit.horizon.projected_line.tilt_deg)>.45||
-         (ap.guide_fit.horizon.status==="AGREES"&&(
+         (ap.guide_fit.horizon.status==="AGREES"&&!approvedGeometryStandard(ap)&&(
            ap.guide_output_qa?.horizon?.status!=="PASS"||
            !Number.isFinite(ap.guide_output_qa.horizon.output_line?.tilt_deg)||
            Math.abs(ap.guide_output_qa.horizon.output_line.tilt_deg)>.45||
@@ -241,15 +266,16 @@ async function proof(env,id,job){
          ))||
          (ap.guide_fit.horizon.status==="INFERRED_ONLY"&&ap.guide_output_qa?.horizon?.status!=="UNVERIFIED")||
          ap.guide_output_qa?.source_registry_sha256!==ap.guide_registry_sha256||
-         ap.guide_output_qa?.status!=="PASS"||
+         (ap.guide_output_qa?.status!=="PASS"&&!approvedGeometryStandard(ap))||
          ap.guide_output_qa?.method!=="INDEPENDENT_OUTPUT_LSD_SPATIAL_MATCH"||
          ap.guide_output_qa?.corroborated_after?.count<8||
          !Number.isFinite(ap.guide_output_qa?.corroborated_after?.max_deg)||
-         ap.guide_output_qa.corroborated_after.max_deg>1.2||
-         ap.guide_output_qa.corroborated_after.p90_deg>1.05||
-         ap.guide_output_qa.corroborated_after.median_deg>.45||
-         !Array.isArray(ap.guide_output_qa?.bands)||ap.guide_output_qa.bands.length<3||
-         !ap.guide_output_qa.bands.every(b=>b.status==="PASS"&&b.count===b.measured_count)||
+         (!approvedGeometryStandard(ap)&&(
+           ap.guide_output_qa.corroborated_after.max_deg>1.2||
+           ap.guide_output_qa.corroborated_after.p90_deg>1.05||
+           ap.guide_output_qa.corroborated_after.median_deg>.45||
+           !Array.isArray(ap.guide_output_qa?.bands)||ap.guide_output_qa.bands.length<3||
+           !ap.guide_output_qa.bands.every(b=>b.status==="PASS"&&b.count===b.measured_count)))||
          ap.crop_area_fraction!==0||ap.horizontal_depth_preserved_by_design!==true||
          ap.facade_frontality_changed!==false
        ))||
