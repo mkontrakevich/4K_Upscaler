@@ -387,6 +387,33 @@ def measure_matched_horizon(output,source_families,H,K,w,h,image=None,mask=None)
     for _,__,f,j,i in sorted(proposals):
         if i in used_out or (f,j) in used_source or any(same_edge(i,k) for k in used_out):continue
         used_out.add(i);used_source.add((f,j));groups[f].append(i)
+    # Global proposals can compete for one physical edge. A source line may
+    # therefore have proposals but still remain unmatched after assignment.
+    # Retry those lines at native resolution, with the original match gates
+    # and physical-edge uniqueness; do not lower family support thresholds.
+    base["post_assignment_recovery_count"]=0
+    if image is not None and mask is not None:
+        for f,family in enumerate(source_families):
+            source=np.asarray(family["source_lines_norm"],float).reshape(-1,2,2)*[w,h]
+            for j,q in enumerate(_project(source,H)*scale):
+                if (f,j) in used_source:continue
+                d=q[1]-q[0];L=np.linalg.norm(d)
+                if L<1e-9:continue
+                u=d/L;normal=np.array([-u[1],u[0]])
+                candidates=[]
+                for v in _local_output_segments(image,mask,q*[ww/(w*scale),hh/(h*scale)],(ww,hh),axis="horizontal"):
+                    full=v*[w/ww,h/hh]
+                    z=full*scale-q[0];along=z@u
+                    overlap=max(0.,min(float(along.max()),L)-max(float(along.min()),0.))
+                    offset=float(np.max(np.abs(z@normal)))
+                    if overlap<.45*min(L,np.linalg.norm(full[1]-full[0])*scale) or offset>4. or overlap<.25*L:continue
+                    i=len(out);out=np.concatenate([out,full[None]],axis=0)
+                    if any(same_edge(i,k) for k in used_out):continue
+                    candidates.append((offset,-overlap,i))
+                if not candidates:continue
+                _,__,i=min(candidates)
+                used_out.add(i);used_source.add((f,j));groups[f].append(i);local_ids.add(i)
+                base["post_assignment_recovery_count"]+=1
     base["local_recovery_count"]=len(used_out&local_ids)
     fits=[];evidence=[]
     for family,indices in zip(source_families,groups):
