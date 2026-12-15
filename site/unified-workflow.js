@@ -23,14 +23,36 @@ const tag=document.createElement("span");tag.id="studio-scene";tag.hidden=true;
 const detail=document.createElement("span");detail.id="studio-detail";detail.hidden=true;
 const meter=document.createElement("progress");meter.id="studio-progress";meter.max=100;meter.hidden=true;
 const percent=document.createElement("output");percent.id="studio-percent";percent.hidden=true;
-status.append(guide,tag,detail,meter,percent);
+const phases=document.createElement("section");phases.id="studio-phase-strip";phases.className="tech-phase-strip";phases.hidden=true;phases.setAttribute("aria-label","Этапы технической обработки");
+const phaseNodes=new Map();
+for(const [id,label] of [["optics","Оптика"],["geometry","Геометрия"],["photometry","Свет и цвет"],["canvas","Заполнение"]]){
+ const node=document.createElement("div");node.className="tech-phase";node.dataset.state="pending";
+ const track=document.createElement("span");track.className="tech-phase-track";
+ const title=document.createElement("strong");title.textContent=label;
+ const small=document.createElement("small");small.textContent="Ожидает";
+ node.append(track,title,small);phases.append(node);phaseNodes.set(id,{node,small});
+}
+const phaseNote=document.createElement("p");phaseNote.className="tech-phase-note";phases.append(phaseNote);
+status.append(guide,tag,detail,meter,percent,phases);
+function renderPhases(model){
+ phases.hidden=!(model?.visible===true&&Array.isArray(model.steps));
+ const allowed=["pending","active","done","review","hold","skipped"];
+ for(const [id,{node,small}] of phaseNodes){
+  const step=model?.steps?.find?.(s=>s.id===id);
+  node.dataset.state=allowed.includes(step?.state)?step.state:"pending";
+  small.textContent=typeof step?.status==="string"?step.status:"Ожидает";
+ }
+ phaseNote.textContent=typeof model?.note==="string"?model.note:"";
+ meter.dataset.quality=model?.steps?.some?.(s=>s.state==="hold"||s.state==="review")?"review":"normal";
+}
 const KEY="mg4k.unified.stage.v1";
 let importing=false,activeStage="tech",stage=0,scene=null,portrait=false,activeTechId="",sourceEpoch=0;
 const currentArtMatches=()=>!!activeTechId&&window.MG4KGetCurrentSource?.()===activeTechId;
 window.MG4KStudioSourceAllowed=id=>!!activeTechId&&id===activeTechId;
 function sceneLabel(type){const t=String(type||"").toLowerCase();return /portrait|портрет/.test(t)?"Портрет":/arch|interior|building/.test(t)?"Архитектура":/product|food|object/.test(t)?"Предметы":t?"Сцена":""}
-function updateStage(i,{message="",progress=null,indeterminate=false,guideText=null}={}){
+function updateStage(i,{message="",progress=null,indeterminate=false,guideText=null,phaseModel=null}={}){
  stage=i;
+ renderPhases(i<=1?phaseModel:null);
  nav.querySelectorAll(".workflow-step").forEach((el,j)=>{
   el.classList.toggle("ready",j<i);el.classList.toggle("active",j===i);
   if(j===i)el.setAttribute("aria-current","step");else el.removeAttribute("aria-current");
@@ -125,7 +147,7 @@ window.addEventListener("message",event=>{
  if(event.data?.type==="MG4K_TECH_STATE"){
   const d=event.data,id=String(d.jobId||"");
   if(id!==activeTechId){sourceEpoch++;activeTechId=id;importing=false;scene=null;portrait=false;showTech();}
-  if(activeStage==="tech"&&!importing)updateStage(id?1:0,{message:d.error||"",guideText:d.label||null,progress:typeof d.progress==="number"?d.progress:null,indeterminate:d.indeterminate===true});
+  if(activeStage==="tech"&&!importing)updateStage(id?1:0,{message:d.error||"",guideText:d.label||null,progress:typeof d.progress==="number"?d.progress:null,indeterminate:d.indeterminate===true,phaseModel:d.phaseModel||null});
  }
 });
 document.addEventListener("click",event=>{

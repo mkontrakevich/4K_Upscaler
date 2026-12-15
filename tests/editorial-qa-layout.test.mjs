@@ -287,3 +287,50 @@ test("geometry experience panel compares actual protected artifacts and does not
  assert.match(html,/local\.forEach\(URL\.revokeObjectURL\)/);
  assert.match(html,/Мастер не утверждён этой оценкой/);
 });
+
+
+test("four technical phases follow server stages, actual proof and separate acceptance",()=>{
+ const code=between("function renderTechnicalProgress(data){","function setIntake(data){");
+ const derive=new Script(code+";deriveTechPhases").runInNewContext({});
+ const states=m=>Array.from(m.steps,s=>s.state);
+ assert.deepEqual(states(derive({})),["pending","pending","pending","pending"]);
+ assert.equal(derive({}).visible,false);
+ assert.deepEqual(states(derive({job_id:"x",status:"PROCESSING",stage:"optics_correction"})),["active","pending","pending","pending"]);
+ let m=derive({job_id:"x",status:"PROCESSING",stage:"geometry_retry_2"});
+ assert.deepEqual(states(m),["review","active","pending","pending"]);
+ assert.equal(m.steps[1].status,"Попытка 3 из 3");
+ assert.deepEqual(states(derive({job_id:"x",status:"PROCESSING",stage:"photometric_correction"})),["review","review","active","pending"]);
+ assert.deepEqual(states(derive({job_id:"x",status:"FAILED",stage:"geometry_correction"})),["review","hold","pending","pending"]);
+ assert.deepEqual(states(derive({job_id:"x",status:"PROCESSING",stage:"requested_correction",technical_correction:{requested:true,categories:["exposure"]}})),["pending","pending","active","pending"]);
+ const rows=["optics","ca","vignette","verticals","perspective","exposure","color"].map(id=>({id,status:"APPLIED"}));
+ const base={job_id:"x",status:"AWAITING_HUMAN_QA",technical_master_ready:true,canvas_fill_available:true,processing_summary:{rows}};
+ m=derive(base);
+ assert.deepEqual(states(m),["done","review","done","pending"]);
+ assert.equal(m.steps[3].status,"После приёмки геометрии");
+ m=derive({...base,geometry_hold:true,processing_summary:{rows,quality:"GEOMETRY_REVIEW_REQUIRED"}});
+ assert.equal(m.steps[1].state,"hold");
+ assert.match(m.note,/100% обработки не означает приёмку/);
+ const confirmed={...base,approval:{decision:"APPROVED"}};
+ assert.deepEqual(states(derive(confirmed)),["done","done","done","pending"]);
+ m=derive({...confirmed,canvas_fill:{active:true,stage:"generation",progress:25}});
+ assert.equal(m.steps[3].state,"active");assert.equal(m.scope,"canvas");
+ assert.equal(derive({...confirmed,canvas_fill:{can_review:true}}).steps[3].state,"review");
+ assert.equal(derive({...confirmed,canvas_fill:{status:"FAILED"}}).steps[3].state,"hold");
+ assert.equal(derive({...confirmed,canvas_fill:{decision:"APPROVED",can_download:true}}).steps[3].state,"done");
+ assert.equal(derive({...confirmed,canvas_fill_available:false,processing_summary:{rows:[...rows,{id:"canvas",status:"NOT_APPLICABLE"}]}}).steps[3].state,"skipped");
+ assert.equal(derive({...confirmed,canvas_geometry_warning:true,canvas_fill:{decision:"APPROVED",can_download:true}}).steps[1].state,"hold");
+ assert.deepEqual(states(derive(confirmed,true)),["pending","pending","pending","pending"]);
+ const photoPreserved=rows.map(r=>["exposure","color"].includes(r.id)?{...r,status:"PRESERVED"}:r);
+ assert.equal(derive({...base,processing_summary:{rows:photoPreserved}}).steps[2].state,"skipped");
+});
+test("phase strip is mirrored by Studio and not duplicated inside embedded page",()=>{
+ const studio=readFileSync("site/unified-workflow.js","utf8");
+ const css=readFileSync("site/studio.css","utf8");
+ assert.match(html,/id="intake-phase-strip"/);
+ assert.match(html,/label,progress,phaseModel,indeterminate:/);
+ assert.match(studio,/phaseModel:d\.phaseModel\|\|null/);
+ assert.match(studio,/renderPhases\(i<=1\?phaseModel:null\)/);
+ assert.match(css,/\.mg4k-embedded #intake-phase-strip\{display:none!important\}/);
+ assert.match(css,/#studio-progress\{flex:1 1 100%;width:100%/);
+ assert.match(css,/prefers-reduced-motion:reduce/);
+});
