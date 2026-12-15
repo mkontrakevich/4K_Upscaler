@@ -18,6 +18,8 @@ on:
       - 'scripts/editorial_auto_perspective_analysis.py'
       - 'scripts/editorial_adaptive_geometry.py'
       - 'scripts/editorial_geometry_experience.py'
+      - 'scripts/editorial_geometry_guides.py'
+      - 'tests/editorial-geometry-guides.py'
       - 'src/editorial_geometry_experience.js'
       - 'scripts/editorial_plumb_line_guard.py'
       - 'tests/editorial-plumb-line.py'
@@ -138,6 +140,7 @@ jobs:
           python tests/editorial-auto-rework.py
           python tests/editorial-guided-geometry.py
           python tests/editorial-auto-scene-geometry.py
+          python tests/editorial-geometry-guides.py
           python tests/editorial-auto-roll.py
           python tests/editorial-auto-tech-master-v2.py
           python tests/editorial-plumb-line.py
