@@ -334,3 +334,43 @@ test("phase strip is mirrored by Studio and not duplicated inside embedded page"
  assert.match(css,/#studio-progress\{flex:1 1 100%;width:100%/);
  assert.match(css,/prefers-reduced-motion:reduce/);
 });
+
+
+test("continuous progress motion follows actual processing rather than numerical percent",()=>{
+ const code=between("function renderTechnicalProgress(data){","function setIntake(data){");
+ const nodes=new Map();const e=id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,value:0,textContent:"",dataset:{},removeAttribute(name){if(name==="value")delete this.value;}});return nodes.get(id)};
+ const messages=[];
+ const run=new Script("let reworkSubmitting=false;"+code+";({renderTechnicalProgress,setSubmitting:x=>reworkSubmitting=x})").runInNewContext({e,studioEmbedded:true,intakeId:"job",location:{origin:"https://example.test"},window:{parent:{postMessage:x=>messages.push(x)}}});
+ const draw=data=>run.renderTechnicalProgress({job_id:"job",...data});
+ for(const progress of [0,0,25,25,55,99]){
+  draw({status:"PROCESSING",stage:"technical_dispatch",progress});
+  assert.equal(e("intake-progress").dataset.motion,"active");
+  assert.equal(e("intake-progress").value,progress);
+  assert.equal(e("intake-live-percent").textContent,progress+"%");
+  assert.equal(messages.at(-1).animated,true);
+ }
+ draw({status:"PROCESSING",stage:"geometry_analysis"});
+ assert.equal(e("intake-progress").dataset.motion,"active");
+ assert.equal(messages.at(-1).indeterminate,true);
+ draw({status:"GEOMETRY_HOLD",technical_master_ready:true,geometry_hold:true,progress:100});
+ assert.equal(e("intake-progress").dataset.motion,"idle");
+ assert.equal(messages.at(-1).animated,false);
+ draw({status:"FAILED"});assert.equal(e("intake-progress").dataset.motion,"idle");
+ const base={status:"TECH_MASTER_APPROVED",technical_master_ready:true,approval:{decision:"APPROVED"},canvas_fill_available:true};
+ draw(base);assert.equal(e("intake-progress").dataset.motion,"idle");
+ draw({...base,canvas_fill:{active:true,stage:"generation",progress:0}});
+ assert.equal(e("intake-progress").dataset.motion,"active");
+ assert.equal(e("intake-live-percent").textContent,"0%");
+ draw({...base,canvas_fill:{can_review:true}});
+ assert.equal(e("intake-progress").dataset.motion,"idle");
+ draw({...base,canvas_fill:{status:"FAILED"}});
+ assert.equal(e("intake-progress").dataset.motion,"idle");
+ run.setSubmitting(true);draw(base);assert.equal(e("intake-progress").dataset.motion,"active");
+ const css=readFileSync("site/studio.css","utf8");
+ const studio=readFileSync("site/unified-workflow.js","utf8");
+ assert.match(css,/\[data-motion="active"\]/);
+ assert.match(css,/animation:tech-progress-sweep 1\.8s linear infinite/);
+ assert.match(css,/tech-progress-stripes/);
+ assert.match(studio,/animated:d\.animated===true/);
+ assert.match(studio,/meter\.dataset\.motion=/);
+});
