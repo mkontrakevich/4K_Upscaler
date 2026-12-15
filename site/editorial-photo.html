@@ -1464,13 +1464,15 @@ function renderTechnicalProgress(data){
  e("intake-live-action").textContent=label;
  out.textContent=progress===null?"":Math.round(progress)+"%";
  const phaseModel=deriveTechPhases(data,pending);
+ // The percentage is a measured milestone, while motion expresses actual work.
+ const animated=pending||(!failed&&!canvasFailed&&running&&!finished)||(!pending&&!canvasFailed&&canvas?.active===true);
  renderTechPhases(phaseModel);
  if(!visible){bar.value=0;bar.hidden=true;}
  else if((failed&&!draftComplete&&!data.canvas_geometry_warning||canvasFailed)&&!pending){bar.hidden=true;}
  else{bar.hidden=false;if(progress===null)bar.removeAttribute("value");else bar.value=progress;}
- if(bar.dataset)bar.dataset.quality=needsReview?"review":"normal";
+ if(bar.dataset){bar.dataset.quality=needsReview?"review":"normal";bar.dataset.motion=animated?"active":"idle";}
  bar.title="Завершённость этапов обработки, не оценка качества";
- if(studioEmbedded)window.parent.postMessage({type:"MG4K_TECH_STATE",jobId:data.job_id||intakeId,status:pending?"REWORK_SUBMITTING":data.status,stage:data.stage,revision:pending?revision+1:revision,label,progress,phaseModel,indeterminate:visible&&!failed&&!canvasFailed&&progress===null&&(!canvas||canvas.active===true)&&!(finished&&!canvas),canStart:data.can_start_processing===true,canApprove:data.can_approve===true,error:data.error?technicalFailureMessage(data.error):null},location.origin);
+ if(studioEmbedded)window.parent.postMessage({type:"MG4K_TECH_STATE",jobId:data.job_id||intakeId,status:pending?"REWORK_SUBMITTING":data.status,stage:data.stage,revision:pending?revision+1:revision,label,progress,phaseModel,animated,indeterminate:visible&&!failed&&!canvasFailed&&progress===null&&(!canvas||canvas.active===true)&&!(finished&&!canvas),canStart:data.can_start_processing===true,canApprove:data.can_approve===true,error:data.error?technicalFailureMessage(data.error):null},location.origin);
 }
 
 function deriveTechPhases(data,pending=false){
@@ -1727,7 +1729,7 @@ async function downloadTechnicalDiagnostics(){
 function clearIntakeBuffer(){
  resetExperience();
  renderTechPhases(deriveTechPhases({}));
- e("intake-progress").hidden=true;e("intake-live-stage").hidden=true;
+ e("intake-progress").hidden=true;e("intake-progress").dataset.motion="idle";e("intake-live-stage").hidden=true;
  if(intakePoll)clearInterval(intakePoll);intakePoll=null;
  intakeId="";reworkSubmitting=false;
  sourceUI={phase:"idle",filename:"",error:"",kind:""};renderSourceUI();
