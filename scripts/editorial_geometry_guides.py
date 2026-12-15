@@ -787,12 +787,26 @@ def measure_output(image,mask,registry,H,white=None,excluded_ids=(),primary_ids=
         d=q[1]-q[0];length=np.linalg.norm(d)
         if length<1e-9:continue
         u=d/length;normal=np.array([-u[1],u[0]])
-        options=[];near=[];search={"global_near":0,"local_segments":0,"local_near":0,"duplicate_rejected":0}
+        options=[];near=[];search={"global_near":0,"local_segments":0,"local_near":0,"duplicate_rejected":0,
+            "local_evidence":[],"local_rejections":{},"projected_query_norm":(q/[ww,hh]).ravel().tolist()}
         def inspect(i,v,local=False):
-            if i in used or any(_same_edge(v,found[j],ww,hh) for j in used):
-                search["duplicate_rejected"]+=1;return
             z=v-q[0];along=z@u;offset=np.abs(z@normal)
             overlap=max(0.,min(along.max(),length)-max(along.min(),0.))
+            # Record measured candidates independently of selection. The query
+            # is only a spatial hint, never a measured output segment.
+            owners=[j for j in sorted(used) if j==i or _same_edge(v,found[j],ww,hh)]
+            reason=("DUPLICATE" if owners else "INSUFFICIENT_OVERLAP" if overlap<max(5.,.08*length)
+                else "SPATIAL_OFFSET" if offset.max()>4 else "FRAGMENT_ONLY" if overlap<.45*length else "MATCH_ELIGIBLE")
+            if local:
+                counts=search["local_rejections"];counts[reason]=counts.get(reason,0)+1
+                if len(search["local_evidence"])<64:
+                    search["local_evidence"].append({"xyxy_norm":(v/[ww,hh]).ravel().tolist(),
+                        "reason":reason,"max_offset_preview_px":float(offset.max()),
+                        "overlap_fraction":float(overlap/length),
+                        "duplicate_owner_indices":owners,
+                        "measured_angle_deg":float(_angles(v[None])[0])})
+            if owners:
+                search["duplicate_rejected"]+=1;return
             if overlap<max(5.,.08*length) or offset.max()>4:return
             near.append((i,v));search["local_near" if local else "global_near"]+=1
             if overlap>=.45*length:
