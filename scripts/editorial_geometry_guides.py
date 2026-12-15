@@ -379,6 +379,47 @@ def horizon_constraint(pair,K,w,h,segments=None):
     return trial,result
 
 
+ANGLE_POLICY="SOURCE_VERTICAL_ANGLE_ENVELOPE_V1"
+ANGLE_MARGIN_DEG=1.5
+ANGLE_INCOMPATIBILITY_DEG=3.0
+
+
+def source_angle_filter(p,guides,pair,K):
+    """Classify before warping, using signed angles and the frozen VP.
+
+    A long, slanted line can be repeated across detectors without being a
+    physical vertical. Exclude only the clearly larger-angle family; keep
+    ambiguous or low-angle inconsistencies in the existing QA population.
+    This is geometric classification, not proof of structural semantics.
+    """
+    if not len(p):return {"policy":ANGLE_POLICY,"excluded_ids":[],"records":[]}
+    d=p[:,1]-p[:,0]
+    signed=np.degrees(np.arctan2(d[:,0],d[:,1]))
+    vp=np.asarray(pair["vanishing_direction_homogeneous"],float)
+    ray=vp[:2]-p.mean(axis=1)*vp[2]
+    # The sign of a homogeneous VP is arbitrary; orient all rays downward.
+    ray=np.where(ray[:,1:2]<0,-ray,ray)
+    expected=np.degrees(np.arctan2(ray[:,0],ray[:,1]))
+    diff=np.abs((signed-expected+90)%180-90)
+    base=float(np.max(np.abs(signed[pair["indices"]])))
+    records=[];excluded=[]
+    for i,guide in enumerate(guides):
+        limit=max(base,abs(float(expected[i])))+ANGLE_MARGIN_DEG
+        # Both tests are needed: strong perspective can make true verticals
+        # steep, but they still point toward the same vertical vanishing point.
+        reject=bool(i not in pair["indices"] and abs(signed[i])>limit
+                    and diff[i]>ANGLE_INCOMPATIBILITY_DEG)
+        if reject:excluded.append(guide["id"])
+        records.append({"id":guide["id"],"signed_angle_deg":float(signed[i]),
+            "expected_vertical_angle_deg":float(expected[i]),"angle_limit_deg":float(limit),
+            "deviation_from_vp_deg":float(diff[i]),
+            "role":"INCLINED_PLANE_HYPOTHESIS" if reject else "VERTICAL_CANDIDATE"})
+    return {"policy":ANGLE_POLICY,"stage":"POST_OPTICS_PRE_WARP","pair_ids":pair["ids"],
+        "anchor_absolute_max_deg":base,"margin_deg":ANGLE_MARGIN_DEG,
+        "incompatibility_deg":ANGLE_INCOMPATIBILITY_DEG,
+        "excluded_ids":excluded,"records":records,"semantic_verified":False}
+
+
 def solve_registry(registry,focal_35mm):
     w,h=registry["native_dimensions"]
     evidence={"policy":POLICY,"status":"HOLD","registry_sha256":registry["registry_sha256"],
@@ -403,6 +444,14 @@ def solve_registry(registry,focal_35mm):
     if trial is None:return None,{**evidence,"reason":"NO_DISTINCT_RELIABLE_PRIMARY_PAIR"}
     evidence["fit_basis"]=fit_basis
     evidence["primary_pair"]=pair
+    angle_filter=source_angle_filter(p,guides,pair,K)
+    evidence["source_angle_filter"]=angle_filter
+    excluded=set(angle_filter["excluded_ids"])
+    active=np.asarray([g["id"] not in excluded for g in guides],bool)
+    reliable=reliable&active
+    distributed=bool(reliable.sum()>=8 and len(set(bands[reliable]))>=3
+        and np.ptp(p[reliable].mean(axis=1)[:,0])>=.35*w)
+    evidence["vertical_corroborated_count"]=int(reliable.sum())
     evidence["distributed_corroboration"]=distributed
     segments=registry.get("horizon_segments_norm")
     segments=None if segments is None else np.asarray(segments,float).reshape(-1,2,2)*[w,h]
@@ -420,16 +469,17 @@ def solve_registry(registry,focal_35mm):
         held.append({"band":int(b),"count":int(test.sum()),"metrics":m,"status":"PASS" if m and m["max_deg"]<=MAX_RESIDUAL and m["p90_deg"]<=MAX_P90 else "UNVERIFIED" if m is None else "HOLD"})
     support=reliable.copy();support[pair["indices"]]=False
     support_metrics=_metrics(after[support])
-    strong=_metrics(after[reliable]);all_before=_metrics(before);all_after=_metrics(after)
+    strong=_metrics(after[reliable]);all_before=_metrics(before[active]);all_after=_metrics(after[active])
     evidence.update({"status":"MODEL_PROPOSED","focal_35mm":float(focal_35mm),
         "rotation_pitch_roll_deg":rotation,"intrinsics":K.tolist(),"model_homography":H.tolist(),
         "source_metrics":all_before,"projected_metrics":all_after,
         "corroborated_projected_metrics":strong,"holdout_bands":held,
         "independent_support_metrics":support_metrics,
         "independent_support_ids":[guides[i]["id"] for i in np.flatnonzero(support)],
-        "projected_guides":[{"id":g["id"],"residual_deg":float(e),"model_agreement":bool(e<=SUPPORT_TOLERANCE)} for g,e in zip(guides,after)]})
-    # No classification by outcome: all corroborated guides remain mandatory;
-    # every unclassified guide stays in the all-population tail check.
+        "projected_guides":[{"id":g["id"],"residual_deg":float(e),"model_agreement":bool(e<=SUPPORT_TOLERANCE),
+            "vertical_qa":g["id"] not in excluded} for g,e in zip(guides,after)]})
+    # The source angle ledger is frozen before rendering. All remaining
+    # corroborated and ambiguous candidates retain their existing QA limits.
     passed=(fit_basis=="CORROBORATED" and distributed and support_metrics is not None and support_metrics["count"]>=6
         and support_metrics["median_deg"]<=MAX_MEDIAN and support_metrics["p90_deg"]<=MAX_P90 and support_metrics["max_deg"]<=MAX_RESIDUAL
         and strong is not None and strong["median_deg"]<=MAX_MEDIAN and strong["p90_deg"]<=MAX_P90 and strong["max_deg"]<=MAX_RESIDUAL
@@ -457,7 +507,7 @@ def _canvas(H,w,h):
     return M,q,drift,float(s)
 
 
-def measure_output(image,mask,registry,H,white=None):
+def measure_output(image,mask,registry,H,white=None,excluded_ids=(),primary_ids=()):
     """Redetect real output lines, match by overlap without targeting 90°."""
     h,w=image.shape[:2];s=min(1.,1800/max(w,h));ww,hh=round(w*s),round(h*s)
     small=cv2.resize(image,(ww,hh),interpolation=cv2.INTER_AREA)
@@ -480,10 +530,10 @@ def measure_output(image,mask,registry,H,white=None):
                 if np.any(samples<0) or np.any(samples>=[ww,hh]) or not np.all(valid[samples[:,1],samples[:,0]]):continue
                 if any(_same_edge(v,q,ww,hh) for q in found):continue
                 found.append(v)
-    used=set();results=[]
+    used=set();results=[];excluded=set(excluded_ids);primary=set(primary_ids)
     # Give the frozen, corroborated guides priority when claiming a unique
     # redetected edge. Noncorroborated candidates cannot steal their matches.
-    for g in sorted(registry["guides"],key=lambda x:(x["classification"]!="CORROBORATED_VERTICAL_CANDIDATE",x["id"])):
+    for g in sorted(registry["guides"],key=lambda x:(x["id"] in excluded,x["id"] not in primary,x["classification"]!="CORROBORATED_VERTICAL_CANDIDATE",x["id"])):
         p=np.asarray(g["xyxy_norm"],float).reshape(2,2)*[w,h]
         q=_project(p[None],H)[0]*[ww/w,hh/h]
         d=q[1]-q[0];length=np.linalg.norm(d)
@@ -497,14 +547,16 @@ def measure_output(image,mask,registry,H,white=None):
             if overlap<.45*length or offset.max()>4:continue
             options.append((float(offset.mean()+.8*(1-min(overlap/length,1))),i,v))
         record={"id":g["id"],"band":g["band"],"before_deg":g["before_deg"],
-                "classification":g["classification"],"target_deg":TARGET,"redetected":False}
+                "classification":g["classification"],"target_deg":None if g["id"] in excluded else TARGET,
+                "vertical_qa":g["id"] not in excluded,"redetected":False}
         if options:
             _,i,v=min(options,key=lambda o:(o[0],o[1]));used.add(i)
             record.update(redetected=True,residual_deg=float(_angles(v[None])[0]),
                           xyxy_norm=(v/[ww,hh]).ravel().tolist())
         results.append(record)
-    strong=[r for r in results if r["classification"]=="CORROBORATED_VERTICAL_CANDIDATE"]
-    measured=[r for r in results if r["redetected"]];strong_measured=[r for r in strong if r["redetected"]]
+    active=[r for r in results if r["vertical_qa"]]
+    strong=[r for r in active if r["classification"]=="CORROBORATED_VERTICAL_CANDIDATE"]
+    measured=[r for r in active if r["redetected"]];strong_measured=[r for r in strong if r["redetected"]]
     all_before=_metrics([r["before_deg"] for r in measured]);all_after=_metrics([r["residual_deg"] for r in measured])
     strong_after=_metrics([r["residual_deg"] for r in strong_measured])
     bands=[]
@@ -516,12 +568,14 @@ def measure_output(image,mask,registry,H,white=None):
     passed=bool(strong_after and len(strong_measured)==len(strong) and len(strong)>=8 and len(bands)>=3
         and all(b["status"]=="PASS" for b in bands) and strong_after["median_deg"]<=MAX_MEDIAN
         and strong_after["p90_deg"]<=MAX_P90 and strong_after["max_deg"]<=MAX_RESIDUAL
-        and len(measured)>=.80*len(results) and all_before and all_after
+        and len(measured)>=.80*len(active) and all_before and all_after
         and all_after["p90_deg"]<=all_before["p90_deg"]+.15 and all_after["median_deg"]<=all_before["median_deg"]*.70)
     return {"status":"PASS" if passed else "HOLD","method":"INDEPENDENT_OUTPUT_LSD_SPATIAL_MATCH",
         "source_registry_sha256":registry["registry_sha256"],"measurements":results,
         "all_before":all_before,"all_after":all_after,"corroborated_after":strong_after,"bands":bands,
-        "redetected_count":len(measured),"missing_ids":[r["id"] for r in results if not r["redetected"]]}
+        "redetected_count":len(measured),"excluded_ids":sorted(excluded),
+        "excluded_redetected_count":sum(r["redetected"] for r in results if not r["vertical_qa"]),
+        "missing_ids":[r["id"] for r in active if not r["redetected"]]}
 
 
 def apply(rgb16,registry,focal_35mm):
@@ -544,7 +598,8 @@ def apply(rgb16,registry,focal_35mm):
     candidate[mask==0]=32768
     source_small=cv2.resize(rgb16,(max(1,round(w*min(1.,1800/max(w,h)))),max(1,round(h*min(1.,1800/max(w,h))))),interpolation=cv2.INTER_AREA)
     white=max(float(np.percentile(source_small,99.5)),1.)
-    qa=measure_output(candidate,mask,registry,M,white=white)
+    qa=measure_output(candidate,mask,registry,M,white=white,
+        excluded_ids=fit["source_angle_filter"]["excluded_ids"],primary_ids=fit["primary_pair"]["ids"])
     changed=sum(float(np.abs(candidate[y:y+128].astype(np.int32)-rgb16[y:y+128].astype(np.int32)).sum(dtype=np.float64)) for y in range(0,h,128))/(rgb16.size*65535.)
     # Re-detect the horizon independently on actual output pixels, excluding fill.
     horizon=fit.get("horizon") or {}
