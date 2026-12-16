@@ -10,7 +10,10 @@ const MAX_RAW_SOURCE=90*1024*1024;
 const MAX_UPLOADS_PER_SESSION=5;
 const uploadSessionLimit=()=>j({error:"upload_session_limit",limit:MAX_UPLOADS_PER_SESSION,message:"Достигнут лимит загрузок текущей сессии. Ранее загруженные задания сохранены."},429);
 const RAW_EXTENSIONS=new Set(["arw","dng","nef","nrw","cr2","cr3","raf","orf","rw2","pef","srw","3fr","iiq","x3f"]);
-const RASTER_EXTENSIONS=new Set(["jpg","jpeg","png","webp"]);
+const RASTER_EXTENSIONS=new Set(["jpg","jpeg","png","webp","heic","heif"]);
+const HEIF_EXTENSIONS=new Set(["heic","heif"]);
+const MAX_HEIF_SOURCE=32*1024*1024;
+const heifMime=ext=>ext==="heif"?"image/heif":"image/heic";
 const SUPPORTED_SOURCE_EXTENSIONS=new Set([...RAW_EXTENSIONS,...RASTER_EXTENSIONS]);
 const MODEL="google/gemini-3.1-flash-image";
 const AUDIT_MODEL="google/gemini-3-flash-preview";
@@ -273,7 +276,8 @@ export async function editorialApi(request,env,url,authorizeSession){
   const ext=sourceExt(filename);
   if(!SUPPORTED_SOURCE_EXTENSIONS.has(ext))return j({error:"unsupported_source_extension",extension:ext},415);
   const isRaw=RAW_EXTENSIONS.has(ext);
-  const max=isRaw?MAX_RAW_SOURCE:MAX_SOURCE;
+  const isHeif=HEIF_EXTENSIONS.has(ext);
+  const max=isRaw?MAX_RAW_SOURCE:isHeif?MAX_HEIF_SOURCE:MAX_SOURCE;
   const expectedSize=Number(resource.size||0);
   if(!Number.isSafeInteger(expectedSize)||expectedSize<10000||expectedSize>max)
     return j({error:"source_size_invalid",max_bytes:max,size:expectedSize},413);
@@ -295,7 +299,7 @@ export async function editorialApi(request,env,url,authorizeSession){
   if(received!==expectedSize)return j({error:"public_file_size_changed",expected:expectedSize,received},409);
 
   const mime=isRaw?"application/x-camera-raw":
-    (ext==="png"?"image/png":ext==="webp"?"image/webp":"image/jpeg");
+    (isHeif?heifMime(ext):ext==="png"?"image/png":ext==="webp"?"image/webp":"image/jpeg");
   const sourceKey=PROJECT+"/editorial-inbox/"+session.id+"/"+crypto.randomUUID()+"."+ext;
   const sourceSha=/^[a-f0-9]{64}$/i.test(String(resource.sha256||""))?
     String(resource.sha256).toLowerCase():null;
@@ -326,7 +330,7 @@ export async function editorialApi(request,env,url,authorizeSession){
   });
 
   let preview_started=false,preview_error=null;
-  if(isRaw&&env.TROPICANA_TECH_WORKFLOW){
+  if((isRaw||isHeif)&&env.TROPICANA_TECH_WORKFLOW){
     try{
       await env.TROPICANA_TECH_WORKFLOW.create({
         id:crypto.randomUUID(),params:{job_id:intake.job_id,preview_only:true}
@@ -340,7 +344,7 @@ export async function editorialApi(request,env,url,authorizeSession){
     ok:true,source:"YANDEX_PUBLIC_LINK",job_id:intake.job_id,job_token:intake.job_token,
     filename,source_kind:isRaw?"CAMERA_RAW":"RASTER",sha256:sha,bytes:expectedSize,
     status:"AWAITING_TECH_PROCESSING",stage:"source_stored",
-    source_preview_started:preview_started,source_preview_ready:!isRaw,
+    source_preview_started:preview_started,source_preview_ready:!(isRaw||isHeif),
     source_preview_error:preview_error,technical_processing_started:false,
     message:"Оригинал сохранён. Нажмите «Создать TECH MASTER».",generation_started:false
   },201);
@@ -443,19 +447,35 @@ export async function editorialApi(request,env,url,authorizeSession){
   if(Number(ipCount||0)>=5||Number(globalCount||0)>=30)return j({error:"editorial_upload_hourly_limit"},429);
   let form;try{form=await request.formData()}catch{return j({error:"invalid_form"},400)}
   const file=form.get("file");
-  if(!file||typeof file.arrayBuffer!=="function"||file.size<10000||file.size>MAX_SOURCE)return j({error:"image_required_max_8mb"},400);
-  if(!["image/jpeg","image/png","image/webp"].includes(String(file.type)))return j({error:"unsupported_image_type"},415);
+  if(!file||typeof file.arrayBuffer!=="function"||file.size<10000)return j({error:"image_required_max_8mb"},400);
+  const ext=sourceExt(file.name);
+  const isHeif=HEIF_EXTENSIONS.has(ext)||["image/heic","image/heif"].includes(String(file.type).toLowerCase());
+  if(file.size>(isHeif?MAX_HEIF_SOURCE:MAX_SOURCE))return j({error:isHeif?"heif_required_max_32mb":"image_required_max_8mb"},413);
+  const mime=isHeif?(HEIF_EXTENSIONS.has(ext)?heifMime(ext):String(file.type).toLowerCase()):String(file.type);
+  if(!isHeif&&!["image/jpeg","image/png","image/webp"].includes(mime))return j({error:"unsupported_image_type"},415);
   const bytes=await file.arrayBuffer();const sha=await sha256(bytes);
-  const key=PROJECT+"/editorial-inbox/"+session.id+"/"+crypto.randomUUID()+"."+(file.type==="image/png"?"png":file.type==="image/webp"?"webp":"jpg");
-  await env.TROPICANA_EDITORIAL_R2.put(key,bytes,{httpMetadata:{contentType:file.type},customMetadata:{sha256:sha,project:PROJECT,frame:FRAME}});
+  if(isHeif){
+    const header=new Uint8Array(bytes,0,Math.min(64,bytes.byteLength));
+    const signature=new TextDecoder("ascii").decode(header);
+    if(signature.slice(4,8)!=="ftyp"||!/(heic|heix|hevc|hevx|heim|heis|hevm|hevs|mif1|msf1)/.test(signature.slice(8))||/^(avif|avis)$/.test(signature.slice(8,12)))return j({error:"invalid_heif_signature"},415);
+  }
+  const key=PROJECT+"/editorial-inbox/"+session.id+"/"+crypto.randomUUID()+"."+(isHeif?(mime==="image/heif"?"heif":"heic"):mime==="image/png"?"png":mime==="image/webp"?"webp":"jpg");
+  await env.TROPICANA_EDITORIAL_R2.put(key,bytes,{httpMetadata:{contentType:mime},customMetadata:{sha256:sha,project:PROJECT,frame:FRAME,original_name:String(file.name||"source")}});
   await env.SESSION_STATE_R7.put(limitKey,String(usage+1),{expirationTtl:3600});
   await Promise.all([env.SESSION_STATE_R7.put(ipKey,String(Number(ipCount||0)+1),{expirationTtl:7200}),env.SESSION_STATE_R7.put(globalKey,String(Number(globalCount||0)+1),{expirationTtl:7200})]);
-  const intake=await createEditorialIntakeJob(env,session,{filename:file.name,mime:file.type,source_key:key,source_sha256:sha,bytes:bytes.byteLength});
+  const intake=await createEditorialIntakeJob(env,session,{filename:file.name,mime,source_key:key,source_sha256:sha,bytes:bytes.byteLength});
+  let preview_started=false,preview_error=null;
+  if(isHeif){
+    try{if(!env.TROPICANA_TECH_WORKFLOW)throw Error("heif_preview_workflow_not_configured");
+      await env.TROPICANA_TECH_WORKFLOW.create({id:crypto.randomUUID(),params:{job_id:intake.job_id,preview_only:true}});preview_started=true;
+    }catch(error){preview_error=String(error?.message||error).slice(0,180);
+      await env.TROPICANA_EDITORIAL_R2.put("tropicana-park/editorial-jobs/"+intake.job_id+"/preview-state.json",JSON.stringify({status:"FAILED",stage:"heif_preview_dispatch_failed",error:preview_error}),{httpMetadata:{contentType:"application/json"}});}
+  }
   // Raster pixels can be previewed immediately. Do not launch correction on upload.
   return j({ok:true,project:PROJECT,frame:"NEW_UPLOAD",job_id:intake.job_id,job_token:intake.job_token,
     status:"AWAITING_TECH_PROCESSING",stage:"source_stored",progress:null,
     source_key:key,sha256:sha,bytes:bytes.byteLength,filename:file.name,
-    source_preview_ready:true,technical_processing_started:false,
+    source_preview_ready:!isHeif,source_preview_started:preview_started,source_preview_error:preview_error,technical_processing_started:false,
     message:"Оригинал сохранён, превью доступно. Нажмите «Анализировать и исправить», чтобы продолжить.",
     generation_started:false},201);
  }

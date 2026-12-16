@@ -407,7 +407,7 @@ body:has(#intake-tech-details[hidden]) #tech-control-panel:not(:has(#source-uplo
 
       <div class="computer-upload">
         <div class="fields">
-          <input id="file" type="file" accept="image/jpeg,image/png,image/webp,.arw,.dng,.nef,.nrw,.cr2,.cr3,.raf,.orf,.rw2,.pef,.srw,.3fr,.iiq,.x3f">
+          <input id="file" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif,.arw,.dng,.nef,.nrw,.cr2,.cr3,.raf,.orf,.rw2,.pef,.srw,.3fr,.iiq,.x3f">
           <button id="upload" class="btn mutebtn" type="button" hidden>Повторить загрузку</button>
         </div>
       </div>
@@ -1089,7 +1089,7 @@ function updateRawStages(data){
  }
  const previewText=data.source_preview_ready?
    (intakeStagePreviewFor===data.job_id?"Оригинал доступен; анализ запускается только кнопкой.":"Загружаю превью оригинала…"):
-   data.source_preview_status==="FAILED"?"Превью RAW не удалось подготовить; коррекция заблокирована.":
+   data.source_preview_status==="FAILED"?"Превью исходника не удалось подготовить; коррекция заблокирована.":
    "Ожидайте превью исходного RAW. Анализ ещё не выполнялся.";
  e("intake-process-notice").textContent=data.can_start_processing?previewText:
    data.technical_master_ready?"Техническая обработка закончена; выполните QA.":
@@ -2751,12 +2751,13 @@ async function importYandexSelection(){
 
 async function upload(){
  if(sourceUploadBusy||intakeBusy||canvasFillBusy)return;
- const file=e("file").files[0];if(!file)throw Error("Выберите RAW, JPG, PNG или WEBP");
- const ext=fileExt(file),isRaw=RAW_EXTENSIONS.has(ext);
+ const file=e("file").files[0];if(!file)throw Error("Выберите RAW, JPG, PNG, WEBP, HEIC или HEIF");
+ const ext=fileExt(file),isRaw=RAW_EXTENSIONS.has(ext),isHeif=["heic","heif"].includes(ext)||["image/heic","image/heif"].includes(String(file.type).toLowerCase());
  if(isRaw&&file.size>90*1024*1024)throw Error("RAW больше 90 MiB");
- if(!isRaw&&file.size>8*1024*1024)throw Error("Растровый источник больше 8 МБ");
+ if(isHeif&&file.size>32*1024*1024)throw Error("HEIC/HEIF больше 32 МиБ");
+ if(!isRaw&&!isHeif&&file.size>8*1024*1024)throw Error("Растровый источник больше 8 МБ");
  beginNewSource();sourceUploadBusy=true;localUploadProgress("Подготовка файла");setSourceUI("uploading",{filename:file.name,kind:"local"});e("file").disabled=true;e("upload").disabled=true;e("yandex-import").disabled=true;
- if(!isRaw&&file.type.startsWith("image/")){
+ if(!isRaw&&!isHeif&&file.type.startsWith("image/")){
    localSourceStageURL=URL.createObjectURL(file);e("intake-source-image").src=localSourceStageURL;
    e("intake-source-stage").hidden=false;e("intake-source-caption").textContent="Локальное превью · загружается оригинал.";
  }
@@ -2788,11 +2789,11 @@ async function upload(){
  if(!/^[a-f0-9-]{36}$/i.test(data.job_id)||!/^[a-f0-9]{64}$/.test(data.job_token||""))throw Error("Сервер не подтвердил сохранение оригинала");
  persistJobToken(data.job_id,data.job_token);activateIntake(data.job_id);setSourceUI("stored",{filename:file.name});e("file").value="";
  if(sourceURL)URL.revokeObjectURL(sourceURL);
- if(!isRaw){
+ if(!isRaw&&!isHeif){
    sourceURL=URL.createObjectURL(file);e("source").src=sourceURL;e("source").classList.add("ready");e("source-label").hidden=true;
  }else{
    sourceURL=null;e("source").removeAttribute("src");e("source").classList.remove("ready");e("source-label").hidden=false;
-   e("source-label").textContent="RAW загружен · превью подготавливается без технической коррекции";
+   e("source-label").textContent=(isHeif?"HEIC/HEIF":"RAW")+" загружен · превью подготавливается без технической коррекции";
  }
  }catch(err){setSourceUI("error",{filename:file.name,kind:"local",error:String(err.message||err)});e("intake-source-caption").textContent="Локальное превью · файл не загружен.";throw err;}
  finally{sourceUploadBusy=false;e("local-upload-live").hidden=true;e("file").disabled=false;e("upload").disabled=false;e("yandex-import").disabled=!yandexSelected;renderSourceUI();}

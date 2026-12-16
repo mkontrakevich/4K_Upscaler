@@ -56,8 +56,17 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
     if sha(source) != expected_sha.lower():
         raise ValueError("source_sha256_mismatch")
     report("source_decode", 25)
-    encoded = np.fromfile(source, dtype=np.uint8)
-    raster = cv2.imdecode(encoded, cv2.IMREAD_UNCHANGED)
+    from editorial_heif_decode import is_heif, decode_heif
+    heif_source=is_heif(source)
+    heif_bits=None
+    if heif_source:
+        heif_rgb,heif_bits=decode_heif(source)
+        raster=heif_rgb[:,:,::-1].copy()
+        import pillow_heif
+        pillow_heif.register_heif_opener()
+    else:
+        encoded = np.fromfile(source, dtype=np.uint8)
+        raster = cv2.imdecode(encoded, cv2.IMREAD_UNCHANGED)
     source_kind = "RASTER"
     raw_decoder = None
     raw_camera_wb = None
@@ -81,9 +90,9 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
             rgb = raster[:, :, 2::-1].copy()
         else:
             raise ValueError("unsupported_image_channels")
-        signal_bits = 16 if rgb.dtype == np.uint16 else 8
+        signal_bits = heif_bits if heif_source else (16 if rgb.dtype == np.uint16 else 8)
         # No HDR, virtual exposures, tone recovery, resampling or new details.
-        rgb16 = rgb if signal_bits == 16 else rgb.astype(np.uint16) * np.uint16(257)
+        rgb16 = rgb if rgb.dtype == np.uint16 else rgb.astype(np.uint16) * np.uint16(257)
     else:
         # RAW path: one deterministic LibRaw development, camera WB, no auto
         # brightness, no exposure fusion and no virtual exposures.
@@ -390,12 +399,13 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         "source_kind": source_kind,
         "source_metadata": source_metadata,
         "source_signal_bits": signal_bits,
+        "source_decoder": "pillow-heif/libheif" if heif_source else ("rawpy/LibRaw" if source_kind=="CAMERA_RAW" else "OpenCV"),
         "master_bit_depth": 16,
         "master_container_note": (
             "camera RAW developed once by rawpy/LibRaw into 16-bit linear sRGB; no HDR, no virtual exposures"
             if source_kind == "CAMERA_RAW" else
             "8-bit source expanded into uint16 container; no additional sensor precision"
-            if signal_bits == 8 else "16-bit raster values retained"
+            if signal_bits == 8 else (f"{signal_bits}-bit HEIF signal retained in uint16 container" if heif_source else "16-bit raster values retained")
         ),
         "raw_decoder": raw_decoder,
         "raw_camera_white_balance": raw_camera_wb,

@@ -33,12 +33,15 @@ async function fixture(raw=false){
  const session={id:"raw-owner-1"};
  const bytes=new Uint8Array(25000);bytes.set([1,2,3,4]);
  const sha=SHA(await HASH(bytes));
- const key="tropicana-park/editorial-inbox/raw-owner-1/test."+ (raw?"arw":"png");
+ const heif=raw==="heic"||raw==="heif";
+ const ext=heif?raw:raw?"arw":"png";
+ const mime=heif?"image/"+ext:raw?"application/x-camera-raw":"image/png";
+ const key="tropicana-park/editorial-inbox/raw-owner-1/test."+ext;
  await r2.put(key,bytes,{sha256:await HASH(bytes),
-    httpMetadata:{contentType:raw?"application/octet-stream":"image/png"},
+    httpMetadata:{contentType:heif?mime:raw?"application/octet-stream":"image/png"},
     customMetadata:{sha256:sha}});
  const job=await createEditorialIntakeJob(env,session,
-   {filename:"test."+(raw?"arw":"png"),mime:raw?"application/x-camera-raw":"image/png",
+   {filename:"test."+ext,mime,
     source_key:key,source_sha256:sha,bytes:bytes.length});
  const call=async(path,method="GET",body={},allowed=true)=>{
    const url=new URL("https://editorial.test"+path+"?job="+job.job_id);
@@ -132,7 +135,9 @@ test("upload routes do not dispatch a technical Workflow implicitly",()=>{
  const raster=s.slice(s.indexOf('if(path==="/api/editorial/upload"'),s.indexOf('if(path==="/api/editorial/view"'));
  assert.match(raw,/preview_only:true/);
  assert.doesNotMatch(raw,/params:\{job_id:intake\.job_id\}\}/);
- assert.doesNotMatch(raster,/TROPICANA_TECH_WORKFLOW\.create/);
+ assert.match(raster,/if\(isHeif\)/);
+ assert.match(raster,/preview_only:true/);
+ assert.doesNotMatch(raster,/params:\{job_id:intake\.job_id\}\}/);
  assert.match(raw,/technical_processing_started:false/);
  assert.match(raster,/technical_processing_started:false/);
 });
@@ -165,4 +170,28 @@ test("producer-side QA stage cannot override receiver-side integrity HOLD",async
  assert.equal(state.can_approve,false);
  assert.equal(state.can_handoff,false);
  assert.match(state.message,/HOLD/);
+});
+
+test("HEIC and HEIF original bytes survive preview and technical workflow dispatch",async()=>{
+ for(const ext of ["heic","heif"]){
+  const x=await fixture(ext);
+  let st=await (await x.call("/api/editorial/job/status")).json();
+  assert.equal(st.source_preview_ready,false);
+  assert.equal((await x.call("/api/editorial/job/process","POST")).status,409);
+  const preview=new Uint8Array(14000);preview.set([255,216,255]);
+  const digest=await HASH(preview),digestHex=SHA(digest);
+  const prefix="tropicana-park/editorial-jobs/"+x.job.job_id+"/";
+  await x.r2.put(prefix+"preview/source-preview.jpg",preview,{sha256:digest,httpMetadata:{contentType:"image/jpeg"},customMetadata:{sha256:digestHex,source_sha256:x.sha}});
+  await x.r2.put(prefix+"preview-state.json",JSON.stringify({status:"READY",source_sha256:x.sha,preview_sha256:digestHex,preview_bytes:preview.length}));
+  st=await (await x.call("/api/editorial/job/status")).json();
+  assert.equal(st.source_preview_ready,true);
+  const r=await x.call("/api/editorial/job/source");
+  assert.equal(r.status,200);
+  assert.equal(r.headers.get("x-mg4k-source-representation"),"HEIF_PRIMARY_PREVIEW_UNCORRECTED");
+  assert.equal(r.headers.get("x-mg4k-original-source-sha256"),x.sha);
+  assert.equal((await x.call("/api/editorial/job/process","POST")).status,202);
+  assert.equal(x.started.length,1);
+  assert.equal(x.started[0].params.preview_only,undefined);
+  assert.deepEqual(x.r2.map.get(x.job.source_key).bytes,x.bytes);
+ }
 });

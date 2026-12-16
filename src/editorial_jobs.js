@@ -11,6 +11,7 @@ const key = (id,name) => ROOT+id+"/"+name;
 const SHA = /^[0-9a-f]{64}$/;
 const DEFECT_TYPES=Object.freeze(["geometry","exposure","color","detail","materials","other"]);
 const MAX_UPLOAD=8*1024*1024;
+const isHeifMime=mime=>["image/heic","image/heif"].includes(mime);
 
 const LOCKS = Object.freeze({geometry:"HARD",perspective:"HARD",composition:"HARD",architecture:"HARD",materials:"HARD",identity:"HARD",source:"IMMUTABLE",hdr:"PROHIBITED",generation:"HUMAN_QA_FIRST"});
 const hash = async bytes => [...new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))].map(v=>v.toString(16).padStart(2,"0")).join("");
@@ -275,7 +276,7 @@ async function verifiedTech(env,job) {
         autoPerspective?"AUTO_VERTICAL_PERSPECTIVE_CORRECTION":
         autoRoll?"AUTO_CAMERA_ROLL_CORRECTION":
         autoOptics?"AUTO_LENS_PROFILE_CORRECTION":"IDENTITY_NO_CORRECTION")||
-     ![8,16].includes(q.source_signal_bits)||
+     ![8,10,12,16].includes(q.source_signal_bits)||
      !Number.isInteger(q.width)||q.width<320||
      !Number.isInteger(q.height)||q.height<320||
      q.master_bit_depth!==16||
@@ -341,11 +342,13 @@ async function availability(env,job) {
   const autoHold=!!(job.correction_plan&&processing?.status==="HOLD");
   const revision=await revisionLink(env,job.job_id);
   const isRaw=job.mime==="application/x-camera-raw";
-  const previewStateObject=isRaw?await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"preview-state.json")):null;
+  const needsPreview=isRaw||isHeifMime(job.mime);
+  const previewJobId=isHeifMime(job.mime)?(job.root_job_id||job.job_id):job.job_id;
+  const previewStateObject=needsPreview?await env.TROPICANA_EDITORIAL_R2.get(key(previewJobId,"preview-state.json")):null;
   let previewState=null;
   if(previewStateObject){try{previewState=await previewStateObject.json()}catch{}}
-  const previewHead=isRaw?await env.TROPICANA_EDITORIAL_R2.head(key(job.job_id,"preview/source-preview.jpg")):null;
-  const previewReady=!isRaw||!!(previewState?.status==="READY"&&
+  const previewHead=needsPreview?await env.TROPICANA_EDITORIAL_R2.head(key(previewJobId,"preview/source-preview.jpg")):null;
+  const previewReady=!needsPreview||!!(previewState?.status==="READY"&&
     previewState.source_sha256===job.source_sha256&&
     previewHead&&previewHead.size===previewState.preview_bytes&&
     previewHead.httpMetadata?.contentType==="image/jpeg"&&
@@ -419,7 +422,7 @@ function sourceVerification(job,a){
   const q=a.q,checks=q?.qa_checks||{};
   // This is a truthful record of automated checks, NOT an approval of photo quality.
   const shaOK=checks.SOURCE_SHA256==="PASS"&&q?.source_sha256===job.source_sha256;
-  const rasterOK=shaOK&&[8,16].includes(q?.source_signal_bits)&&
+  const rasterOK=shaOK&&[8,10,12,16].includes(q?.source_signal_bits)&&
     Number.isInteger(q?.width)&&Number.isInteger(q?.height)&&
     q.width>=320&&q.height>=320;
   const autoLevelled=rasterOK&&checks.AUTO_GEOMETRY_CORRECTED==="PASS";
@@ -660,7 +663,7 @@ function state(job,a) {
     }:null,
     status,stage:a.q?"technical_qa_ready":qaIntegrityHold?"technical_qa_integrity_hold":a.processing?.stage||job.stage,
     source_preview_ready:a.previewReady||!!(a.q&&a.q.source_kind==="CAMERA_RAW"),
-    source_preview_status:job.mime==="application/x-camera-raw"?
+    source_preview_status:(job.mime==="application/x-camera-raw"||isHeifMime(job.mime))?
       (a.previewState?.status||"PREPARING"):"READY",
     can_start_processing:!a.q&&!a.d&&!a.processing&&
       job.status==="AWAITING_TECH_PROCESSING"&&a.previewReady,
@@ -982,7 +985,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     const record=await env.TROPICANA_EDITORIAL_R2.get(key(id,"scene-intelligence.json"));
     const scene=record?await record.json():null;
     out.scene_intelligence=scene?.source_sha256===job.source_sha256?sceneForStatus(scene):null;
-    out.scene_vision_available=!!env.OPENROUTER_API_KEY&&["image/jpeg","image/png","image/webp"].includes(job.mime)&&job.source_bytes<=MAX_UPLOAD;
+    out.scene_vision_available=!!env.OPENROUTER_API_KEY&&((["image/jpeg","image/png","image/webp"].includes(job.mime)&&job.source_bytes<=MAX_UPLOAD)||(isHeifMime(job.mime)&&a.previewReady));
     return json(out);
   }
   if(path==="/api/editorial/job/diagnostics"&&method==="GET"){
@@ -1069,6 +1072,12 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       generation_started:false,source_preserved:true},202);
   }
   if(path==="/api/editorial/job/source"&&method==="GET"){
+    if(isHeifMime(job.mime)){
+      if(!a.previewReady)return json({error:"HEIF_source_preview_not_ready",status:a.previewState?.status||"PREPARING"},409);
+      const preview=await env.TROPICANA_EDITORIAL_R2.get(key(job.root_job_id||id,"preview/source-preview.jpg"));
+      if(!preview||preview.size!==a.previewState?.preview_bytes||preview.httpMetadata?.contentType!=="image/jpeg"||preview.customMetadata?.sha256!==a.previewState?.preview_sha256||!preview.checksums?.sha256||hex(preview.checksums.sha256)!==a.previewState.preview_sha256)return json({error:"HEIF_source_preview_integrity_HOLD"},409);
+      return new Response(preview.body,{headers:{"content-type":"image/jpeg","cache-control":"private,no-store","x-content-type-options":"nosniff","x-mg4k-source-representation":"HEIF_PRIMARY_PREVIEW_UNCORRECTED","x-mg4k-original-source-sha256":job.source_sha256}});
+    }
     if(job.mime==="application/x-camera-raw" || a.q?.source_kind==="CAMERA_RAW"){
       // Preview-only extraction is available BEFORE technical master and QA.
       const completed=!!a.q?.source_preview_sha256;

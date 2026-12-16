@@ -25,6 +25,7 @@ COPY . /app
 
 # Verify the packaged OCR weights and real inference before a new image can ship.
 RUN python /app/marins_text_vision.py
+RUN python /app/tests/editorial-heif-decode.py
 
 RUN python -m py_compile \
       /app/v8_safe_appearance.py \
