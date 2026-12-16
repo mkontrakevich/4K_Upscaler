@@ -101,7 +101,7 @@ test("TECH MASTER UI accepts RAW but keeps explicit human QA",()=>{
   for(const token of [
     ".arw,.dng,.nef,.nrw,.cr2,.cr3,.raf,.orf,.rw2,.pef,.srw,.3fr,.iiq,.x3f",
     "RAW больше 90 MiB",
-    'fetch(base+"/upload-raw"',
+    'sendLocalUpload(base+"/upload-raw"',
     "Проверяю SHA-256 RAW",
     "LibRaw",
     "Хроматические аберрации",
