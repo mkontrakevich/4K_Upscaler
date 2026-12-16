@@ -151,7 +151,8 @@ export async function geometryExperienceStatus(env,job){
   selected_residual_deg:r.attempts.find(a=>a.attempt_number===r.selected_attempt)?.residual_deg??null,
   note:d?.note||null}));
  if(!record&&!previous.length)return null;
- return {current:record,previous,feedback,
+ const candidate_reviews=(await Promise.all((record?.attempts||[]).map(a=>readCandidateReview(env,job,a.attempt_number)))).filter(Boolean);
+ return {current:record,previous,feedback,candidate_reviews,
   comparison_warning:previous.some(p=>p.decision==="APPROVED")&&record&&["UNCONFIRMED","PARTIAL"].includes(record.status)?
    "PREVIOUS_APPROVED_CURRENT_UNCONFIRMED":null};
 }
@@ -165,6 +166,39 @@ export async function geometryExperiencePreview(env,job,n){
  return headValid(o,job,n,a)?o:null;
 }
 
+
+// Visual decisions concern exact archived previews, not a TIFF which may
+// contain different pixels. The operator can accept any real candidate.
+function reviewKey(job,n){return root(job.job_id)+"diagnostics/geometry-candidate-review/"+n+".json";}
+export async function readCandidateReview(env,job,n){
+ if(!Number.isInteger(n)||n<1||n>3)return null;
+ const o=await env.TROPICANA_EDITORIAL_R2.get(reviewKey(job,n));if(!o||o.size>8192)return null;
+ const bytes=await o.arrayBuffer(),digest=hex(await crypto.subtle.digest("SHA-256",bytes));
+ if(!o.checksums?.sha256||hex(o.checksums.sha256)!==digest||o.customMetadata?.sha256!==digest)return null;
+ let event;try{event=JSON.parse(new TextDecoder().decode(bytes))}catch{return null}
+ if(event?.policy!=="OPERATOR_GEOMETRY_ACCEPTANCE_V1"||event.job_id!==job.job_id||
+   event.source_sha256!==job.source_sha256||event.attempt_number!==n||event.decision!=="ACCEPTED"||
+   !shaOK(event.preview_sha256))return null;
+ const r=await readRecord(env,job),a=r?.attempts.find(t=>t.attempt_number===n);
+ return a?.artifact_available&&a.artifact?.sha256===event.preview_sha256?event:null;
+}
+export async function acceptGeometryCandidate(env,job,input){
+ const n=input?.attempt_number;
+ if(!Number.isInteger(n)||n<1||n>3||!shaOK(input?.preview_sha256))return null;
+ const r=await readRecord(env,job),a=r?.attempts.find(t=>t.attempt_number===n);
+ if(!a?.artifact_available||a.artifact?.sha256!==input.preview_sha256||!await geometryExperiencePreview(env,job,n))return null;
+ const existing=await readCandidateReview(env,job,n);if(existing)return existing;
+ const note=typeof input.note==="string"?input.note.trim():"";
+ if(note.length>1000)return null;
+ const event={policy:"OPERATOR_GEOMETRY_ACCEPTANCE_V1",decision:"ACCEPTED",job_id:job.job_id,
+   source_sha256:job.source_sha256,attempt_number:n,preview_sha256:a.artifact.sha256,
+   solver_selection:a.selection||null,system_selected:a.selected_for_output===true,
+   note,at:new Date().toISOString(),effect:"GEOMETRY_PREVIEW_ACCEPTED_NOT_TIFF_APPROVAL"};
+ const bytes=new TextEncoder().encode(JSON.stringify(event)),digest=await crypto.subtle.digest("SHA-256",bytes);
+ await env.TROPICANA_EDITORIAL_R2.put(reviewKey(job,n),bytes,{...jsonOptions,sha256:digest,
+   customMetadata:{sha256:hex(digest),source_sha256:job.source_sha256,job_id:job.job_id}});
+ return await readCandidateReview(env,job,n);
+}
 
 export async function recordGeometryExperienceFeedback(env,job,input){
  const n=input?.attempt_number;
