@@ -144,6 +144,37 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
                 "human_visual_QA":"PENDING"
             }
 
+    # Persist actual pixel checkpoints before entering the next stage.
+    # Atomic manifests bind each display preview to the original and the job.
+    def stage_preview(stage, pixels, evidence):
+        try:
+            out.mkdir(parents=True, exist_ok=True)
+            h,w=pixels.shape[:2]
+            scale=min(1.,1800/max(h,w))
+            view=cv2.resize(pixels,(max(1,round(w*scale)),max(1,round(h*scale))),interpolation=cv2.INTER_AREA)
+            f=view.astype(np.float32)/65535.
+            if source_kind=="CAMERA_RAW":
+                samples=f[f>0]
+                white=max(float(np.percentile(samples,99.5)) if samples.size else 1.,1/65535)
+                f=np.power(np.clip(f/white*.96,0,1),1/2.2)
+            ok,buf=cv2.imencode(".jpg",np.uint8(np.rint(np.clip(f,0,1)*255))[:,:,::-1],[cv2.IMWRITE_JPEG_QUALITY,90])
+            if not ok: return
+            data=buf.tobytes()
+            if len(data)>8*1024*1024: return
+            import hashlib
+            name="stage-"+stage
+            img=out/(name+".jpg")
+            tmp=img.with_suffix(".tmp");tmp.write_bytes(data);tmp.replace(img)
+            meta={"policy":"TECH_STAGE_PREVIEW_V1","job_id":job_id,"source_sha256":expected_sha.lower(),
+                  "stage":stage,"sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data),
+                  "operation_status":(evidence or {}).get("status","UNVERIFIED"),"preview_only":True}
+            target=out/(name+".json")
+            tmp=target.with_suffix(".tmp");tmp.write_text(json.dumps(meta),encoding="utf-8");tmp.replace(target)
+        except Exception:
+            pass
+
+    if correction_plan is None or automatic_front:
+        stage_preview("optics",rgb16,auto_optics)
     report("geometry_analysis", 45)
     # Geometry analysis is always based on the pixels that will enter geometry.
     try:
@@ -254,6 +285,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
                 "generative_processing":False, "human_visual_QA":"PENDING"
             }
 
+        stage_preview("geometry",rgb16,auto_perspective)
         report("photometric_correction", 70)
         try:
             from editorial_auto_photometry import apply as auto_photo
@@ -277,6 +309,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         else:
             from editorial_deterministic_correction import correct
         rgb16, correction = correct(rgb16, payload)
+    stage_preview("photometry",rgb16,auto_photometry or correction)
     # Re-detect actual output lines after all spatial operations. Exclude the
     # neutral canvas polygon so the padding edge never becomes evidence.
     final_plumb={"policy":"PLUMB_LINE_GUARD_V1","status":"UNVERIFIED","reason":"NO_FINAL_LINE_EVIDENCE"}
