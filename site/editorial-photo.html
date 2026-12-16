@@ -1453,6 +1453,7 @@ async function loadExperience(){
     const q=a.independent_primary_track_QA;
     experienceLine(row,"Первичные опоры: "+q.tracks+(Number.isFinite(q.median_before_deg)?" · "+q.median_before_deg.toFixed(2)+"° → "+q.median_after_deg.toFixed(2)+"°":"")+" · "+(q.passed?"проверка пройдена":"проверка не пройдена"));
    }
+   if(a.geometry_acceptance?.decision==="AUTO_ACCEPTED")experienceLine(row,"Геометрия принята автоматически по утверждённому стандарту. Детальные проверки ниже — диагностические.");
    if(a.guide_registry){
     const reg=a.guide_registry,fit=a.guide_fit||{},qa=a.guide_output_qa||{};
     experienceLine(row,"Зафиксировано направляющих: "+reg.count+" · повторно обнаружено: "+(qa.redetected_count??0)+" · цель: 90°");
@@ -1477,6 +1478,8 @@ async function loadExperience(){
    const row=document.createElement("div");row.className="geometry-experience-row";
    const title=document.createElement("strong");title.textContent="Предыдущий опыт · V"+p.revision_num+" · "+String(p.captured_at||"").slice(0,10);row.append(title);
    experienceLine(row,[experienceNames[p.selected_profile]||p.selected_profile||"",p.decision==="APPROVED"?"Утверждено":p.decision==="REWORK_REQUESTED"?"На доработку":"Без утверждения",p.status||"",p.note||""].filter(Boolean).join(" · "));
+   for(const review of p.candidate_reviews||[])experienceLine(row,"Вариант "+review.attempt_number+" · принят пользователем"+(review.note?" · "+review.note:""));
+   if(p.job_id&&p.candidate_reviews?.length){const button=document.createElement("button");button.className="btn mutebtn";button.type="button";button.textContent="Открыть принятую версию V"+p.revision_num;button.addEventListener("click",()=>{const token=jobToken(intakeId);if(token&&!jobToken(p.job_id))persistJobToken(p.job_id,token);activateIntake(p.job_id);});row.append(button);}
    e("intake-experience-history").append(row);
   }
   for(const feedback of history?.feedback||[])experienceLine(e("intake-experience-feedback-history"),"Попытка "+feedback.attempt_number+" · "+({REFERENCE_GOOD:"Удачный пример",REJECTED:"Отклонено",UNCERTAIN:"Нужна проверка"}[feedback.assessment]||feedback.assessment)+" · "+feedback.note);
@@ -1588,14 +1591,15 @@ async function reworkAcceptedResult(candidate=false){
  if(!id||intakeBusy||candidate&&(!a||a.id!==id)||!candidate&&!intakeState?.can_rework_accepted_master)return;
  const payload=candidate?{attempt_number:a.attempt_number,preview_sha256:a.preview_sha256,note:e("intake-experience-note").value.trim()}:{master_sha256:intakeProof?.master_sha256,note:"Повторный анализ принятой версии"};
  intakeBusy=true;updateIntakeActions();if(candidate)renderCandidateReview();
+ let failure="";
  try{
   const res=await fetch(base+"/job/accepted-rework?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify(payload)});
   const data=await res.json();if(!res.ok||!data.job_id)throw Error(data.error||"Доработка не создана");
   if(intakeId!==id)return;
   if(token)persistJobToken(data.job_id,token);
   activateIntake(data.job_id,data.revision_num);
- }catch(err){if(intakeId===id)e(candidate?"intake-candidate-review-state":"intake-message").textContent=String(err.message||err);}
- finally{intakeBusy=false;updateIntakeActions();if(experienceSelected)renderCandidateReview();}
+ }catch(err){failure=String(err.message||err);}
+ finally{intakeBusy=false;updateIntakeActions();if(experienceSelected)renderCandidateReview();if(failure&&intakeId===id)e(candidate?"intake-candidate-review-state":"intake-message").textContent="Доработка не запущена: "+failure;}
 }
 async function saveExperienceFeedback(){
  const a=experienceSelected;if(!a||a.id!==intakeId)return;
