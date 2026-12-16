@@ -1576,3 +1576,30 @@ test("explicit visual approval of verified TIFF unlocks canvas but retains autom
  h.env.TROPICANA_TECH_WORKFLOW={create:async()=>({})};h.env.OPENROUTER_API_KEY="test";
  assert.equal((await h.call(ep("canvas-fill"),"POST",{master_sha256:sha,paid_confirmed:true})).status,202);
 });
+
+
+test("guide camera rotation proof is recognized by the job reader and can proceed to canvas",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ const root="tropicana-park/editorial-jobs/"+job.job_id+"/",k=root+"technical/qa.json";
+ const q=await (await h.r2.get(k)).json(),ids=Array.from({length:8},(_,i)=>"guide-"+i),registry="a".repeat(64);
+ const metrics={count:8,median_deg:.15,p90_deg:.25,max_deg:.3};
+ q.geometry="AUTO_VERTICAL_PERSPECTIVE_CORRECTION";
+ q.qa_checks.GEOMETRY_UNCHANGED="NOT_APPLICABLE";q.qa_checks.GEOMETRY_TRANSFORM_EVIDENCED="PASS";q.qa_checks.AUTO_VERTICAL_PERSPECTIVE_CORRECTED="PASS";
+ q.auto_vertical_perspective_correction={engine:"GUIDE_CAMERA_ROTATION_V1",status:"APPLIED",geometry_transform:"AUTO_VERTICAL_PERSPECTIVE_CORRECTION",
+ HDR_applied:false,generative_processing:false,guide_policy:"FIXED_GEOMETRY_GUIDES_V1",guide_registry_sha256:registry,
+ horizontal_depth_preserved_by_design:true,facade_frontality_changed:false,
+ homography:[[.9,0,10],[0,.9,10],[0,0,1]],crop_area_fraction:0,invalid_border_fraction:.1,max_corner_drift_fraction:.05,vertical_residual_after_deg:.15,changed_mean_absolute_fraction:.04,
+ operations:[{op:"GUIDE_CAMERA_ROTATION"}],canvas_policy_version:3,canvas_review:{status:"BACKGROUND_FILLED",source_extent_preserved:true,source_crop_fraction:0,valid_mask_sha256:"d".repeat(64),blank_pixels_excluded_from_geometry_QA:true,generative_fill:false,background_fraction:.1,background_rgb16:[32768,32768,32768],projected_source_corners_norm:[[.01,.01],[.99,.01],[.99,.99],[.01,.99]]},
+ guide_fit:{registry_sha256:registry,target_orientation_deg:90,model_gate:"HOLD",fit_basis:"CORROBORATED",primary_pair:{ids:ids.slice(0,2)},independent_support_ids:ids.slice(2),independent_support_metrics:metrics,corroborated_projected_metrics:metrics,projected_guides:ids.map(id=>({id,residual_deg:.1})),source_angle_filter:{policy:"SOURCE_VERTICAL_ANGLE_ENVELOPE_V1",stage:"POST_OPTICS_PRE_WARP",excluded_ids:[],records:ids.map(id=>({id,signed_angle_deg:3,expected_vertical_angle_deg:3,angle_limit_deg:10,deviation_from_vp_deg:0,role:"VERTICAL_CANDIDATE"}))},horizon:{policy:"INDEPENDENT_HORIZONTAL_VANISHING_FAMILIES_V1",status:"AGREES",other_perspective_lines_horizontalized:false,projected_line:{tilt_deg:.1}}},
+ guide_output_qa:{source_registry_sha256:registry,status:"HOLD",method:"INDEPENDENT_OUTPUT_LSD_SPATIAL_MATCH",excluded_ids:[],all_before:{median_deg:3},all_after:metrics,corroborated_after:metrics,measurements:ids.map((id,i)=>({id,vertical_qa:true,redetected:true,classification:"CORROBORATED_VERTICAL_CANDIDATE",residual_deg:.15,before_deg:3,band:i%3})),horizon:{status:"HOLD",independent_output:{status:"UNVERIFIED",reason:"MATCHED_FAMILY_INSUFFICIENT"}}},geometry_acceptance:{policy:"GEO001_VISUAL_STANDARD_V1",status:"PASS",decision:"AUTO_ACCEPTED"}};
+ await h.r2.put(k,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});
+ const ep=x=>"/api/editorial/job/"+x+"?job="+job.job_id;
+ let st=await (await h.call(ep("status"))).json();
+ assert.equal(st.technical_master_ready,true);assert.equal(st.can_approve,true);
+ assert.equal((await h.call(ep("decision"),"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS})).status,200);
+ st=await (await h.call(ep("status"))).json();assert.equal(st.can_canvas_fill,true);assert.equal(st.revision_num,1);
+ assert.equal(await h.r2.get(root+"rework/revision.json"),null);
+ q.auto_vertical_perspective_correction.guide_fit.registry_sha256="b".repeat(64);
+ await h.r2.put(k,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});
+ st=await (await h.call(ep("status"))).json();assert.equal(st.technical_master_ready,false);
+});

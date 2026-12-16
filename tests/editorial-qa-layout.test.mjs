@@ -493,3 +493,13 @@ test("photo-first layout has one fixed bottom dock and reserves room for the ima
  assert.match(html,/workspace-rail\{position:static;height:96px;max-height:96px/);
  assert.match(html,/photo.after\(e\("intake-tech-details"\)\)/);
 });
+
+
+test("unified dock occupies full width and continuation never creates a revision",()=>{
+ assert.match(html,/dock.classList.add\("unified-stage-dock"\)/);
+ assert.match(html,/\.workspace-rail\{grid-area:auto;grid-column:1\/-1;grid-row:2/);
+ assert.match(html,/id="dock-operation"/);
+ assert.match(html,/id="dock-file-name"/);
+ assert.match(html,/if\(target.kind==="recheck"\)return accept\?recheckIntegrity\(\):stageRecoveryAction\(false\)/);
+ assert.doesNotMatch(html,/if\(target.kind==="resume"\)return stageRecoveryAction\(false\)/);
+});

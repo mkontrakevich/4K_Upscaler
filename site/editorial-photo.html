@@ -435,6 +435,68 @@ body:has(#intake-tech-details[hidden]) #tech-control-panel:not(:has(#source-uplo
  .tech-docked main{padding-inline:8px}
  .tech-docked #tech-photo-workspace .qa-split-viewport{height:max(100px,calc(var(--tech-photo-height) - 150px))}
 }
+
+/* Unified operation dock. All visible controls share one 40px baseline. */
+#tech-control-dock.unified-stage-dock{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:12px 16px max(12px,env(safe-area-inset-bottom));overflow:visible;max-height:none;background:#102433;border:1px solid #345267;border-bottom:0}
+#tech-control-dock.unified-stage-dock .dock-navigation{grid-column:1/-1;grid-row:1;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+#tech-control-dock.unified-stage-dock #tech-workflow-nav,#tech-control-dock.unified-stage-dock #tech-dock-progress{display:none!important}
+#dock-unified-status{display:flex;align-items:center;justify-content:space-between;gap:12px;color:#c5dbe7;font-size:12px;font-weight:500;min-height:16px}
+#dock-operation{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#dock-percent{font-variant-numeric:tabular-nums;flex-shrink:0;color:#a9d8e9}
+#tech-control-dock.unified-stage-dock #intake-phase-strip{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:28px;gap:5px;min-height:28px;visibility:visible}
+#tech-control-dock.unified-stage-dock .tech-phase{display:flex;flex-direction:column;gap:5px;min-width:0}
+#tech-control-dock.unified-stage-dock .tech-phase strong{font:500 11px/1.2 inherit;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#c1d2de}
+#tech-control-dock.unified-stage-dock .tech-phase-track{position:relative;display:block;width:100%;height:5px;flex-shrink:0;overflow:hidden;border-radius:2px;background:#304859!important;box-shadow:none}
+#tech-control-dock.unified-stage-dock .tech-phase-track::after{content:"";position:absolute;inset:0 auto 0 0;width:var(--dock-fill,0%);background:var(--dock-stage-color,#79b7d1);transition:width .25s ease;border-radius:2px}
+#tech-control-dock.unified-stage-dock .tech-phase[data-state="done"]{--dock-stage-color:#78ae96}
+#tech-control-dock.unified-stage-dock .tech-phase[data-state="review"],#tech-control-dock.unified-stage-dock .tech-phase[data-state="hold"]{--dock-stage-color:#d4ad70}
+#tech-control-dock.unified-stage-dock .tech-phase[data-state="skipped"]{--dock-stage-color:#728b9b}
+#tech-control-dock.unified-stage-dock .tech-phase[data-state="active"]{--dock-stage-color:#77c7e4}
+#tech-control-dock.unified-stage-dock[data-progress-mode="upload"] .tech-phase{--dock-stage-color:#7199ad}
+#tech-control-dock.unified-stage-dock .tech-phase[data-indeterminate="true"] .tech-phase-track::after{width:35%;animation:dock-indeterminate 1.4s ease-in-out infinite alternate}
+@keyframes dock-indeterminate{from{left:0}to{left:65%}}
+#tech-control-dock.unified-stage-dock .workspace-rail{grid-area:auto;grid-column:1/-1;grid-row:2;display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);height:78px;max-height:78px;gap:20px;align-items:start;overflow-y:auto;overflow-x:hidden}
+#tech-control-dock.unified-stage-dock .source-entry-panel{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:5px 10px;align-items:start}
+#tech-control-dock.unified-stage-dock #dock-yandex{grid-column:1;grid-row:1}
+#tech-control-dock.unified-stage-dock .computer-upload{grid-column:2;grid-row:1;min-width:0}
+#tech-control-dock.unified-stage-dock .computer-upload .fields{display:flex;flex-wrap:wrap;gap:4px;position:relative;margin:0}
+#tech-control-dock.unified-stage-dock .yandex-link-row{display:flex;gap:0;margin:0;min-width:0}
+#tech-control-dock.unified-stage-dock .yandex-link-row input,#dock-file-label{height:40px;min-height:40px;box-sizing:border-box;background:#0b1c29;border:1px solid #38576b;border-radius:4px;color:#dce9f2;font:12px/1.2 inherit;font-size:12px;padding:0 10px;min-width:0}
+#tech-control-dock.unified-stage-dock .yandex-link-row input{flex:1;border-radius:4px 0 0 4px}
+#tech-control-dock.unified-stage-dock .yandex-link-row .btn{width:auto;border-radius:0 4px 4px 0;border-left:0;flex-shrink:0}
+#dock-file-label{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding-right:0;cursor:pointer;overflow:hidden}
+#dock-file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;color:#a9bfce}
+.dock-file-button{height:38px;display:grid;place-items:center;white-space:nowrap;padding:0 10px;background:#1a3547;border-left:1px solid #38576b;color:#e3edf4;font-weight:500}
+#tech-control-dock.unified-stage-dock #file{position:absolute;width:1px;height:1px;opacity:0;padding:0;border:0;overflow:hidden}
+#tech-control-dock.unified-stage-dock .fields:focus-within #dock-file-label{outline:2px solid #79c7e4;outline-offset:1px}
+#tech-control-dock.unified-stage-dock .fields:has(#file:disabled) #dock-file-label{opacity:.5;pointer-events:none}
+#tech-control-dock.unified-stage-dock .btn{min-height:40px;height:auto;font-size:12px;line-height:1.2;white-space:nowrap;border-radius:4px;margin:0;padding:8px 12px}
+#tech-control-dock.unified-stage-dock #simple-stage-actions{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:5px 8px;align-items:center}
+#tech-control-dock.unified-stage-dock #simple-stage-name{grid-row:2;grid-column:1/-1;font-size:11px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#tech-control-dock.unified-stage-dock #simple-stage-notice{grid-column:1/-1;margin:0;font-size:11px;overflow-wrap:anywhere}
+#tech-control-dock.unified-stage-dock #simple-stage-notice:empty{display:none}
+#tech-control-dock.unified-stage-dock #simple-stage-actions:has(#simple-accept[hidden]) #simple-redo{grid-column:1/-1}
+#tech-control-dock.unified-stage-dock #simple-stage-actions:has(#simple-redo[hidden]) #simple-accept{grid-column:1/-1}
+#tech-control-dock.unified-stage-dock .raw-process-actions:has(#intake-process[hidden]){display:none}
+#tech-control-dock.unified-stage-dock .raw-process-actions{margin:0;padding:0;display:block}
+#tech-control-dock.unified-stage-dock #intake-process{width:100%}
+#tech-control-dock.unified-stage-dock .source-help{grid-column:1/-1;font-size:10px;line-height:1.2}
+#tech-control-dock.unified-stage-dock .source-help>span{display:none}
+#tech-control-dock.unified-stage-dock #yandex-status{grid-column:1/-1;margin:0;font-size:11px}
+#tech-control-dock.unified-stage-dock #yandex-status:empty,#tech-control-dock.unified-stage-dock #upload-result:empty{display:none}
+#tech-control-dock.unified-stage-dock #tech-control-panel:has(#simple-stage-actions:not([hidden])) #intake-failure-panel{display:none!important}
+#dock-yandex-results{display:none;position:fixed;z-index:1001;bottom:calc(var(--tech-dock-height) + 8px);left:50%;transform:translateX(-50%);width:min(720px,calc(100vw - 24px));max-height:46dvh;overflow:auto;background:#102433;border:1px solid #38576b;padding:12px;border-radius:5px;box-shadow:0 8px 24px #0008}
+#dock-yandex-results:has(#yandex-browser:not([hidden]),#yandex-selection:not([hidden])){display:block}
+@media(max-width:800px){
+ #tech-control-dock.unified-stage-dock{padding:9px 10px max(9px,env(safe-area-inset-bottom));gap:8px}
+ #tech-control-dock.unified-stage-dock .workspace-rail{grid-template-columns:minmax(0,1fr);height:126px;max-height:126px;gap:6px}
+ #tech-control-dock.unified-stage-dock .source-entry-panel{gap:4px 6px}
+ #tech-control-dock.unified-stage-dock .tech-phase strong{font-size:10px}
+ #tech-control-dock.unified-stage-dock .btn{padding-inline:8px}
+ #tech-control-dock.unified-stage-dock .yandex-link-row input,#dock-file-label{padding-left:6px}
+ .dock-file-button{padding:0 6px;font-size:11px}
+}
+@media(prefers-reduced-motion:reduce){#tech-control-dock.unified-stage-dock .tech-phase-track::after{transition:none;animation:none!important}}
 </style><link rel="stylesheet" href="/editorial-compare.css"></head><body>
 <header><div class="brand">MG <span>4K</span> / TECH MASTER</div><nav><a href="/">MG4K GENERATIVE</a> <a href="/studio">MG4K Studio</a></nav></header>
 <style>.mg4k-embedded body>header{display:none!important}.mg4k-embedded body{padding-top:0}</style><link rel="stylesheet" href="/studio.css">
@@ -975,17 +1037,66 @@ function arrangeTechWorkspace(){
  const dock=document.createElement("section");dock.id="tech-control-dock";
  dock.setAttribute("aria-label","Управление фотографией");
  const navigation=document.createElement("div");navigation.className="dock-navigation";
+ e("tech-workflow-nav").hidden=true;
  navigation.append(e("tech-workflow-nav"),top);
  const progressSlot=document.createElement("div");progressSlot.id="tech-dock-progress";
  const idle=document.createElement("span");idle.id="tech-dock-idle";idle.textContent="Выберите фотографию";
  progressSlot.append(idle,popup);
  const sourcePanel=rail.querySelector(".source-entry-panel");
- const yandex=document.createElement("details");yandex.id="dock-yandex";
- const yandexSummary=document.createElement("summary");yandexSummary.textContent="Яндекс Диск";yandex.append(yandexSummary);
- for(const node of [sourcePanel.querySelector(".yandex-link-row"),e("yandex-browser"),e("yandex-selection"),e("yandex-status")])if(node)yandex.append(node);
+ const yandex=document.createElement("div");yandex.id="dock-yandex";
+ yandex.append(sourcePanel.querySelector(".yandex-link-row"));
  sourcePanel.append(yandex);
+ e("yandex-url").placeholder="Ссылка на Яндекс Диск";
+ e("yandex-url").setAttribute("aria-label","Ссылка на папку Яндекс Диска");
+ e("yandex-open").textContent="Открыть";
+ const browserPanel=document.createElement("section");browserPanel.id="dock-yandex-results";
+ browserPanel.setAttribute("aria-label","Выбор фотографии на Яндекс Диске");
+ const closeBrowser=document.createElement("button");closeBrowser.className="btn mutebtn";closeBrowser.type="button";closeBrowser.textContent="Закрыть";
+ closeBrowser.addEventListener("click",()=>{e("yandex-browser").hidden=true;e("yandex-selection").hidden=true;});
+ browserPanel.append(closeBrowser,e("yandex-browser"),e("yandex-selection"));document.body.append(browserPanel);
+ const localField=sourcePanel.querySelector(".computer-upload .fields"),file=e("file");
+ const fileLabel=document.createElement("label");fileLabel.id="dock-file-label";fileLabel.htmlFor="file";
+ fileLabel.innerHTML='<span id="dock-file-name">Файл не выбран</span><span class="dock-file-button">Выбрать файл</span>';
+ localField.prepend(fileLabel);file.addEventListener("change",()=>{e("dock-file-name").textContent=file.files?.[0]?.name||"Файл не выбран";});
+ const statusLine=document.createElement("div");statusLine.id="dock-unified-status";statusLine.setAttribute("role","status");statusLine.setAttribute("aria-live","polite");
+ statusLine.innerHTML='<span id="dock-operation"></span><span id="dock-percent"></span>';
+ navigation.prepend(statusLine);
  for(const id of ["intake-stage-report","intake-photometry-summary","intake-experience"])e("intake-tech-details").append(e(id));
  dock.append(navigation,progressSlot,rail);document.body.append(dock);
+ dock.classList.add("unified-stage-dock");
+ // A single visible progress surface. Existing state elements remain the
+ // source of truth for upload/processing and accessible stage descriptions.
+ function syncUnifiedDock(){
+  const mode=popup.dataset.mode||"idle", uploadBar=e("local-upload-progress");
+  const isTechnical=mode==="technical",isUpload=mode==="upload";
+  const label=isTechnical?e("intake-live-action").textContent:isUpload?e("local-upload-label").textContent:mode==="dispatch"?pending.querySelector("div")?.textContent:mode==="source"?e("source-state-title").textContent:idle.textContent;
+  const pct=isTechnical?e("intake-live-percent").textContent:isUpload?e("local-upload-percent").textContent:"";
+  e("dock-operation").textContent=label||"Выберите фотографию";
+  e("dock-percent").textContent=pct||"";
+  dock.dataset.progressMode=mode;
+  const nodes=[...e("intake-phase-strip").querySelectorAll(".tech-phase")];
+  const known=isTechnical&&bar.hasAttribute("value")?Number(bar.value):null;
+  const range=[[25,45],[45,70],[70,100],[0,100]];
+  const canvasActive=nodes[3]?.dataset.state==="active";
+  nodes.forEach((node,i)=>{
+   const state=node.dataset.state;
+   let fraction=["done","review","skipped","hold"].includes(state)?100:0;
+   if(state==="active"){
+    const [min,max]=range[i];
+    fraction=known===null?0:Math.min(100,Math.max(0,(known-min)/(max-min)*100));
+    if(canvasActive&&i!==3)fraction=100;
+   }
+   if(isUpload)fraction=uploadBar.hasAttribute("value")?Math.max(0,Math.min(100,Number(uploadBar.value)*4-i*100)):0;
+   node.style.setProperty("--dock-fill",fraction+"%");
+   node.dataset.indeterminate=String((isTechnical&&state==="active"&&known===null)||(isUpload&&!uploadBar.hasAttribute("value")));
+   node.setAttribute("title",node.querySelector("strong").textContent+" · "+node.querySelector("small").textContent);
+  });
+ }
+ const unifiedObserver=new MutationObserver(syncUnifiedDock);
+ for(const id of ["intake-phase-strip","intake-progress","intake-live-stage","local-upload-live","tech-progress-popup","tech-dock-idle","tech-popup-pending","source-upload-state"]){
+  const node=e(id);unifiedObserver.observe(node,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:["hidden","data-state","data-mode","value","data-phase","data-motion"]});
+ }
+ syncUnifiedDock();
  document.documentElement.classList.add("tech-docked");
  const measure=()=>{
   const header=document.querySelector("body>header");
@@ -2147,9 +2258,10 @@ function simpleReviewTarget(data){
    return {kind:"master",label:"Технический мастер",accept:data.can_approve===true||data.can_operator_approve===true,redo:data.can_rework_accepted_master===true||data.can_rework===true};
  }
  if(stage&&(!data.technical_master_ready||data.geometry_hold)&&liveSplitReadyKey&&liveSplitReadyKey===liveStageKey&&!e("intake-live-preview").hidden){
-   if(stage.accepted&&data.can_retry_failed&&!data.technical_master_ready)return {kind:"resume",label:"Превью принято · требуется сохранение TIFF",accept:true,redo:true};
+   if(stage.accepted&&data.can_recheck_integrity)return {kind:"recheck",label:"Мастер сохранён · проверка TIFF",accept:true,redo:true};
    return {kind:"stage",label:stageNames[stage.stage]||"Текущий результат",accept:!stage.accepted,redo:!!(data.can_rework_stage||data.can_retry_failed)};
  }
+ if(data.can_recheck_integrity)return {kind:"recheck",label:"Мастер сохранён",accept:true,redo:!!data.can_retry_failed};
  if(data.can_retry_failed)return {kind:"retry",label:"Повторная обработка",accept:false,redo:true};
  return null;
 }
@@ -2161,7 +2273,7 @@ function renderSimpleReview(data){
  const identity=data.job_id+":"+target.kind+":"+target.label;
  if(panel.dataset.identity!==identity){panel.dataset.identity=identity;e("simple-stage-notice").textContent="";}
  e("simple-stage-name").textContent=target.label;
- e("simple-accept").textContent=target.kind==="resume"?"Продолжить":target.kind==="next-canvas"?"Заполнить":target.kind==="next-handoff"?"Передать":"Принять";
+ e("simple-accept").textContent=target.kind==="recheck"?"Проверить и продолжить":target.kind==="next-canvas"?"Заполнить":target.kind==="next-handoff"?"Передать":"Принять";
  e("simple-accept").hidden=!target.accept;e("simple-redo").hidden=!target.redo;
  e("simple-accept").disabled=intakeBusy||canvasFillBusy;
  e("simple-redo").disabled=intakeBusy||canvasFillBusy;
@@ -2169,7 +2281,7 @@ function renderSimpleReview(data){
 async function simpleReviewAction(accept){
  const data=intakeState,target=simpleReviewTarget(data);
  if(!target||intakeBusy||canvasFillBusy||!(accept?target.accept:target.redo))return;
- if(target.kind==="resume")return stageRecoveryAction(false);
+ if(target.kind==="recheck")return accept?recheckIntegrity():stageRecoveryAction(false);
  if(target.kind==="next-canvas"||target.kind==="next-handoff"){if(!accept)return reworkAcceptedResult(false);return target.kind==="next-canvas"?launchCanvasFill():intakeHandoff();}
  if(target.kind==="stage"||target.kind==="retry")return stageRecoveryAction(accept);
  if(target.kind==="canvas"){
@@ -2228,7 +2340,7 @@ async function stageRecoveryAction(accept,master=false){
   const res=await fetch(base+"/job/"+(accept?"stage-accept":"accepted-rework")+"?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify(payload)});
   const out=await res.json();if(!res.ok)throw Error(out.error||"Действие не выполнено");
   if(intakeId!==id)return;
-  if(accept){await intakeStatus();notice.textContent="Результат принят. Переделать можно в любой момент.";if(liveStageDisplayed?.sha256===ev?.sha256&&liveStageDisplayed?.stage===ev?.stage)e("simple-stage-notice").textContent=intakeState?.can_retry_failed&&!intakeState?.technical_master_ready?"Превью принято. Продолжить — восстановить полноразмерный мастер.":"Принято";}
+  if(accept){await intakeStatus();notice.textContent="Результат принят. Переделать можно в любой момент.";if(liveStageDisplayed?.sha256===ev?.sha256&&liveStageDisplayed?.stage===ev?.stage)e("simple-stage-notice").textContent="";}
   else{const token=jobToken(id);if(token)persistJobToken(out.job_id,token);activateIntake(out.job_id,out.revision_num);}
  }catch(err){if(intakeId===id){notice.textContent=String(err.message||err);e("simple-stage-notice").textContent=String(err.message||err);}}
  finally{if(!accept)hideProgressDispatch();intakeBusy=false;renderStageRecovery(intakeState||{});}
