@@ -207,7 +207,7 @@ test("first screen has static top navigation and no duplicate or history control
  assert.match(html,/<main>\s*<nav id="tech-workflow-nav"[\s\S]*?<\/nav>\s*<h1>/);
  assert.doesNotMatch(html,/Восстановить предыдущую задачу|Или выбрать файл на компьютере|ТЕКУЩАЯ ФОТОГРАФИЯ/);
  assert.match(html,/panel.hidden=phase==="later"\|\|phase==="idle"/);
- assert.match(html,/for\(const id of \["intake-status-row","intake-live-stage","intake-progress","intake-phase-strip"\]\)top.append\(e\(id\)\)/);
+ assert.match(html,/top.append\(e\("intake-phase-strip"\)\)/);
 });
 
 test("failed technical proof is translated without claiming a verified result",()=>{
@@ -436,4 +436,14 @@ test("intermediate acceptance uses decoded current-job source and result in a dr
  assert.match(html,/intake-stage-accept"\)\.disabled=intakeBusy\|\|liveSplitReadyKey!==liveStageKey\|\|!liveSplitReadyKey/);
  assert.match(html,/liveSplitFrame.addEventListener\("pointermove"/);
  assert.match(html,/liveSplitReadyKey="";liveSplitRequest="";liveSplitPointer=null/);
+});
+
+test("live progress uses fixed popup outside layout and stable stage strip",()=>{
+ assert.match(html,/#tech-progress-popup\{position:fixed/);
+ assert.match(html,/document.body.append\(popup\)/);
+ assert.match(html,/for\(const id of \["intake-status-row","intake-live-stage","intake-progress","local-upload-live"\]\)popup.append\(e\(id\)\)/);
+ assert.match(html,/#tech-top-state #intake-phase-strip\[hidden\]\{visibility:hidden\}/);
+ assert.match(html,/bar.dataset.motion==="active"&&!bar.hidden/);
+ assert.match(html,/showProgressDispatch\("Запуск технической обработки"\)/);
+ assert.match(html,/hideProgressDispatch\(\);intakeBusy=false/);
 });
