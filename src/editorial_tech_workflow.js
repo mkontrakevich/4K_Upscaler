@@ -449,7 +449,7 @@ async function recordExperienceFailure(env,id,job,stage,error){
 // Stage previews are independent of final TIFF QA and survive later failure.
 async function persistStagePreviews(env,id,job){
  const c=await processor(env),bucket=env.TROPICANA_EDITORIAL_R2;
- for(const stage of ["optics","geometry","photometry"]){
+ for(const stage of ["optics","photometry","geometry"]){
   const k=ROOT(id)+"diagnostics/stage-"+stage+".jpg";
   if(await bucket.head(k))continue;
   try{

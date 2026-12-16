@@ -492,7 +492,7 @@ function rejectedPreviewVerified(obj,job){
  obj.customMetadata?.source_sha256===job.source_sha256&&SHA.test(obj.customMetadata?.sha256||"")&&
  obj.checksums?.sha256&&hex(obj.checksums.sha256)===obj.customMetadata.sha256);
 }
-const LIVE_STAGE_NAMES=["optics","geometry","photometry","rejected"];
+const LIVE_STAGE_NAMES=["optics","photometry","geometry","rejected"];
 function stagePreviewKey(job,stage){return key(job.job_id,stage==="rejected"?"diagnostics/rejected-preview.jpg":"diagnostics/stage-"+stage+".jpg");}
 async function stagePreviewEvidence(env,job,stage){
  if(!LIVE_STAGE_NAMES.includes(stage))return null;

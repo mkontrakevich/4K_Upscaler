@@ -129,7 +129,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
     geometry_experience = None
 
     # Initial TECH MASTER is an active technical-development pipeline:
-    # verified optics -> camera geometry -> neutral exposure/color.
+    # verified optics -> neutral exposure/color -> camera geometry.
     # Every risky stage can HOLD independently without blocking safe stages.
     if correction_plan is None or automatic_front:
         report("optics_correction", 35)
@@ -181,8 +181,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
 
     if correction_plan is None or automatic_front:
         stage_preview("optics",rgb16,auto_optics)
-    report("geometry_analysis", 45)
-    # Geometry analysis is always based on the pixels that will enter geometry.
+    # Preliminary scene evidence informs conservative photometry; geometry is remeasured after it.
     try:
         from editorial_auto_perspective_analysis import analyze
         scene_analysis = analyze(rgb16)
@@ -212,6 +211,33 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         scene_analysis["semantic_input_sha256"]=expected_sha.lower()
         scene_analysis["semantic_policy"]="GEOMETRY_INTELLIGENCE_V2"
     if correction_plan is None or automatic_front:
+        report("photometric_correction", 40)
+        try:
+            from editorial_auto_photometry import apply as auto_photo
+            # No generated padding exists yet: measure real pixels only.
+            rgb16, auto_photometry = auto_photo(rgb16, source_kind, scene=semantic_advice, valid_mask=None, geometry_evidence=scene_analysis)
+        except Exception as error:
+            auto_photometry = {
+                "schema":1, "engine":"AUTO_NEUTRAL_PHOTOMETRY_V1", "status":"HOLD",
+                "reason":"PHOTOMETRY_ENGINE_FAILED_" + type(error).__name__,
+                "HDR_applied":False, "local_tone_mapping":False,
+                "generative_processing":False, "human_visual_QA":"PENDING"
+            }
+        stage_preview("photometry",rgb16,auto_photometry)
+        report("geometry_analysis", 45)
+        try:
+            from editorial_auto_perspective_analysis import analyze
+            measured_scene = analyze(rgb16)
+            for meta_key in ("semantic_advice","semantic_input_sha256","semantic_policy"):
+                if meta_key in scene_analysis:
+                    measured_scene[meta_key]=scene_analysis[meta_key]
+            scene_analysis=measured_scene
+        except Exception as error:
+            scene_analysis={"schema":1,"engine":"AUTO_SCENE_GEOMETRY_ANALYSIS_V1",
+                            "status":"HOLD","pixels_corrected":False,
+                            "automatic_correction_applied":False,
+                            "hold_reason":"POST_PHOTOMETRY_ANALYSIS_FAILED_"+type(error).__name__,
+                            "next_stage":"MANUAL_DIAGNOSTIC_ONLY"}
         report("geometry_correction", 55)
         from editorial_auto_roll_correction import apply as auto_roll
         from editorial_auto_roll_correction import _evidence as roll_evidence
@@ -266,7 +292,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
                 else:
                     rgb16,auto_perspective,auto_geometry,adaptive_geometry=adaptive_run(
                         rgb16,post_roll_analysis,semantic_advice,report,archive,preferred)
-                # A downstream photometry/encoding failure must not discard
+                # A downstream encoding failure must not discard
                 # already rendered geometry candidates.
                 try:
                     out.mkdir(parents=True,exist_ok=True)
@@ -292,21 +318,6 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
             }
 
         stage_preview("geometry",rgb16,auto_perspective)
-        report("photometric_correction", 70)
-        try:
-            from editorial_auto_photometry import apply as auto_photo
-            photo_mask=None
-            spatial=next((x for x in (auto_perspective,auto_geometry) if x and (x.get("canvas_review") or {}).get("status")=="BACKGROUND_FILLED"),None)
-            if spatial:
-                photo_mask=cv2.warpPerspective(np.ones((height,width),np.uint8),np.asarray(spatial["homography"],float),(width,height),flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=0)
-            rgb16, auto_photometry = auto_photo(rgb16, source_kind, scene=semantic_advice, valid_mask=photo_mask, geometry_evidence=scene_analysis)
-        except Exception as error:
-            auto_photometry = {
-                "schema":1, "engine":"AUTO_NEUTRAL_PHOTOMETRY_V1", "status":"HOLD",
-                "reason":"PHOTOMETRY_ENGINE_FAILED_" + type(error).__name__,
-                "HDR_applied":False, "local_tone_mapping":False,
-                "generative_processing":False, "human_visual_QA":"PENDING"
-            }
 
     if correction_plan is not None:
         report("requested_correction", 75)
@@ -315,7 +326,8 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         else:
             from editorial_deterministic_correction import correct
         rgb16, correction = correct(rgb16, payload)
-    stage_preview("photometry",rgb16,auto_photometry or correction)
+    if correction_plan is not None:
+        stage_preview("geometry" if payload.get("type") == "GEOMETRY_FACADE_QUAD_V1" else "photometry",rgb16,correction)
     # Re-detect actual output lines after all spatial operations. Exclude the
     # neutral canvas polygon so the padding edge never becomes evidence.
     final_plumb={"policy":"PLUMB_LINE_GUARD_V1","status":"UNVERIFIED","reason":"NO_FINAL_LINE_EVIDENCE"}

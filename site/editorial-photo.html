@@ -498,8 +498,8 @@ body:has(#intake-tech-details[hidden]) #tech-control-panel:not(:has(#source-uplo
 <nav id="tech-workflow-nav" class="workflow-nav" aria-label="Этапы работы">
   <div class="workflow-step active" data-raw-stage="1" data-stage-state="current"><b>1</b><span><strong>Файл</strong><small>оригинал и превью</small></span></div>
   <div class="workflow-step" data-raw-stage="2" data-stage-state="pending"><b>2</b><span><strong>Оптика</strong><small>фотограмметрическая коррекция</small></span></div>
-  <div class="workflow-step" data-raw-stage="3" data-stage-state="pending"><b>3</b><span><strong>Геометрия</strong><small>вертикали и горизонт</small></span></div>
-  <div class="workflow-step" data-raw-stage="4" data-stage-state="pending"><b>4</b><span><strong>Свет</strong><small>фотометрия и приёмка TIFF</small></span></div>
+  <div class="workflow-step" data-raw-stage="3" data-stage-state="pending"><b>3</b><span><strong>Свет</strong><small>фотометрия и цвет</small></span></div>
+  <div class="workflow-step" data-raw-stage="4" data-stage-state="pending"><b>4</b><span><strong>Геометрия</strong><small>вертикали, горизонт и приёмка TIFF</small></span></div>
   <div class="workflow-step" data-raw-stage="5" data-stage-state="pending"><b>5</b><span><strong>Среда</strong><small>генерация окружения</small></span></div>
   <div class="workflow-step" data-raw-stage="6" data-stage-state="pending"><b>6</b><span><strong>Экспорт</strong><small>передача в MG4K</small></span></div>
 </nav>
@@ -556,8 +556,8 @@ body:has(#intake-tech-details[hidden]) #tech-control-panel:not(:has(#source-uplo
       <progress id="intake-progress" max="100" value="0" hidden class="qa-progress" style="width:100%;height:12px" aria-label="Прогресс текущей обработки"></progress>
       <section id="intake-phase-strip" class="tech-phase-strip" hidden aria-label="Этапы технической обработки">
         <div class="tech-phase" id="intake-phase-optics" data-state="pending"><span class="tech-phase-track"></span><strong>Оптика</strong><small id="intake-phase-optics-label">Ожидает</small></div>
-        <div class="tech-phase" id="intake-phase-geometry" data-state="pending"><span class="tech-phase-track"></span><strong>Геометрия</strong><small id="intake-phase-geometry-label">Ожидает</small></div>
         <div class="tech-phase" id="intake-phase-photometry" data-state="pending"><span class="tech-phase-track"></span><strong>Свет и цвет</strong><small id="intake-phase-photometry-label">Ожидает</small></div>
+        <div class="tech-phase" id="intake-phase-geometry" data-state="pending"><span class="tech-phase-track"></span><strong>Геометрия</strong><small id="intake-phase-geometry-label">Ожидает</small></div>
         <div class="tech-phase" id="intake-phase-canvas" data-state="pending"><span class="tech-phase-track"></span><strong>Заполнение</strong><small id="intake-phase-canvas-label">Ожидает</small></div>
         <p class="tech-phase-note" id="intake-phase-note"></p>
       </section>
@@ -1261,8 +1261,8 @@ function updateRawStages(data){
  const canvasDone=canvas?.decision==="APPROVED"&&canvas.can_download===true;
  const completed=data.mg4k_imported?6:canvasDone||(approved&&!data.canvas_fill_available&&!canvas)?5:
    approved||data.canvas_geometry_warning?4:data.technical_master_ready?3:
-   /^(photometric_|master_|technical_qa_ready)/.test(activeStage)||reached("photometry")||reached("geometry")?3:
-   /^geometry_/.test(activeStage)?2:
+   /^(geometry_|master_|technical_qa_ready)/.test(activeStage)||reached("geometry")?3:
+   /^photometric_/.test(activeStage)||reached("photometry")?2:
    data.source_preview_ready||reached("optics")||data.parent_job_id?1:0;
  for(const node of document.querySelectorAll("[data-raw-stage]")){
    const n=Number(node.dataset.rawStage);
@@ -2003,7 +2003,7 @@ function renderTechnicalProgress(data){
 }
 
 function deriveTechPhases(data,pending=false){
- const defs=[["optics","Оптика"],["geometry","Геометрия"],["photometry","Свет и цвет"],["canvas","Заполнение"]];
+ const defs=[["optics","Оптика"],["photometry","Свет и цвет"],["geometry","Геометрия"],["canvas","Заполнение"]];
  const steps=defs.map(([id,label])=>({id,label,state:"pending",status:"Ожидает"}));
  const set=(id,state,status)=>Object.assign(steps.find(x=>x.id===id),{state,status});
  const active=["QUEUED","PROCESSING","UPLOADING","TECHNICAL_QA_PENDING"].includes(data.status);
@@ -2012,11 +2012,11 @@ function deriveTechPhases(data,pending=false){
  const ready=data.technical_master_ready===true;
  const approved=data.approval?.decision==="APPROVED"||data.mg4k_imported===true;
  const stage=data.stage||"";
- let current=/^optics_/.test(stage)?0:/^geometry_/.test(stage)?1:stage==="photometric_correction"?2:
+ let current=/^optics_/.test(stage)?0:/^geometry_/.test(stage)?2:stage==="photometric_correction"?1:
    ["master_encoding","master_verification","master_storage","technical_qa_ready"].includes(stage)?3:-1;
  if(stage==="requested_correction"){
    const cats=data.technical_correction?.categories||[];
-   current=cats.includes("geometry")?1:cats.some(x=>x==="color"||x==="exposure")?2:-1;
+   current=cats.includes("geometry")?2:cats.some(x=>x==="color"||x==="exposure")?1:-1;
  }
  let note="Подготовка исходника. Проценты отражают обработку, а не качество.";
  if(pending)return {visible:true,steps,note:"Отправка замечаний. Новый результат ещё не проверен.",scope:"technical"};
@@ -2045,7 +2045,7 @@ function deriveTechPhases(data,pending=false){
    assess("geometry",["verticals","perspective"]);
    assess("photometry",["exposure","color"]);
    if(data.geometry_hold||report.quality==="GEOMETRY_REVIEW_REQUIRED"||data.geometry_retry_unchanged)set("geometry","hold","Не подтверждена");
-   else if(!approved&&steps[1].state==="done")set("geometry","review","Визуальная приёмка");
+   else if(!approved&&steps[2].state==="done")set("geometry","review","Визуальная приёмка");
    note=approved?"Технический мастер утверждён.":data.approval?.decision==="REJECTED"?"Мастер отклонён.":
      data.approval?.decision==="REWORK_REQUESTED"?"Мастер возвращён на доработку.":
      data.geometry_hold||report.quality==="GEOMETRY_REVIEW_REQUIRED"?"Геометрия не подтверждена. 100% обработки не означает приёмку.":
@@ -2185,7 +2185,7 @@ function setIntake(data){
  updateIntakeActions();
 }
 let liveStageURL=null,liveStageKey="",liveStageRequest=null,liveStageDisplayed=null;
-const stageNames={optics:"02 · Фотограмметрия / оптика",geometry:"03 · Геометрическая коррекция",photometry:"04 · Свет и цвет",rejected:"Последний результат обработки"};
+const stageNames={optics:"02 · Фотограмметрия / оптика",geometry:"04 · Геометрическая коррекция",photometry:"03 · Свет и цвет",rejected:"Последний результат обработки"};
 let liveSplitReadyKey="",liveSplitRequest="",liveSplitPointer=null;
 function setLiveSplit(value){
  const cut=Math.max(0,Math.min(100,Number(value)||0));
