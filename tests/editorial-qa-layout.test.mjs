@@ -423,3 +423,17 @@ test("rejected real candidates are visible and operator acceptance is independen
  assert.match(html,/job\/accepted-rework\?job=/);
  assert.match(html,/portal\("intake-experience-compare",\["intake-experience"\]\)/);
 });
+
+
+test("intermediate acceptance uses decoded current-job source and result in a draggable display split",()=>{
+ assert.match(html,/id="live-split-frame"[^>]+data-split-ready="false"/);
+ assert.match(html,/id="live-split-range"[^>]+value="50"/);
+ assert.match(html,/clip-path:inset\(0 calc\(100% - var\(--live-split-cut\)\) 0 0\)/);
+ assert.match(html,/await loadSourceStagePreview\(id\)/);
+ assert.match(html,/const url=intakeSourceFor===id\?intakeSourceURL:null/);
+ assert.match(html,/if\(intakeId!==id\|\|liveStageKey!==key\|\|liveSplitRequest!==key\)return/);
+ assert.match(html,/setLiveSplit\(50\);showLiveSplit\(true\)/);
+ assert.match(html,/intake-stage-accept"\)\.disabled=intakeBusy\|\|liveSplitReadyKey!==liveStageKey\|\|!liveSplitReadyKey/);
+ assert.match(html,/liveSplitFrame.addEventListener\("pointermove"/);
+ assert.match(html,/liveSplitReadyKey="";liveSplitRequest="";liveSplitPointer=null/);
+});
