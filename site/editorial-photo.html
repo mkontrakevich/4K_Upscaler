@@ -229,6 +229,39 @@
 #source-upload-state[data-phase="error"]{border-left-color:#e18b76}
 #intake-process{font-size:15px;min-height:44px}
 @media(max-width:600px){.source-state button,#intake-process{width:100%}}
+
+/* Control rail: processing state and actions never compete with the image. */
+.grid.editorial-layout{grid-template-columns:minmax(0,1fr) minmax(320px,360px);gap:18px}
+.workspace-rail{align-self:start;gap:12px}
+#tech-control-panel{min-width:0;display:grid;gap:10px}
+#tech-control-panel .qa-head{margin:0}
+#tech-control-panel .tech-phase-strip{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#tech-control-panel .tech-phase-note{grid-column:1/-1}
+#tech-control-panel .source-state{margin:0;padding:12px}
+#tech-control-panel .source-state strong{font-size:16px}
+#tech-control-panel .raw-process-actions{padding:0;border:0}
+#tech-control-panel .raw-process-actions:has(>button[hidden]){display:none}
+#tech-control-panel .btn,#tech-control-panel select,#tech-control-panel textarea{max-width:100%;min-width:0;overflow-wrap:anywhere}
+#tech-control-panel .flex>.btn,#tech-control-panel .raw-process-actions>.btn{flex:1 1 100%;width:100%}
+#tech-control-panel .qa-source-evidence{grid-template-columns:1fr}
+#tech-control-panel .qa-source-review-head{flex-wrap:wrap}
+#tech-control-panel .qa-checklist{padding:10px}
+#tech-control-panel .workflow-nav{grid-template-columns:repeat(2,minmax(0,1fr));overflow:visible;border:0}
+#tech-control-panel .workflow-step{min-width:0;min-height:36px;padding:7px;gap:6px}
+#tech-control-panel .workflow-step strong{font-size:10px;overflow-wrap:anywhere}
+#tech-control-panel .workflow-step b{width:18px;height:18px}
+#tech-photo-workspace{min-width:0;min-height:220px}
+#tech-photo-workspace:has(>figure:not([hidden]),>section:not([hidden]),>div:not([hidden]):not(.photo-empty)) .photo-empty{display:none}
+.photo-empty{display:grid;place-items:center;min-height:240px;color:var(--muted);text-align:center}
+#tech-photo-workspace .qa-split-viewer,#tech-photo-workspace .raw-source-stage{margin-top:0}
+#tech-photo-workspace .photo-portal{min-width:0}
+#tech-control-panel #intake-experience-compare{display:none!important}
+#tech-control-panel .archive-content .triptych{grid-template-columns:1fr!important}
+#tech-control-panel #job{min-width:0!important;width:100%}
+@media(min-width:801px){.grid.editorial-layout>.workspace-rail{position:sticky;top:12px;max-height:calc(100dvh - 24px);overflow-y:auto;scrollbar-width:thin;padding-right:2px;overscroll-behavior:contain}}
+@media(max-width:800px){.grid.editorial-layout{grid-template-columns:minmax(0,1fr);grid-template-areas:"rail" "primary";gap:12px}.workspace-rail{position:static;max-height:none;overflow:visible}#tech-photo-workspace{min-height:120px}.photo-empty{min-height:120px}}
+.mg4k-embedded #tech-control-panel #intake-live-stage:not([hidden]){display:flex!important}
+.mg4k-embedded #tech-control-panel #intake-progress:not([hidden]),.mg4k-embedded #tech-control-panel #intake-phase-strip:not([hidden]){display:grid!important}
 </style><link rel="stylesheet" href="/editorial-compare.css"></head><body>
 <header><div class="brand">MG <span>4K</span> / TECH MASTER</div><nav><a href="/">MG4K GENERATIVE</a> <a href="/studio">MG4K Studio</a></nav></header>
 <style>.mg4k-embedded body>header{display:none!important}.mg4k-embedded body{padding-top:0}</style><link rel="stylesheet" href="/studio.css">
@@ -702,6 +735,33 @@
 <script src="/editorial-split.js"></script><script src="/editorial-geometry-preview.js"></script>
 <script>
 const e=id=>document.getElementById(id);
+function arrangeTechWorkspace(){
+ const rail=document.querySelector(".workspace-rail"),photo=document.querySelector(".workspace-primary>.qa-panel");
+ const controls=document.createElement("section");controls.id="tech-control-panel";controls.className="panel";
+ controls.setAttribute("aria-label","Управление обработкой");
+ rail.append(controls);photo.id="tech-photo-workspace";photo.setAttribute("aria-label","Фотография и визуальное сравнение");
+ const visualIds=new Set(["intake-source-stage","intake-split-viewer","intake-image-workspace","intake-comparison","intake-geometry-panel"]);
+ for(const node of [...photo.children])if(!visualIds.has(node.id))controls.append(node);
+ const workflow=document.querySelector("body>.workflow-nav");if(workflow)controls.prepend(workflow);
+ // Keep each viewer with its own local zoom/split controls, while preserving
+ // the parent panel's visibility contract after moving it to the photo column.
+ function portal(id,parents){
+  const node=e(id);if(!node)return;
+  const wrap=document.createElement("div");wrap.className="photo-portal";wrap.hidden=true;
+  photo.append(wrap);wrap.append(node);
+  const gates=parents.map(e).filter(Boolean);
+  const sync=()=>{wrap.hidden=node.hidden||gates.some(p=>p.hidden||(p.tagName==="DETAILS"&&!p.open));};
+  const observer=new MutationObserver(sync);
+  for(const p of [node,...gates])observer.observe(p,{attributes:true,attributeFilter:["hidden","open"]});
+  sync();
+ }
+ portal("intake-rejected-stage",["intake-failure-panel"]);
+ portal("intake-experience-compare",["intake-experience"]);
+ portal("intake-canvas-split-viewer",["intake-canvas-fill","intake-canvas-review"]);
+ const archive=e("legacy-archive");if(archive)controls.append(archive);
+ const empty=document.createElement("div");empty.className="photo-empty";empty.textContent="Выберите фотографию для обработки";photo.append(empty);
+}
+arrangeTechWorkspace();
 const base="/api/editorial";let session=null,sourceURL=null;
 const RAW_EXTENSIONS=new Set(["arw","dng","nef","nrw","cr2","cr3","raf","orf","rw2","pef","srw","3fr","iiq","x3f"]);
 const hexBytes=buffer=>[...new Uint8Array(buffer)].map(v=>v.toString(16).padStart(2,"0")).join("");
