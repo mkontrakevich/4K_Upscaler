@@ -923,7 +923,9 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       const ev=await stagePreviewEvidence(env,job,input.stage);
       if(!ev||input.preview_sha256!==ev.sha256)return json({error:"stage_preview_integrity_HOLD"},409);
       review=await stageReview(env,job,ev);
-      if(!review&&!["FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(state(job,a).status))return json({error:"terminal_or_accepted_stage_required"},409);
+      // A real, checksum-bound checkpoint can be revised even while the parent
+      // finishes processing. The independent child never alters parent pixels.
+      if(!review&&!["QUEUED","PROCESSING","TECHNICAL_QA_PENDING","AWAITING_HUMAN_QA","FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(state(job,a).status))return json({error:"stage_rework_unavailable"},409);
       review=review||{stage:ev.stage,preview_sha256:ev.sha256,at:null};
     }else if(input?.retry_failed===true){
       if(!["FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(state(job,a).status))return json({error:"terminal_job_required"},409);
@@ -972,6 +974,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     const stages=(await Promise.all(LIVE_STAGE_NAMES.map(stage=>stagePreviewEvidence(env,job,stage)))).filter(Boolean);
     out.stage_previews=await Promise.all(stages.map(async ev=>({...ev,accepted:!!await stageReview(env,job,ev)})));
     out.can_retry_failed=["FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(out.status)&&!a.revision&&(job.revision_num||1)<12;
+    out.can_rework_stage=stages.length>0&&!a.revision&&(job.revision_num||1)<12&&["QUEUED","PROCESSING","TECHNICAL_QA_PENDING","AWAITING_HUMAN_QA","FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(out.status);
     const [draft,feedback]=await Promise.all([draftMaster(env,job,a),geometryFeedback(env,job)]);
     out.draft_result=draft?{revision:draft.job.revision_num||1,previous:draft.previous,
       sha256:draft.q.master_sha256,geometry_approved:false}:null;
