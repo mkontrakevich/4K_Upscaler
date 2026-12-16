@@ -124,28 +124,36 @@ def _preview_worker(job_id: str, expected_sha: str)->None:
             raise ValueError("preview_source_sha256_mismatch")
         import cv2
         import numpy as np
-        import rawpy
+        from scripts.editorial_heif_decode import is_heif, decode_heif
+        heif_source=is_heif(source)
         # RAW preview and technical development share a bounded processing slot;
         # no simultaneous full-resolution LibRaw allocations on the same container.
         with PROCESS_SLOT:
-            with rawpy.imread(str(source)) as raw:
-                image=None
-                try:
-                    thumb=raw.extract_thumb()
-                    if thumb.format==rawpy.ThumbFormat.JPEG:
-                        image=cv2.imdecode(np.frombuffer(thumb.data,dtype=np.uint8),cv2.IMREAD_COLOR)
-                    else:
-                        image=cv2.cvtColor(thumb.data,cv2.COLOR_RGB2BGR)
-                except Exception:
+            if heif_source:
+                rgb,bits=decode_heif(source)
+                if rgb.dtype==np.uint16:
+                    rgb=np.uint8(np.rint(rgb.astype(np.float32)/257))
+                image=cv2.cvtColor(rgb,cv2.COLOR_RGB2BGR)
+            else:
+                import rawpy
+                with rawpy.imread(str(source)) as raw:
                     image=None
-                if (image is None or image.ndim!=3 or image.shape[2]!=3 or
-                    min(image.shape[:2])<80):
-                    # Missing, unreadable or very small camera thumbnail:
-                    # develop a reduced RAW preview only, not a Tech Master.
-                    image=cv2.cvtColor(raw.postprocess(
-                        half_size=True,use_camera_wb=True,no_auto_bright=True,
-                        output_bps=8,output_color=rawpy.ColorSpace.sRGB
-                    ),cv2.COLOR_RGB2BGR)
+                    try:
+                        thumb=raw.extract_thumb()
+                        if thumb.format==rawpy.ThumbFormat.JPEG:
+                            image=cv2.imdecode(np.frombuffer(thumb.data,dtype=np.uint8),cv2.IMREAD_COLOR)
+                        else:
+                            image=cv2.cvtColor(thumb.data,cv2.COLOR_RGB2BGR)
+                    except Exception:
+                        image=None
+                    if (image is None or image.ndim!=3 or image.shape[2]!=3 or
+                        min(image.shape[:2])<80):
+                        # Missing, unreadable or very small camera thumbnail:
+                        # develop a reduced RAW preview only, not a Tech Master.
+                        image=cv2.cvtColor(raw.postprocess(
+                            half_size=True,use_camera_wb=True,no_auto_bright=True,
+                            output_bps=8,output_color=rawpy.ColorSpace.sRGB
+                        ),cv2.COLOR_RGB2BGR)
         if image is None or image.ndim!=3 or image.shape[2]!=3:
             raise ValueError("RAW_preview_decode_failed")
         h,w=image.shape[:2]
@@ -166,7 +174,7 @@ def _preview_worker(job_id: str, expected_sha: str)->None:
                 "job_id":job_id,"source_sha256":expected_sha,
                 "status":"READY","stage":"source_preview_ready",
                 "preview_sha256":hashlib.sha256(data).hexdigest(),
-                "preview_bytes":len(data),"preview_kind":"RAW_CAMERA_THUMBNAIL_NOT_TECH_MASTER",
+                "preview_bytes":len(data),"preview_kind":("HEIF_PRIMARY_NOT_TECH_MASTER" if heif_source else "RAW_CAMERA_THUMBNAIL_NOT_TECH_MASTER"),
                 "HDR_applied":False,"generation_started":False
             }
     except Exception as error:

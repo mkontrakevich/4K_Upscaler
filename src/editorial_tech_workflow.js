@@ -559,10 +559,11 @@ async function persist(env,id,job,qa){
 async function runSourcePreview(env,id,job,step){
   // Thumbnail extraction is a separate, free, non-generative operation.
   // The technical master Workflow must never be invoked on upload.
-  if(job.mime!=="application/x-camera-raw"||job.correction_plan)
+  const isHeif=["image/heic","image/heif"].includes(job.mime);
+  if((job.mime!=="application/x-camera-raw"&&!isHeif)||job.correction_plan)
     throw Error("preview_only_requires_original_camera_raw");
-  await update(env,id,{status:"PROCESSING",stage:"RAW_thumbnail_only",
-    message:"Извлекается превью RAW; техническая коррекция ещё не запущена."},true);
+  await update(env,id,{status:"PROCESSING",stage:isHeif?"HEIF_decode_preview":"RAW_thumbnail_only",
+    message:isHeif?"Декодируется HEIC/HEIF; оригинал сохранён.":"Извлекается превью RAW; техническая коррекция ещё не запущена."},true);
   await step.do("transfer-source-for-preview",()=>start(env,id,job,true));
   let ready=null;
   for(let n=0;n<48;n++){
@@ -575,7 +576,7 @@ async function runSourcePreview(env,id,job,step){
   if(!Number.isSafeInteger(ready.preview_bytes)||ready.preview_bytes<10000||
      !SHA.test(String(ready.preview_sha256||""))||
      ready.source_sha256!==job.source_sha256||
-     ready.preview_kind!=="RAW_CAMERA_THUMBNAIL_NOT_TECH_MASTER")
+     ready.preview_kind!==(isHeif?"HEIF_PRIMARY_NOT_TECH_MASTER":"RAW_CAMERA_THUMBNAIL_NOT_TECH_MASTER"))
     throw Error("RAW_thumbnail_QA_invalid");
   const c=await processor(env);
   const image=await c.fetch(new Request(endpoint(id,"preview-image")));
@@ -587,7 +588,7 @@ async function runSourcePreview(env,id,job,step){
     onlyIf:new Headers({"If-None-Match":"*"}),sha256:fromHex(ready.preview_sha256),
     httpMetadata:{contentType:"image/jpeg"},
     customMetadata:{sha256:ready.preview_sha256,source_sha256:job.source_sha256,
-      kind:"RAW_PREVIEW_ONLY_NO_CORRECTION"}
+      kind:isHeif?"HEIF_PREVIEW_ONLY_NO_CORRECTION":"RAW_PREVIEW_ONLY_NO_CORRECTION"}
   });
   const head=await env.TROPICANA_EDITORIAL_R2.head(objectKey);
   if(!head||head.size!==ready.preview_bytes||
