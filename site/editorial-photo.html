@@ -2137,7 +2137,9 @@ function simpleReviewTarget(data){
  if(!data?.job_id||data.job_id!==intakeId)return null;
  const canvas=data.canvas_fill;
  if(canvas?.can_review&&canvasSplitReady())return {kind:"canvas",label:"Заполнение",accept:true,redo:true};
- if(canvas?.active||canvas?.can_review||canvas?.decision==="APPROVED")return null;
+ if(canvas?.active||canvas?.can_review)return null;
+ if(canvas?.decision==="APPROVED"&&data.can_handoff)return {kind:"next-handoff",label:"Заполнение принято",accept:true,redo:false};
+ if(canvas?.decision==="APPROVED")return null;
  const stage=liveStageDisplayed?.job_id===data.job_id&&data.stage_previews?.find(x=>x.stage===liveStageDisplayed.stage&&x.sha256===liveStageDisplayed.sha256);
  if(data.technical_master_ready&&intakePreviewReady&&intakeSplitFor===data.job_id+data.technical_qa?.master_sha256&&!e("intake-split-viewer").hidden&&(data.can_approve||data.can_operator_approve||data.can_rework_accepted_master||data.can_rework||data.can_canvas_fill||data.can_handoff)){
    if(data.approval?.decision==="APPROVED"&&data.can_canvas_fill)return {kind:"next-canvas",label:"Технический мастер принят",accept:true,redo:data.can_rework_accepted_master===true};
@@ -2226,7 +2228,7 @@ async function stageRecoveryAction(accept,master=false){
   const res=await fetch(base+"/job/"+(accept?"stage-accept":"accepted-rework")+"?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify(payload)});
   const out=await res.json();if(!res.ok)throw Error(out.error||"Действие не выполнено");
   if(intakeId!==id)return;
-  if(accept){await intakeStatus();notice.textContent="Результат принят. Переделать можно в любой момент.";if(liveStageDisplayed?.sha256===ev?.sha256&&liveStageDisplayed?.stage===ev?.stage)e("simple-stage-notice").textContent="Принято";}
+  if(accept){await intakeStatus();notice.textContent="Результат принят. Переделать можно в любой момент.";if(liveStageDisplayed?.sha256===ev?.sha256&&liveStageDisplayed?.stage===ev?.stage)e("simple-stage-notice").textContent=intakeState?.can_retry_failed&&!intakeState?.technical_master_ready?"Превью принято. Продолжить — восстановить полноразмерный мастер.":"Принято";}
   else{const token=jobToken(id);if(token)persistJobToken(out.job_id,token);activateIntake(out.job_id,out.revision_num);}
  }catch(err){if(intakeId===id){notice.textContent=String(err.message||err);e("simple-stage-notice").textContent=String(err.message||err);}}
  finally{if(!accept)hideProgressDispatch();intakeBusy=false;renderStageRecovery(intakeState||{});}
@@ -2609,7 +2611,8 @@ async function intakeDecision(decision){
   });
   const d=await r.json();if(!r.ok)throw Error(d.error||"QA decision failed");
   await intakeStatus();
-  if(decision==="APPROVED"&&document.documentElement.classList.contains("mg4k-embedded")&&!intakeState?.canvas_fill_available){e("intake-destination").value="marins-mg4k";await intakeHandoff();}
+  if(decision==="APPROVED"&&intakeState?.can_canvas_fill){await launchCanvasFill();}
+  else if(decision==="APPROVED"&&document.documentElement.classList.contains("mg4k-embedded")&&!intakeState?.canvas_fill_available){e("intake-destination").value="marins-mg4k";await intakeHandoff();}
  }catch(err){e("intake-message").textContent=String(err);e("simple-stage-notice").textContent=String(err)}
  finally{intakeBusy=false;updateIntakeActions()}
 }
