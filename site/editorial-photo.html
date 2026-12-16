@@ -1044,6 +1044,7 @@ function arrangeTechWorkspace(){
  const sourcePanel=rail.querySelector(".source-entry-panel");
  const yandex=document.createElement("div");yandex.id="dock-yandex";
  yandex.append(sourcePanel.querySelector(".yandex-link-row"));
+ sourcePanel.append(yandex);
  e("yandex-url").placeholder="Ссылка на Яндекс Диск";
  e("yandex-url").setAttribute("aria-label","Ссылка на папку Яндекс Диска");
  e("yandex-open").textContent="Открыть";
@@ -1052,7 +1053,6 @@ function arrangeTechWorkspace(){
  const closeBrowser=document.createElement("button");closeBrowser.className="btn mutebtn";closeBrowser.type="button";closeBrowser.textContent="Закрыть";
  closeBrowser.addEventListener("click",()=>{e("yandex-browser").hidden=true;e("yandex-selection").hidden=true;});
  browserPanel.append(closeBrowser,e("yandex-browser"),e("yandex-selection"));document.body.append(browserPanel);
- sourcePanel.append(yandex);
  const localField=sourcePanel.querySelector(".computer-upload .fields"),file=e("file");
  const fileLabel=document.createElement("label");fileLabel.id="dock-file-label";fileLabel.htmlFor="file";
  fileLabel.innerHTML='<span id="dock-file-name">Файл не выбран</span><span class="dock-file-button">Выбрать файл</span>';
@@ -2257,9 +2257,10 @@ function simpleReviewTarget(data){
    return {kind:"master",label:"Технический мастер",accept:data.can_approve===true||data.can_operator_approve===true,redo:data.can_rework_accepted_master===true||data.can_rework===true};
  }
  if(stage&&(!data.technical_master_ready||data.geometry_hold)&&liveSplitReadyKey&&liveSplitReadyKey===liveStageKey&&!e("intake-live-preview").hidden){
-   if(stage.accepted&&data.can_retry_failed&&!data.technical_master_ready)return {kind:"resume",label:"Превью принято · требуется сохранение TIFF",accept:true,redo:true};
+   if(stage.accepted&&data.can_recheck_integrity)return {kind:"recheck",label:"Мастер сохранён · проверка TIFF",accept:true,redo:true};
    return {kind:"stage",label:stageNames[stage.stage]||"Текущий результат",accept:!stage.accepted,redo:!!(data.can_rework_stage||data.can_retry_failed)};
  }
+ if(data.can_recheck_integrity)return {kind:"recheck",label:"Мастер сохранён",accept:true,redo:!!data.can_retry_failed};
  if(data.can_retry_failed)return {kind:"retry",label:"Повторная обработка",accept:false,redo:true};
  return null;
 }
@@ -2271,7 +2272,7 @@ function renderSimpleReview(data){
  const identity=data.job_id+":"+target.kind+":"+target.label;
  if(panel.dataset.identity!==identity){panel.dataset.identity=identity;e("simple-stage-notice").textContent="";}
  e("simple-stage-name").textContent=target.label;
- e("simple-accept").textContent=target.kind==="resume"?"Продолжить":target.kind==="next-canvas"?"Заполнить":target.kind==="next-handoff"?"Передать":"Принять";
+ e("simple-accept").textContent=target.kind==="recheck"?"Проверить и продолжить":target.kind==="next-canvas"?"Заполнить":target.kind==="next-handoff"?"Передать":"Принять";
  e("simple-accept").hidden=!target.accept;e("simple-redo").hidden=!target.redo;
  e("simple-accept").disabled=intakeBusy||canvasFillBusy;
  e("simple-redo").disabled=intakeBusy||canvasFillBusy;
@@ -2279,7 +2280,7 @@ function renderSimpleReview(data){
 async function simpleReviewAction(accept){
  const data=intakeState,target=simpleReviewTarget(data);
  if(!target||intakeBusy||canvasFillBusy||!(accept?target.accept:target.redo))return;
- if(target.kind==="resume")return stageRecoveryAction(false);
+ if(target.kind==="recheck")return accept?recheckIntegrity():stageRecoveryAction(false);
  if(target.kind==="next-canvas"||target.kind==="next-handoff"){if(!accept)return reworkAcceptedResult(false);return target.kind==="next-canvas"?launchCanvasFill():intakeHandoff();}
  if(target.kind==="stage"||target.kind==="retry")return stageRecoveryAction(accept);
  if(target.kind==="canvas"){
@@ -2338,7 +2339,7 @@ async function stageRecoveryAction(accept,master=false){
   const res=await fetch(base+"/job/"+(accept?"stage-accept":"accepted-rework")+"?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify(payload)});
   const out=await res.json();if(!res.ok)throw Error(out.error||"Действие не выполнено");
   if(intakeId!==id)return;
-  if(accept){await intakeStatus();notice.textContent="Результат принят. Переделать можно в любой момент.";if(liveStageDisplayed?.sha256===ev?.sha256&&liveStageDisplayed?.stage===ev?.stage)e("simple-stage-notice").textContent=intakeState?.can_retry_failed&&!intakeState?.technical_master_ready?"Превью принято. Продолжить — восстановить полноразмерный мастер.":"Принято";}
+  if(accept){await intakeStatus();notice.textContent="Результат принят. Переделать можно в любой момент.";if(liveStageDisplayed?.sha256===ev?.sha256&&liveStageDisplayed?.stage===ev?.stage)e("simple-stage-notice").textContent="Принято";}
   else{const token=jobToken(id);if(token)persistJobToken(out.job_id,token);activateIntake(out.job_id,out.revision_num);}
  }catch(err){if(intakeId===id){notice.textContent=String(err.message||err);e("simple-stage-notice").textContent=String(err.message||err);}}
  finally{if(!accept)hideProgressDispatch();intakeBusy=false;renderStageRecovery(intakeState||{});}
