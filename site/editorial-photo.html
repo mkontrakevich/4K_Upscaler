@@ -438,7 +438,7 @@ body:has(#intake-tech-details[hidden]) #tech-control-panel:not(:has(#source-uplo
 
 /* Unified operation dock. All visible controls share one 40px baseline. */
 #tech-control-dock.unified-stage-dock{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:12px 16px max(12px,env(safe-area-inset-bottom));overflow:visible;max-height:none;background:#102433;border:1px solid #345267;border-bottom:0}
-#tech-control-dock.unified-stage-dock .dock-navigation{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+#tech-control-dock.unified-stage-dock .dock-navigation{grid-column:1/-1;grid-row:1;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
 #tech-control-dock.unified-stage-dock #tech-workflow-nav,#tech-control-dock.unified-stage-dock #tech-dock-progress{display:none!important}
 #dock-unified-status{display:flex;align-items:center;justify-content:space-between;gap:12px;color:#c5dbe7;font-size:12px;font-weight:500;min-height:16px}
 #dock-operation{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -455,7 +455,7 @@ body:has(#intake-tech-details[hidden]) #tech-control-panel:not(:has(#source-uplo
 #tech-control-dock.unified-stage-dock[data-progress-mode="upload"] .tech-phase{--dock-stage-color:#7199ad}
 #tech-control-dock.unified-stage-dock .tech-phase[data-indeterminate="true"] .tech-phase-track::after{width:35%;animation:dock-indeterminate 1.4s ease-in-out infinite alternate}
 @keyframes dock-indeterminate{from{left:0}to{left:65%}}
-#tech-control-dock.unified-stage-dock .workspace-rail{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);height:78px;max-height:78px;gap:20px;align-items:start;overflow-y:auto;overflow-x:hidden}
+#tech-control-dock.unified-stage-dock .workspace-rail{grid-area:auto;grid-column:1/-1;grid-row:2;display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);height:78px;max-height:78px;gap:20px;align-items:start;overflow-y:auto;overflow-x:hidden}
 #tech-control-dock.unified-stage-dock .source-entry-panel{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:5px 10px;align-items:start}
 #tech-control-dock.unified-stage-dock #dock-yandex{grid-column:1;grid-row:1}
 #tech-control-dock.unified-stage-dock .computer-upload{grid-column:2;grid-row:1;min-width:0}
@@ -473,7 +473,8 @@ body:has(#intake-tech-details[hidden]) #tech-control-panel:not(:has(#source-uplo
 #tech-control-dock.unified-stage-dock .btn{min-height:40px;height:auto;font-size:12px;line-height:1.2;white-space:nowrap;border-radius:4px;margin:0;padding:8px 12px}
 #tech-control-dock.unified-stage-dock #simple-stage-actions{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:5px 8px;align-items:center}
 #tech-control-dock.unified-stage-dock #simple-stage-name{grid-row:2;grid-column:1/-1;font-size:11px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
-#tech-control-dock.unified-stage-dock #simple-stage-notice{display:none}
+#tech-control-dock.unified-stage-dock #simple-stage-notice{grid-column:1/-1;margin:0;font-size:11px;overflow-wrap:anywhere}
+#tech-control-dock.unified-stage-dock #simple-stage-notice:empty{display:none}
 #tech-control-dock.unified-stage-dock #simple-stage-actions:has(#simple-accept[hidden]) #simple-redo{grid-column:1/-1}
 #tech-control-dock.unified-stage-dock #simple-stage-actions:has(#simple-redo[hidden]) #simple-accept{grid-column:1/-1}
 #tech-control-dock.unified-stage-dock .raw-process-actions:has(#intake-process[hidden]){display:none}
@@ -2339,7 +2340,7 @@ async function stageRecoveryAction(accept,master=false){
   const res=await fetch(base+"/job/"+(accept?"stage-accept":"accepted-rework")+"?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify(payload)});
   const out=await res.json();if(!res.ok)throw Error(out.error||"Действие не выполнено");
   if(intakeId!==id)return;
-  if(accept){await intakeStatus();notice.textContent="Результат принят. Переделать можно в любой момент.";if(liveStageDisplayed?.sha256===ev?.sha256&&liveStageDisplayed?.stage===ev?.stage)e("simple-stage-notice").textContent="Принято";}
+  if(accept){await intakeStatus();notice.textContent="Результат принят. Переделать можно в любой момент.";if(liveStageDisplayed?.sha256===ev?.sha256&&liveStageDisplayed?.stage===ev?.stage)e("simple-stage-notice").textContent="";}
   else{const token=jobToken(id);if(token)persistJobToken(out.job_id,token);activateIntake(out.job_id,out.revision_num);}
  }catch(err){if(intakeId===id){notice.textContent=String(err.message||err);e("simple-stage-notice").textContent=String(err.message||err);}}
  finally{if(!accept)hideProgressDispatch();intakeBusy=false;renderStageRecovery(intakeState||{});}
