@@ -144,12 +144,12 @@ export async function geometryHistoryHint(env,job){
 export async function geometryExperienceStatus(env,job){
  const record=await readRecord(env,job);
  const feedback=await experienceFeedback(env,job);
- const previous=(await previousRecords(env,job)).slice(0,12).map(({record:r,decision:d})=>({
+ const previous=await Promise.all((await previousRecords(env,job)).slice(0,12).map(async({record:r,decision:d})=>({
   job_id:r.job_id,revision_num:r.revision_num,captured_at:r.captured_at,status:r.status,
   technical_version:r.technical_version,selected_profile:r.attempts.find(a=>a.attempt_number===r.selected_attempt)?.profile||null,
   decision:d?.decision||null,geometry:r.geometry,engine_fingerprint:r.engine_fingerprint,
   selected_residual_deg:r.attempts.find(a=>a.attempt_number===r.selected_attempt)?.residual_deg??null,
-  note:d?.note||null}));
+  note:d?.note||null,candidate_reviews:(await Promise.all(r.attempts.map(a=>readCandidateReview(env,{...job,job_id:r.job_id},a.attempt_number)))).filter(Boolean).map(e=>({attempt_number:e.attempt_number,decision:e.decision,at:e.at,note:e.note}))})));
  if(!record&&!previous.length)return null;
  const candidate_reviews=(await Promise.all((record?.attempts||[]).map(a=>readCandidateReview(env,job,a.attempt_number)))).filter(Boolean);
  return {current:record,previous,feedback,candidate_reviews,
