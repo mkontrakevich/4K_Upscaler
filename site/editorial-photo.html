@@ -2098,7 +2098,7 @@ async function downloadTechnicalDiagnostics(){
  finally{if(intakeId===id)button.disabled=false}
 }
 function clearIntakeBuffer(){
- hideProgressDispatch();resetExperience();
+ resetExperience();hideProgressDispatch();
  renderTechPhases(deriveTechPhases({}));
  e("intake-progress").hidden=true;e("intake-progress").dataset.motion="idle";e("intake-live-stage").hidden=true;
  if(intakePoll)clearInterval(intakePoll);intakePoll=null;
