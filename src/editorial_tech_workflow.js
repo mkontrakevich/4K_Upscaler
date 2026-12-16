@@ -573,7 +573,7 @@ async function runSourcePreview(env,id,job,step){
     if(state.status==="FAILED")throw Error("RAW_thumbnail_failed:"+String(state.error||"unknown"));
   }
   if(!ready)throw Error("RAW_thumbnail_timeout");
-  if(!Number.isSafeInteger(ready.preview_bytes)||ready.preview_bytes<10000||
+  if(!Number.isSafeInteger(ready.preview_bytes)||ready.preview_bytes<(isHeif?512:10000)||
      !SHA.test(String(ready.preview_sha256||""))||
      ready.source_sha256!==job.source_sha256||
      ready.preview_kind!==(isHeif?"HEIF_PRIMARY_NOT_TECH_MASTER":"RAW_CAMERA_THUMBNAIL_NOT_TECH_MASTER"))

@@ -164,8 +164,8 @@ def _preview_worker(job_id: str, expected_sha: str)->None:
             image=cv2.resize(image,(max(1,round(w*ratio)),max(1,round(h*ratio))),
                              interpolation=cv2.INTER_AREA)
         ok,encoded=cv2.imencode(".jpg",image,[cv2.IMWRITE_JPEG_QUALITY,92])
-        if not ok or encoded.nbytes<10000:
-            raise ValueError("RAW_preview_encode_failed")
+        if not ok or encoded.nbytes<(512 if heif_source else 10000):
+            raise ValueError("source_preview_encode_failed")
         output=_path(job_id)/"source-preview.jpg"
         data=encoded.tobytes()
         output.write_bytes(data)
