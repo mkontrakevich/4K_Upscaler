@@ -56,6 +56,36 @@ async function owned(request,env,url,authorizeSession,id) {
 // Only a trusted technical processor with R2 write access can publish QA evidence.
 // Uploading a JPEG does not manufacture a 16-bit RAW-derived technical master.
 
+function approvedGeometryStandard(ap){
+  const f=ap?.guide_fit,q=ap?.guide_output_qa,a=ap?.geometry_acceptance;
+  if(!f||!q||a?.policy!=="GEO001_VISUAL_STANDARD_V1"||a.status!=="PASS"||a.decision!=="AUTO_ACCEPTED")return false;
+  const le=(n,m)=>Number.isFinite(n)&&n>=0&&n<=m;
+  const metrics=(v,m,p,x)=>!!v&&le(v.median_deg,m)&&le(v.p90_deg,p)&&le(v.max_deg,x);
+  const ids=f.primary_pair?.ids||[],rows=q.measurements||[],support=f.independent_support_ids||[];
+  if(!Array.isArray(ids)||!Array.isArray(rows)||!Array.isArray(support)||ids.length!==2||new Set(ids).size!==2)return false;
+  const active=rows.filter(r=>r.vertical_qa===true),measured=active.filter(r=>r.redetected===true);
+  const strong=active.filter(r=>r.classification==="CORROBORATED_VERTICAL_CANDIDATE"),sm=strong.filter(r=>r.redetected===true);
+  const byId=new Map(measured.map(r=>[r.id,r])),projected=new Map((f.projected_guides||[]).map(r=>[r.id,r]));
+  const h=f.horizon||{},hq=q.horizon||{},ind=hq.independent_output||{};
+  const before=q.all_before,after=q.all_after,ex=q.excluded_ids||[],fex=f.source_angle_filter?.excluded_ids||[];
+  const weak=measured.filter(r=>Number.isFinite(r.residual_deg)&&r.residual_deg>1.55);
+  const diagnosticOk=weak.length>0&&metrics(after,.45,1.65,2.25)&&
+    weak.every(r=>r.classification==="UNCLASSIFIED"&&le(r.residual_deg,2.25)&&Number.isFinite(r.before_deg)&&
+      le(r.residual_deg,r.before_deg)&&le(projected.get(r.id)?.residual_deg,2.25)&&
+      Math.abs(r.residual_deg-projected.get(r.id).residual_deg)<=.6)&&
+    weak.length<=.15*measured.length&&Math.abs(Math.max(...weak.map(r=>r.residual_deg))-after.max_deg)<1e-6&&
+    f.primary_zero_lock?.status==="PASS";
+  return f.fit_basis==="CORROBORATED"&&ids.every(i=>byId.get(i)?.classification==="CORROBORATED_VERTICAL_CANDIDATE"&&le(byId.get(i)?.residual_deg,.45)&&le(projected.get(i)?.residual_deg,.15))&&
+    new Set(support.filter(i=>!ids.includes(i))).size>=6&&metrics(f.independent_support_metrics,.45,1.25,1.55)&&metrics(f.corroborated_projected_metrics,.45,1.25,1.55)&&
+    active.length>=8&&sm.length>=8&&measured.length>=.75*active.length&&sm.length>=.75*strong.length&&new Set(sm.map(r=>r.band)).size>=2&&
+    (metrics(after,.45,1.25,1.55)||diagnosticOk)&&metrics(q.corroborated_after,.45,1.25,1.55)&&Number.isFinite(before?.median_deg)&&before.median_deg>0&&after.median_deg<=.20*before.median_deg&&
+    h.status==="AGREES"&&le(Math.abs(h.projected_line?.tilt_deg),.45)&&
+    ((hq.status==="PASS"&&le(Math.abs(hq.output_line?.tilt_deg),.45)&&le(hq.residual_pitch_deg,1.05))||
+      (hq.status==="HOLD"&&ind.status==="UNVERIFIED"&&ind.reason==="MATCHED_FAMILY_INSUFFICIENT"))&&
+    Array.isArray(ex)&&Array.isArray(fex)&&JSON.stringify([...new Set(ex)].sort())===JSON.stringify([...new Set(fex)].sort())&&
+    !ids.some(i=>ex.includes(i))&&new Set(rows.map(r=>r.id)).size===rows.length;
+}
+
 async function verifiedTech(env,job) {
   const proof=await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"technical/qa.json"));
   if(!proof)return null;
@@ -152,7 +182,55 @@ async function verifiedTech(env,job) {
      ))||
      (autoPerspective&&(
        q.qa_checks?.AUTO_VERTICAL_PERSPECTIVE_CORRECTED!=="PASS"||
-       ap?.engine!=="AUTO_VERTICAL_PERSPECTIVE_V1"||
+       !["AUTO_VERTICAL_PERSPECTIVE_V1","GUIDE_CAMERA_ROTATION_V1"].includes(ap?.engine)||
+       (ap?.engine==="GUIDE_CAMERA_ROTATION_V1"&&(
+         ap.guide_policy!=="FIXED_GEOMETRY_GUIDES_V1"||
+         !/^[a-f0-9]{64}$/.test(ap.guide_registry_sha256||"")||
+         ap.guide_fit?.registry_sha256!==ap.guide_registry_sha256||
+         ap.guide_fit?.target_orientation_deg!==90||
+         (ap.guide_fit?.model_gate!=="PASS"&&!approvedGeometryStandard(ap))||
+         !Array.isArray(ap.guide_fit?.primary_pair?.ids)||ap.guide_fit.primary_pair.ids.length!==2||
+         new Set(ap.guide_fit.primary_pair.ids).size!==2||
+         !Array.isArray(ap.guide_fit?.independent_support_ids)||ap.guide_fit.independent_support_ids.length<6||
+         ap.guide_fit.independent_support_ids.some(id=>ap.guide_fit.primary_pair.ids.includes(id))||
+         ap.guide_fit?.source_angle_filter?.policy!=="SOURCE_VERTICAL_ANGLE_ENVELOPE_V1"||
+         ap.guide_fit.source_angle_filter.stage!=="POST_OPTICS_PRE_WARP"||
+         !Array.isArray(ap.guide_fit.source_angle_filter.excluded_ids)||
+         ap.guide_fit.source_angle_filter.excluded_ids.some(id=>ap.guide_fit.primary_pair.ids.includes(id)||ap.guide_fit.independent_support_ids.includes(id))||
+         !Array.isArray(ap.guide_output_qa?.excluded_ids)||
+         JSON.stringify([...ap.guide_fit.source_angle_filter.excluded_ids].sort())!==JSON.stringify([...ap.guide_output_qa.excluded_ids].sort())||
+         !Array.isArray(ap.guide_fit.source_angle_filter.records)||
+         !ap.guide_fit.source_angle_filter.records.every(r=>Number.isFinite(r.signed_angle_deg)&&Number.isFinite(r.expected_vertical_angle_deg)&&Number.isFinite(r.angle_limit_deg)&&Number.isFinite(r.deviation_from_vp_deg)&&(
+           ap.guide_fit.source_angle_filter.excluded_ids.includes(r.id)?
+             r.role==="INCLINED_PLANE_HYPOTHESIS"&&Math.abs(r.signed_angle_deg)>r.angle_limit_deg&&r.deviation_from_vp_deg>3:
+             r.role==="VERTICAL_CANDIDATE"))||
+         ap.guide_fit?.horizon?.policy!=="INDEPENDENT_HORIZONTAL_VANISHING_FAMILIES_V1"||
+         !["AGREES","INFERRED_ONLY"].includes(ap.guide_fit.horizon.status)||
+         ap.guide_fit.horizon.other_perspective_lines_horizontalized!==false||
+         !Number.isFinite(ap.guide_fit.horizon.projected_line?.tilt_deg)||
+         Math.abs(ap.guide_fit.horizon.projected_line.tilt_deg)>.45||
+         (ap.guide_fit.horizon.status==="AGREES"&&!approvedGeometryStandard(ap)&&(
+           ap.guide_output_qa?.horizon?.status!=="PASS"||
+           !Number.isFinite(ap.guide_output_qa.horizon.output_line?.tilt_deg)||
+           Math.abs(ap.guide_output_qa.horizon.output_line.tilt_deg)>.45||
+           !Number.isFinite(ap.guide_output_qa.horizon.residual_pitch_deg)||
+           ap.guide_output_qa.horizon.residual_pitch_deg>1.05
+         ))||
+         (ap.guide_fit.horizon.status==="INFERRED_ONLY"&&ap.guide_output_qa?.horizon?.status!=="UNVERIFIED")||
+         ap.guide_output_qa?.source_registry_sha256!==ap.guide_registry_sha256||
+         (ap.guide_output_qa?.status!=="PASS"&&!approvedGeometryStandard(ap))||
+         ap.guide_output_qa?.method!=="INDEPENDENT_OUTPUT_LSD_SPATIAL_MATCH"||
+         ap.guide_output_qa?.corroborated_after?.count<8||
+         !Number.isFinite(ap.guide_output_qa?.corroborated_after?.max_deg)||
+         (!approvedGeometryStandard(ap)&&(
+           ap.guide_output_qa.corroborated_after.max_deg>1.2||
+           ap.guide_output_qa.corroborated_after.p90_deg>1.05||
+           ap.guide_output_qa.corroborated_after.median_deg>.45||
+           !Array.isArray(ap.guide_output_qa?.bands)||ap.guide_output_qa.bands.length<3||
+           !ap.guide_output_qa.bands.every(b=>b.status==="PASS"&&b.count===b.measured_count)))||
+         ap.crop_area_fraction!==0||ap.horizontal_depth_preserved_by_design!==true||
+         ap.facade_frontality_changed!==false
+       ))||
        ap?.geometry_transform!=="AUTO_VERTICAL_PERSPECTIVE_CORRECTION"||
        ap?.HDR_applied!==false||ap?.generative_processing!==false||
        !Number.isFinite(ap?.crop_area_fraction)||ap.crop_area_fraction<0||ap.crop_area_fraction>.30||
