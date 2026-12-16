@@ -768,6 +768,7 @@ function arrangeTechWorkspace(){
  const workflow=document.querySelector("body>.workflow-nav");if(workflow)top.append(workflow);
  for(const id of ["intake-status-row","intake-live-stage","intake-progress","intake-phase-strip"])top.append(e(id));
  const heading=controls.querySelector(".qa-head");if(heading)heading.hidden=true;
+ controls.prepend(e("intake-failure-panel"));
  // Keep each viewer with its own local zoom/split controls, while preserving
  // the parent panel's visibility contract after moving it to the photo column.
  function portal(id,parents){
@@ -1727,7 +1728,7 @@ function deriveTechPhases(data,pending=false){
      else if(i===current)set(steps[i].id,failed?"hold":"active",failed?"Остановлено":
        stage==="geometry_retry_1"?"Попытка 2 из 3":stage==="geometry_retry_2"?"Попытка 3 из 3":"Выполняется");
    }
-   note=failed?"Обработка остановлена. Результат не подтверждён.":
+   note=failed?"Проверьте последний сохранённый результат.":
      current===3?"Сохранение и проверка TIFF. Качество этапов ещё не подтверждено.":
      "Техническая обработка · процент по серверным этапам.";
  }
@@ -1754,6 +1755,11 @@ function deriveTechPhases(data,pending=false){
    for(let i=0;i<3;i++)set(steps[i].id,"review","Нет полной диагностики");
    if(data.geometry_hold)set("geometry","hold","Не подтверждена");
    note=approved?"Мастер утверждён; отчёт этапов недоступен.":"Мастер создан; требуется проверка.";
+ }
+ for(const checkpoint of data.stage_previews||[]){
+   if(!defs.some(([id])=>id===checkpoint.stage))continue;
+   if(checkpoint.accepted)set(checkpoint.stage,"done","Принято пользователем");
+   else if(!ready)set(checkpoint.stage,checkpoint.operation_status==="HOLD"?"hold":"review",checkpoint.operation_status==="HOLD"?"Результат для приёмки":"Результат сохранён");
  }
  const canvas=data.canvas_fill;
  let scope="technical";
