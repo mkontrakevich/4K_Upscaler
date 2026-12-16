@@ -341,6 +341,30 @@
 #tech-control-panel:has(#simple-stage-actions:not([hidden])) #intake-failure-panel{background:none;border:0;padding:0}
 #tech-control-panel:has(#simple-stage-actions:not([hidden])) #intake-failure-panel>strong,#tech-control-panel:has(#simple-stage-actions:not([hidden])) #intake-failure-panel>p:not(#intake-stage-review-message),#tech-control-panel:has(#simple-stage-actions:not([hidden])) #intake-failure-details{display:none!important}
 #tech-photo-workspace:has(.photo-portal:not([hidden])>#intake-canvas-split-viewer:not([hidden])) :is(#intake-split-viewer,#intake-live-preview,#intake-source-stage,#intake-image-workspace){display:none!important}
+
+/* Compact stage strip and single, non-modal progress notification. */
+#tech-top-state{min-height:32px;margin:0 0 12px}
+#tech-top-state #intake-phase-strip{grid-template-rows:32px;min-height:32px;gap:0 8px;visibility:visible}
+#tech-top-state #intake-phase-strip[hidden]{visibility:hidden}
+#tech-top-state .tech-phase small,#tech-top-state .tech-phase-note{display:none!important}
+#tech-progress-popup{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:20px;width:min(960px,calc(100vw - 32px));padding:12px 16px;pointer-events:auto}
+#tech-popup-content{min-width:0;pointer-events:none}
+#tech-popup-toggle{min-width:112px;white-space:nowrap;margin:0;font-size:12px}
+#tech-progress-popup[data-collapsed="true"]{width:auto;grid-template-columns:auto;padding:6px}
+#tech-progress-popup[data-collapsed="true"] #tech-popup-content{display:none}
+#tech-progress-popup #intake-live-stage,#tech-progress-popup .upload-live-caption{margin:0 0 6px}
+#tech-progress-popup progress{appearance:none;-webkit-appearance:none;width:100%;height:5px;border:0;border-radius:3px;background:#284657;margin:5px 0 0;overflow:hidden}
+#tech-progress-popup progress::-webkit-progress-bar{background:#284657;border-radius:3px}
+#tech-progress-popup progress::-webkit-progress-value{background:#69c9e8;border-radius:3px;transition:width .2s linear}
+#tech-progress-popup progress::-moz-progress-bar{background:#69c9e8;border-radius:3px}
+#tech-progress-popup progress:indeterminate::-webkit-progress-bar{background:transparent}
+#source-upload-state:is([data-phase="uploading"],[data-phase="checking"],[data-phase="stored"],[data-phase="starting"],[data-phase="analyzing"],[data-phase="ready"]){display:none!important}
+body:has(#tech-progress-popup:not([hidden])) #upload-result{display:none!important}
+#live-split-controls{gap:0;margin:6px 0;width:100%}
+#live-split-range{width:100%;margin:0}
+.qa-split-range{gap:0}.qa-split-range output{display:none}
+#intake-tech-details #legacy-archive{margin:8px 0 0;min-width:0}
+@media(max-width:600px){#tech-top-state{min-height:60px}#tech-top-state #intake-phase-strip{grid-template-rows:28px 28px;min-height:60px;gap:4px 8px}#tech-progress-popup{gap:10px;padding:10px;width:calc(100vw - 20px)}#tech-popup-toggle{min-width:0;padding:8px;font-size:11px}}
 </style><link rel="stylesheet" href="/editorial-compare.css"></head><body>
 <header><div class="brand">MG <span>4K</span> / TECH MASTER</div><nav><a href="/">MG4K GENERATIVE</a> <a href="/studio">MG4K Studio</a></nav></header>
 <style>.mg4k-embedded body>header{display:none!important}.mg4k-embedded body{padding-top:0}</style><link rel="stylesheet" href="/studio.css">
@@ -478,7 +502,7 @@
           <span id="live-split-before-label" class="live-split-label" hidden>Исходник</span>
           <span id="live-split-after-label" class="live-split-label" hidden>Результат</span>
         </div>
-        <div id="live-split-controls" class="live-split-controls" hidden><span>Исходник</span><input id="live-split-range" type="range" min="0" max="100" step="1" value="50" aria-label="Граница сравнения исходника и результата"><span>Результат</span></div>
+        <div id="live-split-controls" class="live-split-controls" hidden><input id="live-split-range" type="range" min="0" max="100" step="1" value="50" aria-label="Граница сравнения исходника и результата"></div>
         <p class="muted" id="intake-live-preview-caption"></p>
         <p class="muted" id="live-split-notice" role="status"></p>
       </figure>
@@ -830,9 +854,9 @@ function arrangeTechWorkspace(){
  top.append(e("intake-phase-strip"));
  const popup=document.createElement("section");popup.id="tech-progress-popup";popup.hidden=true;
  popup.setAttribute("aria-label","Текущий процесс");popup.setAttribute("role","status");popup.setAttribute("aria-live","polite");
- popup.innerHTML='<div class="tech-popup-heading">Выполняется обработка</div><div id="tech-popup-pending" hidden></div><div id="tech-popup-source" hidden><div id="tech-popup-source-label"></div><progress aria-label="Подготовка исходника"></progress></div>';
+ popup.innerHTML='<div id="tech-popup-content"><div id="tech-popup-pending" hidden></div><div id="tech-popup-source" hidden><div id="tech-popup-source-label"></div><progress aria-label="Подготовка исходника"></progress></div></div><button id="tech-popup-toggle" class="btn mutebtn" type="button" aria-expanded="true">Свернуть</button>';
  document.body.append(popup);
- for(const id of ["intake-status-row","intake-live-stage","intake-progress","local-upload-live"])popup.append(e(id));
+ for(const id of ["intake-status-row","intake-live-stage","intake-progress","local-upload-live"])e("tech-popup-content").append(e(id));
  const bar=e("intake-progress"),local=e("local-upload-live"),source=e("source-upload-state"),pending=e("tech-popup-pending");
  function syncProgressPopup(){
   const technical=bar.dataset.motion==="active"&&!bar.hidden;
@@ -842,8 +866,16 @@ function arrangeTechWorkspace(){
   popup.dataset.mode=technical?"technical":dispatch?"dispatch":upload?"upload":preparation?"source":"idle";
   e("tech-popup-source").hidden=!preparation;
   e("tech-popup-source-label").textContent=e("source-state-title").textContent;
-  popup.hidden=!(technical||dispatch||upload||preparation);
+  const active=technical||dispatch||upload||preparation;
+  if(!active||popup.hidden){popup.dataset.collapsed="false";e("tech-popup-toggle").textContent="Свернуть";e("tech-popup-toggle").setAttribute("aria-expanded","true");}
+  popup.hidden=!active;
  }
+ e("tech-popup-toggle").addEventListener("click",()=>{
+  const collapsed=popup.dataset.collapsed!=="true";
+  popup.dataset.collapsed=String(collapsed);
+  e("tech-popup-toggle").textContent=collapsed?"Показать ход обработки":"Свернуть";
+  e("tech-popup-toggle").setAttribute("aria-expanded",String(!collapsed));
+ });
  const progressObserver=new MutationObserver(syncProgressPopup);
  for(const node of [bar,local,source,pending])progressObserver.observe(node,{attributes:true,childList:true,characterData:true,subtree:node===source,attributeFilter:["hidden","data-motion","data-phase","value"]});
  syncProgressPopup();
@@ -867,7 +899,7 @@ function arrangeTechWorkspace(){
  portal("intake-rejected-stage",["intake-failure-panel"]);
  portal("intake-experience-compare",["intake-experience"]);
  portal("intake-canvas-split-viewer",["intake-canvas-fill","intake-canvas-review"]);
- const archive=e("legacy-archive");if(archive)controls.append(archive);
+ const archive=e("legacy-archive");if(archive)e("intake-tech-details").append(archive);
  const empty=document.createElement("div");empty.className="photo-empty";empty.textContent="Выберите фотографию для обработки";photo.append(empty);
 }
 arrangeTechWorkspace();
