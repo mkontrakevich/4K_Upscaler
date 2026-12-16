@@ -383,7 +383,7 @@ body:has(#intake-tech-details[hidden]) #tech-control-panel:not(:has(#source-uplo
 .tech-docked #intake-source-image{width:100%;height:auto;max-height:calc(var(--tech-photo-height) - 24px);object-fit:contain;margin:0 auto}
 .tech-docked #intake-live-preview-image{width:100%;max-height:calc(var(--tech-photo-height) - 52px);height:auto;object-fit:contain}
 .tech-docked #live-split-frame{max-height:calc(var(--tech-photo-height) - 52px)}
-.tech-docked #intake-live-preview-caption,.tech-docked #live-split-notice{display:none}
+.tech-docked #intake-live-preview-caption,.tech-docked #intake-live-preview:has(#live-split-frame[data-split-ready="true"]) #live-split-notice{display:none}
 .tech-docked #live-split-controls{margin:2px 0}
 .tech-docked #tech-photo-workspace .qa-split-viewport{height:max(100px,calc(var(--tech-photo-height) - 115px));min-height:0}
 .tech-docked #tech-photo-workspace .qa-split-viewer:fullscreen .qa-split-viewport{height:auto;flex:1}
@@ -398,14 +398,14 @@ body:has(#intake-tech-details[hidden]) #tech-control-panel:not(:has(#source-uplo
 #tech-control-dock #tech-top-state{min-height:0;margin:0}
 #tech-control-dock #intake-phase-strip{grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:28px;min-height:28px}
 #tech-control-dock #intake-phase-strip[hidden]{display:grid!important;visibility:hidden}
-#tech-dock-progress{min-height:34px;display:grid;align-items:center}
+#tech-dock-progress{height:40px;min-height:40px;display:grid;align-items:center;overflow:auto}
 #tech-dock-idle{font-size:11px;color:#90adbf}
 #tech-dock-idle:empty{display:none}
 #tech-control-dock #tech-progress-popup{position:static;transform:none;width:100%;padding:0;display:block;background:transparent;border:0;box-shadow:none;pointer-events:auto}
 #tech-control-dock #tech-progress-popup[hidden]{display:none!important}
 #tech-control-dock #tech-popup-toggle{display:none!important}
 #tech-control-dock #tech-progress-popup[data-collapsed="true"] #tech-popup-content{display:block}
-#tech-control-dock .workspace-rail{position:static;max-height:116px;overflow:auto;display:grid;grid-template-columns:minmax(240px,1fr) minmax(0,1.5fr);align-items:start;gap:12px;padding:0;scrollbar-width:thin}
+#tech-control-dock .workspace-rail{position:static;height:96px;max-height:96px;overflow:auto;display:grid;grid-template-columns:minmax(240px,1fr) minmax(0,1.5fr);align-items:start;gap:12px;padding:0;scrollbar-width:thin}
 #tech-control-dock .workspace-rail>.panel{background:transparent;border:0;padding:0;margin:0;min-width:0}
 #tech-control-dock .source-entry-panel{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;align-items:start}
 #tech-control-dock .source-entry-panel>.eyebrow,#tech-control-dock .source-entry-panel>h2{display:none}
@@ -429,7 +429,7 @@ body:has(#intake-tech-details[hidden]) #tech-control-panel:not(:has(#source-uplo
  #tech-control-dock #tech-workflow-nav .workflow-step{padding:4px;gap:3px;min-height:28px}
  #tech-control-dock #tech-workflow-nav .workflow-step strong{font-size:9px}
  #tech-control-dock #intake-phase-strip{grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:24px;min-height:24px}
- #tech-control-dock .workspace-rail{grid-template-columns:minmax(0,1fr);max-height:132px;gap:6px}
+ #tech-control-dock .workspace-rail{grid-template-columns:minmax(0,1fr);height:132px;max-height:132px;gap:6px}
  #tech-control-dock #simple-stage-actions{grid-template-columns:1fr 1fr}
  #tech-control-dock #simple-stage-name{grid-column:1/-1}
  .tech-docked main{padding-inline:8px}
@@ -995,10 +995,10 @@ function arrangeTechWorkspace(){
  };
  const resize=new ResizeObserver(measure);resize.observe(dock);
  const header=document.querySelector("body>header");if(header)resize.observe(header);measure();
- const updateIdle=()=>{idle.textContent=popup.hidden?(e("source-upload-state").dataset.phase==="idle"?"Выберите фотографию":e("source-state-title").textContent||"Готово"):"";};
+ const updateIdle=()=>{idle.textContent=popup.hidden?(source.dataset.phase==="idle"?"Выберите фотографию":source.dataset.phase==="later"?e("intake-status").textContent||"Готово":e("source-state-title").textContent||"Готово"):"";};
  const idleObserver=new MutationObserver(updateIdle);
  idleObserver.observe(popup,{attributes:true,attributeFilter:["hidden"]});
- idleObserver.observe(source,{attributes:true,attributeFilter:["data-phase"],subtree:false});updateIdle();
+ idleObserver.observe(source,{attributes:true,attributeFilter:["data-phase"],subtree:false});idleObserver.observe(e("intake-status"),{childList:true,characterData:true,subtree:true});updateIdle();
  const empty=document.createElement("div");empty.className="photo-empty";empty.textContent="Выберите фотографию для обработки";photo.append(empty);
 }
 arrangeTechWorkspace();
