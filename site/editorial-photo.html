@@ -479,15 +479,29 @@ body:has(#intake-tech-details[hidden]) #tech-control-panel:not(:has(#source-uplo
  #tech-control-dock{width:calc(100vw - 12px);max-height:48dvh;padding:8px 10px max(8px,env(safe-area-inset-bottom))}
 }
 
+/* Explicit phase controls and no stale checkpoint action during processing. */
+#tech-control-dock #tech-workflow-nav{grid-template-columns:repeat(6,minmax(0,1fr))}
+#tech-control-dock #tech-workflow-nav .workflow-step strong{font-size:clamp(9px,2.4vw,12px);text-transform:none}
+#tech-control-dock #tech-workflow-nav .workflow-step[data-stage-state="skipped"]:after{width:100%;background:#687d88}
+#tech-control-dock #simple-stage-actions:has(#simple-redo[hidden]) #simple-accept,
+#tech-control-dock #simple-stage-actions:has(#simple-accept[hidden]) #simple-redo{grid-column:1/-1}
+#tech-control-dock #simple-stage-actions[data-kind="next-canvas"]~#intake-canvas-fill #intake-canvas-start{display:none!important}
+#tech-control-dock #simple-stage-actions[data-kind="next-handoff"]~#intake-destination-panel #intake-handoff{display:none!important}
+#tech-control-dock #simple-stage-actions[data-kind="next-canvas"] #simple-accept{grid-column:1/-1}
+#tech-control-dock #simple-stage-actions[data-kind="next-canvas"] #simple-redo{grid-column:1/-1}
+#tech-control-dock:has(#simple-stage-actions:not([hidden])) .source-entry-panel .source-help{display:none}
+#tech-control-dock:has(#simple-stage-actions:not([hidden])) .workspace-rail{gap:4px}
 </style><link rel="stylesheet" href="/editorial-compare.css"></head><body>
 <header><div class="brand">MG <span>4K</span> / TECH MASTER</div><nav><a href="/">MG4K GENERATIVE</a> <a href="/studio">MG4K Studio</a></nav></header>
 <style>.mg4k-embedded body>header{display:none!important}.mg4k-embedded body{padding-top:0}</style><link rel="stylesheet" href="/studio.css">
 <main>
 <nav id="tech-workflow-nav" class="workflow-nav" aria-label="Этапы работы">
-  <div class="workflow-step active" data-raw-stage="1" data-stage-state="current"><b>1</b><span><strong>ЗАГРУЗКА</strong><small>оригинал и превью</small></span></div>
-  <div class="workflow-step" data-raw-stage="2" data-stage-state="pending"><b>2</b><span><strong>КОРРЕКЦИЯ</strong><small>автоанализ по кнопке</small></span></div>
-  <div class="workflow-step" data-raw-stage="3" data-stage-state="pending"><b>3</b><span><strong>СРАВНЕНИЕ</strong><small>исходник и результат</small></span></div>
-  <div class="workflow-step" data-raw-stage="4" data-stage-state="pending"><b>4</b><span><strong>ПЕРЕДАЧА</strong><small>в MG4K</small></span></div>
+  <div class="workflow-step active" data-raw-stage="1" data-stage-state="current"><b>1</b><span><strong>Файл</strong><small>оригинал и превью</small></span></div>
+  <div class="workflow-step" data-raw-stage="2" data-stage-state="pending"><b>2</b><span><strong>Оптика</strong><small>фотограмметрическая коррекция</small></span></div>
+  <div class="workflow-step" data-raw-stage="3" data-stage-state="pending"><b>3</b><span><strong>Геометрия</strong><small>вертикали и горизонт</small></span></div>
+  <div class="workflow-step" data-raw-stage="4" data-stage-state="pending"><b>4</b><span><strong>Свет</strong><small>фотометрия и приёмка TIFF</small></span></div>
+  <div class="workflow-step" data-raw-stage="5" data-stage-state="pending"><b>5</b><span><strong>Среда</strong><small>генерация окружения</small></span></div>
+  <div class="workflow-step" data-raw-stage="6" data-stage-state="pending"><b>6</b><span><strong>Экспорт</strong><small>передача в MG4K</small></span></div>
 </nav>
 <h1>Подготовить фотографию</h1>
 
@@ -1048,7 +1062,7 @@ function arrangeTechWorkspace(){
  const workflow=e("tech-workflow-nav"),uploadBar=e("local-upload-progress");
  const syncUnifiedProgress=()=>{
    const steps=[...workflow.querySelectorAll("[data-raw-stage]")];
-   const complete=steps.filter(step=>step.dataset.stageState==="completed").length;
+   const complete=steps.filter(step=>["completed","skipped"].includes(step.dataset.stageState)).length;
    const mode=popup.hidden?"idle":popup.dataset.mode;
    const activeBar=mode==="upload"?uploadBar:mode==="technical"?bar:null;
    const measured=activeBar&&activeBar.hasAttribute("value")?Math.max(0,Math.min(100,activeBar.value)):0;
@@ -1058,7 +1072,7 @@ function arrangeTechWorkspace(){
      if(current)step.setAttribute("aria-current","step");else step.removeAttribute("aria-current");
    }
    const current=steps.find(step=>step.dataset.stageState==="current");
-   workflow.setAttribute("aria-label","Этапы работы: "+(current?.querySelector("strong")?.textContent||"Завершено")+(activeBar?.hasAttribute("value")?" · "+Math.round(measured)+"%":"")+" · завершено "+complete+" из 4");
+   workflow.setAttribute("aria-label","Этапы работы: "+(current?.querySelector("strong")?.textContent||"Завершено")+(activeBar?.hasAttribute("value")?" · "+Math.round(measured)+"%":"")+" · завершено "+complete+" из "+steps.length);
  };
  const unifiedObserver=new MutationObserver(syncUnifiedProgress);
  unifiedObserver.observe(workflow,{subtree:true,attributes:true,attributeFilter:["data-stage-state"]});
@@ -1240,11 +1254,19 @@ async function startInlineSplit(id,masterSHA){
 }
 
 function updateRawStages(data){
- const completed=data.mg4k_imported?4:data.approval?.decision==="APPROVED"?3:
-   data.technical_master_ready?2:data.status==="AWAITING_TECH_PROCESSING"&&!data.source_preview_ready?0:1;
+ const canvas=data.canvas_fill,approved=data.approval?.decision==="APPROVED";
+ const activeStage=data.stage||"";
+ const checkpoints=data.stage_previews||[];
+ const reached=id=>checkpoints.some(p=>p.stage===id);
+ const canvasDone=canvas?.decision==="APPROVED"&&canvas.can_download===true;
+ const completed=data.mg4k_imported?6:canvasDone||(approved&&!data.canvas_fill_available&&!canvas)?5:
+   approved||data.canvas_geometry_warning?4:data.technical_master_ready?3:
+   /^(photometric_|master_|technical_qa_ready)/.test(activeStage)||reached("photometry")||reached("geometry")?3:
+   /^geometry_/.test(activeStage)?2:
+   data.source_preview_ready||reached("optics")||data.parent_job_id?1:0;
  for(const node of document.querySelectorAll("[data-raw-stage]")){
    const n=Number(node.dataset.rawStage);
-   node.dataset.stageState=n<=completed?"completed":n===completed+1?"current":"pending";
+   node.dataset.stageState=n===5&&approved&&!data.canvas_fill_available&&!canvas?"skipped":n<=completed?"completed":n===completed+1?"current":"pending";
  }
  const previewText=data.source_preview_ready?
    (intakeStagePreviewFor===data.job_id?"Оригинал доступен; анализ запускается только кнопкой.":"Загружаю превью оригинала…"):
@@ -1307,7 +1329,7 @@ async function renderCanvasFill(data){
  const active=c?.active===true;
  e("intake-canvas-start").disabled=canvasFillBusy||data.can_canvas_fill!==true;
  e("intake-canvas-start").hidden=!c&&data.geometry_hold===true&&!data.canvas_geometry_warning&&!data.can_canvas_fill;
- e("intake-canvas-start").textContent=c?.can_reuse_donor?"Пересобрать швы без оплаты":c?.can_retry?"Повторить заполнение":"Заполнить пустые области";
+ e("intake-canvas-start").textContent=c?.can_reuse_donor?"Пересобрать швы без оплаты":c?.can_retry?"Повторить генерацию окружения":"Сгенерировать окружение";
  e("intake-canvas-regenerate").hidden=!(c?.can_reuse_donor&&c?.can_retry);
  e("intake-canvas-regenerate").disabled=canvasFillBusy||!(c?.can_reuse_donor&&c?.can_retry);
  e("intake-canvas-progress").hidden=studioEmbedded||(!active&&typeof c?.progress!=="number");
@@ -1434,7 +1456,10 @@ function renderSceneIntelligence(data){
  const r=data.scene_intelligence,ready=r?.status==="READY",pending=sceneAnalysisBusy||r?.status==="PENDING";
  const canStart=data.can_start_processing===true&&intakeStagePreviewFor===data.job_id&&!!data.job_id;
  const canAnalyze=canStart&&data.scene_vision_available&&!r&&!pending;
- e("intake-scene-intelligence").hidden=!(canStart&&(data.scene_vision_available||r)||ready);
+ const scenePanel=e("intake-scene-intelligence");
+ const sceneParent=canStart?e("tech-control-panel"):e("intake-tech-details");
+ if(sceneParent&&scenePanel.parentElement!==sceneParent)sceneParent.append(scenePanel);
+ scenePanel.hidden=!(canStart&&(data.scene_vision_available||r)||ready);
  e("intake-scene-title").textContent=ready?"Тип кадра определён":pending?"Анализируем фотографию":r?"Смысловой анализ не завершён":"Анализ фотографии";
  e("intake-scene-result").textContent=ready?(SCENE_TYPE_NAMES[r.scene?.type]||"Не определён")+(r.scene?.subject?" · "+r.scene.subject:""):"";
  e("intake-scene-detail").textContent=ready?((r.scene?.reason||"")+" · Гипотеза проверяется по измеренным линиям."):(pending?"Пиксели не изменяются.":r?"Можно продолжить математическую коррекцию без ИИ.":"ИИ определит главный объект и замысел кадра. Затем геометрия будет проверена математически.");
@@ -2160,7 +2185,7 @@ function setIntake(data){
  updateIntakeActions();
 }
 let liveStageURL=null,liveStageKey="",liveStageRequest=null,liveStageDisplayed=null;
-const stageNames={optics:"02 · После оптики",geometry:"03 · После геометрии",photometry:"04 · После света и цвета",rejected:"Последний результат обработки"};
+const stageNames={optics:"02 · Фотограмметрия / оптика",geometry:"03 · Геометрическая коррекция",photometry:"04 · Свет и цвет",rejected:"Последний результат обработки"};
 let liveSplitReadyKey="",liveSplitRequest="",liveSplitPointer=null;
 function setLiveSplit(value){
  const cut=Math.max(0,Math.min(100,Number(value)||0));
@@ -2206,6 +2231,9 @@ function simpleReviewTarget(data){
  if(canvas?.active||canvas?.can_review)return null;
  if(canvas?.decision==="APPROVED"&&data.can_handoff)return {kind:"next-handoff",label:"Заполнение принято",accept:true,redo:false};
  if(canvas?.decision==="APPROVED")return null;
+ // Server-confirmed next actions must not depend on a still-mounted comparison viewer.
+ if((data.approval?.decision==="APPROVED"||data.canvas_geometry_warning)&&data.can_canvas_fill)return {kind:"next-canvas",label:"Техническая коррекция завершена",accept:true,redo:data.can_rework_accepted_master===true};
+ if(data.approval?.decision==="APPROVED"&&data.can_handoff)return {kind:"next-handoff",label:data.canvas_fill_available?"Технический мастер принят":"Пустых областей нет · генерация не требуется",accept:true,redo:data.can_rework_accepted_master===true};
  const stage=liveStageDisplayed?.job_id===data.job_id&&data.stage_previews?.find(x=>x.stage===liveStageDisplayed.stage&&x.sha256===liveStageDisplayed.sha256);
  if(data.technical_master_ready&&intakePreviewReady&&intakeSplitFor===data.job_id+data.technical_qa?.master_sha256&&!e("intake-split-viewer").hidden&&(data.can_approve||data.can_operator_approve||data.can_rework_accepted_master||data.can_rework||data.can_canvas_fill||data.can_handoff)){
    if(data.approval?.decision==="APPROVED"&&data.can_canvas_fill)return {kind:"next-canvas",label:"Технический мастер принят",accept:true,redo:data.can_rework_accepted_master===true};
@@ -2213,8 +2241,11 @@ function simpleReviewTarget(data){
    return {kind:"master",label:"Технический мастер",accept:data.can_approve===true||data.can_operator_approve===true,redo:data.can_rework_accepted_master===true||data.can_rework===true};
  }
  if(stage&&(!data.technical_master_ready||data.geometry_hold)&&liveSplitReadyKey&&liveSplitReadyKey===liveStageKey&&!e("intake-live-preview").hidden){
-   if(stage.accepted&&data.can_retry_failed&&!data.technical_master_ready)return {kind:"resume",label:"Превью принято · требуется сохранение TIFF",accept:true,redo:true};
-   return {kind:"stage",label:stageNames[stage.stage]||"Текущий результат",accept:!stage.accepted,redo:!!(data.can_rework_stage||data.can_retry_failed)};
+   if(stage.accepted){
+     if(data.can_retry_failed&&!data.technical_master_ready)return {kind:"retry",label:"Этап принят · обработка остановлена. Повтор создаст новую версию.",accept:false,redo:true};
+     return null;
+   }
+   return {kind:"stage",label:stageNames[stage.stage]||"Текущий результат",accept:true,redo:!!(data.can_rework_stage||data.can_retry_failed)};
  }
  if(data.can_retry_failed)return {kind:"retry",label:"Повторная обработка",accept:false,redo:true};
  return null;
@@ -2227,7 +2258,7 @@ function renderSimpleReview(data){
  const identity=data.job_id+":"+target.kind+":"+target.label;
  if(panel.dataset.identity!==identity){panel.dataset.identity=identity;e("simple-stage-notice").textContent="";}
  e("simple-stage-name").textContent=target.label;
- e("simple-accept").textContent=target.kind==="resume"?"Продолжить":target.kind==="next-canvas"?"Заполнить":target.kind==="next-handoff"?"Передать":"Принять";
+ e("simple-accept").textContent=target.kind==="resume"?"Продолжить":target.kind==="next-canvas"?"Сгенерировать окружение":target.kind==="next-handoff"?"Сохранить и передать":"Принять";
  e("simple-accept").hidden=!target.accept;e("simple-redo").hidden=!target.redo;
  e("simple-accept").disabled=intakeBusy||canvasFillBusy;
  e("simple-redo").disabled=intakeBusy||canvasFillBusy;
@@ -2235,7 +2266,6 @@ function renderSimpleReview(data){
 async function simpleReviewAction(accept){
  const data=intakeState,target=simpleReviewTarget(data);
  if(!target||intakeBusy||canvasFillBusy||!(accept?target.accept:target.redo))return;
- if(target.kind==="resume")return stageRecoveryAction(false);
  if(target.kind==="next-canvas"||target.kind==="next-handoff"){if(!accept)return reworkAcceptedResult(false);return target.kind==="next-canvas"?launchCanvasFill():intakeHandoff();}
  if(target.kind==="stage"||target.kind==="retry")return stageRecoveryAction(accept);
  if(target.kind==="canvas"){
@@ -2294,7 +2324,7 @@ async function stageRecoveryAction(accept,master=false){
   const res=await fetch(base+"/job/"+(accept?"stage-accept":"accepted-rework")+"?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify(payload)});
   const out=await res.json();if(!res.ok)throw Error(out.error||"Действие не выполнено");
   if(intakeId!==id)return;
-  if(accept){await intakeStatus();notice.textContent="Результат принят. Переделать можно в любой момент.";if(liveStageDisplayed?.sha256===ev?.sha256&&liveStageDisplayed?.stage===ev?.stage)e("simple-stage-notice").textContent=intakeState?.can_retry_failed&&!intakeState?.technical_master_ready?"Превью принято. Продолжить — восстановить полноразмерный мастер.":"Принято";}
+  if(accept){await intakeStatus();notice.textContent="Этап принят. Текущая обработка продолжается без создания новой версии.";if(liveStageDisplayed?.sha256===ev?.sha256&&liveStageDisplayed?.stage===ev?.stage&&intakeState?.can_retry_failed)e("simple-stage-notice").textContent="Этап принят, но обработка остановлена. Повтор возможен только по отдельной кнопке.";}
   else{const token=jobToken(id);if(token)persistJobToken(out.job_id,token);activateIntake(out.job_id,out.revision_num);}
  }catch(err){if(intakeId===id){notice.textContent=String(err.message||err);e("simple-stage-notice").textContent=String(err.message||err);}}
  finally{if(!accept)hideProgressDispatch();intakeBusy=false;renderStageRecovery(intakeState||{});}
@@ -2677,8 +2707,7 @@ async function intakeDecision(decision){
   });
   const d=await r.json();if(!r.ok)throw Error(d.error||"QA decision failed");
   await intakeStatus();
-  if(decision==="APPROVED"&&intakeState?.can_canvas_fill){await launchCanvasFill();}
-  else if(decision==="APPROVED"&&document.documentElement.classList.contains("mg4k-embedded")&&!intakeState?.canvas_fill_available){e("intake-destination").value="marins-mg4k";await intakeHandoff();}
+  // Approval only records the decision. Generation and transfer require a separate explicit action.
  }catch(err){e("intake-message").textContent=String(err);e("simple-stage-notice").textContent=String(err)}
  finally{intakeBusy=false;updateIntakeActions()}
 }
