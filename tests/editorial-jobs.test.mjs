@@ -1418,3 +1418,54 @@ test("only owner-approved same-source verified technical experience prioritizes 
  const prev=await geometryExperienceStatus(h.env,next);
  assert.equal(prev.previous[0].decision,"APPROVED");
 });
+
+
+test("operator accepts a rejected rendered candidate and can rework it without changing prior decisions",async()=>{
+ const h=harness(),job=await intake(h);
+ const root="tropicana-park/editorial-jobs/"+job.job_id+"/";
+ const raw=new Uint8Array(job.source_bytes);
+ await h.r2.put(job.source_key,raw,{customMetadata:{sha256:job.source_sha256}});
+ const image=Uint8Array.from([255,216,255,217]);
+ const digest=[...new Uint8Array(await crypto.subtle.digest("SHA-256",image))].map(x=>x.toString(16).padStart(2,"0")).join("");
+ const artifact={sha256:digest,bytes:image.length,width:640,height:480,source_sha256:job.source_sha256,kind:"ACTUAL_SOLVER_OUTPUT_PREVIEW"};
+ const qa={job_id:job.job_id,source_sha256:job.source_sha256,geometry_experience:{policy:"GEOMETRY_EXPERIENCE_V1",source_sha256:job.source_sha256,reference:{...artifact,kind:"POST_OPTICS_REFERENCE_PREVIEW"}},
+  adaptive_geometry_review:{status:"UNCONFIRMED",selected_attempt:0,attempts:[{attempt_number:1,profile:"FIXED_GUIDES",rendered_candidate:true,selected_for_output:false,artifact}]}};
+ await persistGeometryExperience(h.env,job.job_id,job,qa,async()=>new Response(image,{headers:{"content-type":"image/jpeg","content-length":"4"}}));
+ const accept="/api/editorial/job/geometry-candidate-accept?job="+job.job_id;
+ const rework="/api/editorial/job/accepted-rework?job="+job.job_id;
+ const data={attempt_number:1,preview_sha256:digest,note:""};
+ assert.equal((await h.call(rework,"POST",data)).status,409);
+ assert.equal((await h.call(accept,"POST",data,false)).status,404);
+ assert.equal((await h.call(accept,"POST",{...data,preview_sha256:"f".repeat(64)})).status,422);
+ const a=await h.call(accept,"POST",data);assert.equal(a.status,201);
+ const event=(await a.json()).event;assert.equal(event.decision,"ACCEPTED");
+ assert.equal(event.effect,"GEOMETRY_PREVIEW_ACCEPTED_NOT_TIFF_APPROVAL");
+ assert.deepEqual((await(await h.call(accept,"POST",data)).json()).event,event);
+ assert.equal(await h.r2.get(root+"technical/decision.json"),null);
+ assert.equal((await(await h.call("/api/editorial/job/geometry-experience?job="+job.job_id)).json()).candidate_reviews.length,1);
+ let dispatched=[];h.env.TROPICANA_TECH_WORKFLOW={create:async x=>{dispatched.push(x)}};
+ const res=await h.call(rework,"POST",{...data,note:"Проверить вертикали"});assert.equal(res.status,201);
+ const child=await res.json();assert.equal(child.workflow_started,true);
+ assert.equal(dispatched.length,1);
+ const record=await(await h.r2.get("tropicana-park/editorial-jobs/"+child.job_id+"/job.json")).json();
+ assert.equal(record.source_sha256,job.source_sha256);
+ assert.equal(record.accepted_review_context.preview_sha256,digest);
+ assert.equal(record.accepted_review_context.note,"Проверить вертикали");
+ assert.equal(await h.r2.get(root+"technical/decision.json"),null);
+ assert.equal((await h.call(rework,"POST",data)).status,409);
+});
+
+test("approved master can start new rework without revoking previous approval",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ await h.r2.put(job.source_key,new Uint8Array(job.source_bytes),{customMetadata:{sha256:job.source_sha256}});
+ const base="/api/editorial/job/";
+ const root="tropicana-park/editorial-jobs/"+job.job_id+"/";
+ assert.equal((await h.call(base+"decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS})).status,200);
+ const previous=await(await h.r2.get(root+"technical/decision.json")).json();
+ h.env.TROPICANA_TECH_WORKFLOW={create:async()=>{}};
+ assert.equal((await(await h.call(base+"status?job="+job.job_id)).json()).can_rework_accepted_master,true);
+ const r=await h.call(base+"accepted-rework?job="+job.job_id,"POST",{master_sha256:sha});
+ assert.equal(r.status,201);
+ assert.deepEqual(await(await h.r2.get(root+"technical/decision.json")).json(),previous);
+ assert.equal((await(await h.call(base+"status?job="+job.job_id)).json()).can_rework_accepted_master,false);
+});
