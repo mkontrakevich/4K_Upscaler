@@ -57,7 +57,7 @@ test("responsive desktop/tablet/mobile and genuine empty state",()=>{
   assert.match(html,/id="intake-empty"/);
   assert.match(html,/bar\.value=0;bar\.hidden=true;/);
   assert.doesNotMatch(html,/if\(recent\)activateIntake\(recent\)/);
-  assert.match(html,/e\("source-restore-previous"\)\.addEventListener\("click",restorePreviousTask\)/);
+  assert.doesNotMatch(html,/id="source-restore-previous"/);
 });
 test("inline page script compiles without requiring browser side effects",()=>{
  const scripts=[...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].map(x=>x[1]);
@@ -203,20 +203,11 @@ test("scene UX displays the hypothesis and offers a non-provider fallback",()=>{
  assert.match(html,/paid_confirmed:true/);assert.match(html,/передаст фотографию сервису OpenRouter/);
 });
 
-test("previous TECH task is restored only by explicit command",()=>{
- const now=Date.now(),recent="11111111-1111-4111-8111-111111111111",old="22222222-2222-4222-8222-222222222222",stale="33333333-3333-4333-8333-333333333333";
- const catalog={[recent]:{token:"a".repeat(64),at:now},[old]:{token:"b".repeat(64),at:now-6000},[stale]:{token:"c".repeat(64),at:now-31*86400000}};
- let bookmark=old;const opened=[];
- const code=between("function findPreviousAuthorizedJob(){","function persistJobToken(");
- const api=new Script(code+";({findPreviousAuthorizedJob,restorePreviousTask})").runInNewContext({
-   localStorage:{getItem:k=>k==="catalog"?JSON.stringify(catalog):bookmark},
-   jobAccessStore:"catalog",lastJobStore:"bookmark",intakeId:"",sourceUploadBusy:false,intakeBusy:false,sourceUI:{phase:"idle"},
-   activateIntake:id=>opened.push(id),e:()=>({})
- });
- assert.deepEqual(opened,[]);
- assert.equal(api.findPreviousAuthorizedJob(),old);
- api.restorePreviousTask();assert.deepEqual(opened,[old]);
- bookmark=stale;assert.equal(api.findPreviousAuthorizedJob(),recent);
+test("first screen has static top navigation and no duplicate or history controls",()=>{
+ assert.match(html,/<main>\s*<nav id="tech-workflow-nav"[\s\S]*?<\/nav>\s*<h1>/);
+ assert.doesNotMatch(html,/Восстановить предыдущую задачу|Или выбрать файл на компьютере|ТЕКУЩАЯ ФОТОГРАФИЯ/);
+ assert.match(html,/panel.hidden=phase==="later"\|\|phase==="idle"/);
+ assert.match(html,/for\(const id of \["intake-status-row","intake-live-stage","intake-progress","intake-phase-strip"\]\)top.append\(e\(id\)\)/);
 });
 
 test("failed technical proof is translated without claiming a verified result",()=>{

@@ -121,8 +121,8 @@ jobs:
           assert 'id="intake-progress" max="100" value="0" hidden' in page, 'empty progress must not animate'
           assert 'bar.value=0;bar.hidden=true;' in page
           assert 'recentAuthorizedJob()' not in page
-          assert 'e("source-restore-previous").addEventListener("click",restorePreviousTask)' in page
-          assert 'if(valid.some(([id])=>id===last))return last;' in page, 'restore only authorized jobs'
+          assert 'id="source-restore-previous"' not in page
+          assert 'id="tech-workflow-nav"' in page, 'top navigation must be present in markup'
           assert 'clearIntakeBuffer();renderSourceUI();' in page
           assert 'id="intake-empty"' in page
           print('Editorial empty state and job restoration safeguards: PASS')
