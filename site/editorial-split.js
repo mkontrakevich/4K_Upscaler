@@ -106,7 +106,7 @@
         drawImage(state.tech,dx,dy,w,h);
         context.restore();
         const splitX=width*state.position;
-        context.strokeStyle="#e7f9ff";context.lineWidth=2;
+        context.strokeStyle="#e7f9ff";context.lineWidth=1;
         context.beginPath();context.moveTo(splitX,0);context.lineTo(splitX,height);context.stroke();
       }
       context.restore();

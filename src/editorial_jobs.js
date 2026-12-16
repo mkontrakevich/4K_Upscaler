@@ -923,12 +923,14 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       const ev=await stagePreviewEvidence(env,job,input.stage);
       if(!ev||input.preview_sha256!==ev.sha256)return json({error:"stage_preview_integrity_HOLD"},409);
       review=await stageReview(env,job,ev);
-      if(!review&&!["FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(state(job,a).status))return json({error:"terminal_or_accepted_stage_required"},409);
+      // A real, checksum-bound checkpoint can be revised even while the parent
+      // finishes processing. The independent child never alters parent pixels.
+      if(!review&&!["QUEUED","PROCESSING","TECHNICAL_QA_PENDING","AWAITING_HUMAN_QA","FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(state(job,a).status))return json({error:"stage_rework_unavailable"},409);
       review=review||{stage:ev.stage,preview_sha256:ev.sha256,at:null};
     }else if(input?.retry_failed===true){
       if(!["FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(state(job,a).status))return json({error:"terminal_job_required"},409);
-    }else if(!a.approved||input?.master_sha256!==a.q?.master_sha256){
-      return json({error:"approved_master_required"},409);
+    }else if(!a.q||input?.master_sha256!==a.q.master_sha256||!(a.approved||state(job,a).can_rework)){
+      return json({error:"verified_master_required"},409);
     }
     if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"technical_workflow_missing"},503);
     const original=await env.TROPICANA_EDITORIAL_R2.head(job.source_key);
@@ -936,7 +938,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     if(!original||original.size!==job.source_bytes||(native||original.customMetadata?.sha256)!==job.source_sha256)
       return json({error:"immutable_original_integrity_HOLD"},409);
     const version=(job.revision_num||1)+1;
-    const context={kind:review?.stage?"STAGE_REWORK":review?"ACCEPTED_GEOMETRY_CANDIDATE":input?.retry_failed?"FAILED_JOB_REWORK":"APPROVED_MASTER",stage:review?.stage||null,
+    const context={kind:review?.stage?"STAGE_REWORK":review?"ACCEPTED_GEOMETRY_CANDIDATE":input?.retry_failed?"FAILED_JOB_REWORK":a.approved?"APPROVED_MASTER":"VERIFIED_MASTER_REWORK",stage:review?.stage||null,
       attempt_number:review?.attempt_number||null,preview_sha256:review?.preview_sha256||null,
       master_sha256:a.approved?a.q.master_sha256:null,accepted_at:review?.at||a.d?.at,
       note,source_sha256:job.source_sha256};
@@ -972,6 +974,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     const stages=(await Promise.all(LIVE_STAGE_NAMES.map(stage=>stagePreviewEvidence(env,job,stage)))).filter(Boolean);
     out.stage_previews=await Promise.all(stages.map(async ev=>({...ev,accepted:!!await stageReview(env,job,ev)})));
     out.can_retry_failed=["FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(out.status)&&!a.revision&&(job.revision_num||1)<12;
+    out.can_rework_stage=stages.length>0&&!a.revision&&(job.revision_num||1)<12&&["QUEUED","PROCESSING","TECHNICAL_QA_PENDING","AWAITING_HUMAN_QA","FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(out.status);
     const [draft,feedback]=await Promise.all([draftMaster(env,job,a),geometryFeedback(env,job)]);
     out.draft_result=draft?{revision:draft.job.revision_num||1,previous:draft.previous,
       sha256:draft.q.master_sha256,geometry_approved:false}:null;

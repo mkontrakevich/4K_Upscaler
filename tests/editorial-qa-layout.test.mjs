@@ -447,3 +447,16 @@ test("live progress uses fixed popup outside layout and stable stage strip",()=>
  assert.match(html,/showProgressDispatch\("Запуск технической обработки"\)/);
  assert.match(html,/hideProgressDispatch\(\);intakeBusy=false/);
 });
+
+
+test("simple stage review uses one action pair and thin split",()=>{
+ assert.match(html,/#live-split-divider\{width:1px;box-shadow:none\}/);
+ assert.doesNotMatch(html,/id="live-split-divider"[^>]*><span>/);
+ assert.match(html,/id="simple-accept"[^>]*>Принять</);
+ assert.match(html,/id="simple-redo"[^>]*>Переделать</);
+ assert.match(html,/function simpleReviewTarget\(data\)/);
+ assert.match(html,/data.can_rework_stage\|\|data.can_retry_failed/);
+ assert.match(html,/liveSplitReadyKey===liveStageKey/);
+ assert.match(html,/canvas\?\.can_review&&canvasSplitReady\(\)/);
+ assert.match(html,/target.kind==="stage"\|\|target.kind==="retry"/);
+});

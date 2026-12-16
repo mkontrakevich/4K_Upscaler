@@ -1509,3 +1509,33 @@ test("failed job with no rendered checkpoint can retry immutable original withou
  h.env.TROPICANA_TECH_WORKFLOW={create:async()=>{}};
  assert.equal((await h.call(base+"accepted-rework"+tail,"POST",{retry_failed:true})).status,201);
 });
+
+
+test("live stage redo uses exact saved checkpoint and creates independent revision without approval",async()=>{
+ const h=harness(),job=await intake(h),root="tropicana-park/editorial-jobs/"+job.job_id+"/",tail="?job="+job.job_id;
+ await h.r2.put(job.source_key,new Uint8Array(job.source_bytes),{customMetadata:{sha256:job.source_sha256}});
+ await h.r2.put(root+"processing-state.json",JSON.stringify({status:"PROCESSING",stage:"geometry_analysis",progress:45}));
+ const jpg=Uint8Array.from([255,216,255,217]),digest=await crypto.subtle.digest("SHA-256",jpg);
+ const sha=[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,"0")).join("");
+ await h.r2.put(root+"diagnostics/stage-optics.jpg",jpg,{sha256:digest,httpMetadata:{contentType:"image/jpeg"},
+ customMetadata:{kind:"TECH_STAGE_PREVIEW",job_id:job.job_id,source_sha256:job.source_sha256,stage:"optics",sha256:sha,operation_status:"APPLIED"}});
+ const base="/api/editorial/job/",status=async()=>await(await h.call(base+"status"+tail)).json();
+ assert.equal((await status()).can_rework_stage,true);
+ assert.equal((await status()).can_retry_failed,false);
+ h.env.TROPICANA_TECH_WORKFLOW={create:async()=>{}};
+ assert.equal((await h.call(base+"accepted-rework"+tail,"POST",{stage:"optics",preview_sha256:"f".repeat(64)})).status,409);
+ const r=await h.call(base+"accepted-rework"+tail,"POST",{stage:"optics",preview_sha256:sha});
+ assert.equal(r.status,201);const child=await r.json();assert.equal(child.workflow_started,true);
+ assert.equal((await status()).can_rework_stage,false);
+ assert.equal(await h.r2.get(root+"technical/decision.json"),null);
+ assert.equal((await(await h.r2.get(root+"processing-state.json")).json()).status,"PROCESSING");
+});
+test("verified but unapproved master can redo without marking it approved",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ await h.r2.put(job.source_key,new Uint8Array(job.source_bytes),{customMetadata:{sha256:job.source_sha256}});
+ h.env.TROPICANA_TECH_WORKFLOW={create:async()=>{}};
+ const tail="?job="+job.job_id,base="/api/editorial/job/";
+ assert.equal((await h.call(base+"accepted-rework"+tail,"POST",{master_sha256:"f".repeat(64)})).status,409);
+ assert.equal((await h.call(base+"accepted-rework"+tail,"POST",{master_sha256:sha})).status,201);
+ assert.equal(await h.r2.get("tropicana-park/editorial-jobs/"+job.job_id+"/technical/decision.json"),null);
+});
