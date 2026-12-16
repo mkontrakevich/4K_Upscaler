@@ -1036,8 +1036,8 @@ function arrangeTechWorkspace(){
  const dock=document.createElement("section");dock.id="tech-control-dock";
  dock.setAttribute("aria-label","Управление фотографией");
  const navigation=document.createElement("div");navigation.className="dock-navigation";
- navigation.append(e("tech-workflow-nav"),top);
  e("tech-workflow-nav").hidden=true;
+ navigation.append(e("tech-workflow-nav"),top);
  const progressSlot=document.createElement("div");progressSlot.id="tech-dock-progress";
  const idle=document.createElement("span");idle.id="tech-dock-idle";idle.textContent="Выберите фотографию";
  progressSlot.append(idle,popup);
