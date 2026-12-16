@@ -325,6 +325,12 @@
 
 /* One-pixel split and one primary decision pair. */
 #live-split-divider{width:1px;box-shadow:none}
+:is(#live-split-range,.qa-split-range input[type="range"]){appearance:none;-webkit-appearance:none;background:transparent;border:0;box-shadow:none;height:32px;padding:0;cursor:ew-resize}
+:is(#live-split-range,.qa-split-range input[type="range"])::-webkit-slider-runnable-track{height:2px;background:#64869b;border:0;border-radius:1px}
+:is(#live-split-range,.qa-split-range input[type="range"])::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:12px;height:12px;margin-top:-5px;border:0;border-radius:50%;background:#a7e4f6}
+:is(#live-split-range,.qa-split-range input[type="range"])::-moz-range-track{height:2px;background:#64869b;border:0;border-radius:1px}
+:is(#live-split-range,.qa-split-range input[type="range"])::-moz-range-thumb{width:12px;height:12px;border:0;border-radius:50%;background:#a7e4f6}
+
 .qa-split-handle:before{width:1px}.qa-split-handle:after{content:none;display:none}
 #simple-stage-actions{display:grid;gap:8px;min-width:0}
 #simple-stage-actions[hidden]{display:none!important}
@@ -2082,7 +2088,7 @@ async function stageRecoveryAction(accept,master=false){
   const res=await fetch(base+"/job/"+(accept?"stage-accept":"accepted-rework")+"?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify(payload)});
   const out=await res.json();if(!res.ok)throw Error(out.error||"Действие не выполнено");
   if(intakeId!==id)return;
-  if(accept){await intakeStatus();notice.textContent="Результат принят. Переделать можно в любой момент.";e("simple-stage-notice").textContent="Принято";}
+  if(accept){await intakeStatus();notice.textContent="Результат принят. Переделать можно в любой момент.";if(liveStageDisplayed?.sha256===ev?.sha256&&liveStageDisplayed?.stage===ev?.stage)e("simple-stage-notice").textContent="Принято";}
   else{const token=jobToken(id);if(token)persistJobToken(out.job_id,token);activateIntake(out.job_id,out.revision_num);}
  }catch(err){if(intakeId===id){notice.textContent=String(err.message||err);e("simple-stage-notice").textContent=String(err.message||err);}}
  finally{if(!accept)hideProgressDispatch();intakeBusy=false;renderStageRecovery(intakeState||{});}
