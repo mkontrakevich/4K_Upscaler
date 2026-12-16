@@ -262,6 +262,19 @@
 @media(max-width:800px){.grid.editorial-layout{grid-template-columns:minmax(0,1fr);grid-template-areas:"rail" "primary";gap:12px}.workspace-rail{position:static;max-height:none;overflow:visible}#tech-photo-workspace{min-height:120px}.photo-empty{min-height:120px}}
 .mg4k-embedded #tech-control-panel #intake-live-stage:not([hidden]){display:flex!important}
 .mg4k-embedded #tech-control-panel #intake-progress:not([hidden]),.mg4k-embedded #tech-control-panel #intake-phase-strip:not([hidden]){display:grid!important}
+
+#tech-top-state{display:grid;gap:8px;margin:0 0 16px}
+#tech-top-state .workflow-nav{grid-template-columns:repeat(4,minmax(0,1fr));overflow:visible}
+#tech-top-state .workflow-step{min-width:0;padding:8px}
+#tech-top-state .workflow-step strong{font-size:10px;overflow-wrap:anywhere}
+#tech-top-state #intake-phase-strip{grid-template-columns:repeat(4,minmax(0,1fr))}
+#tech-top-state .tech-phase-note{grid-column:1/-1}
+#tech-top-state #intake-status-row{padding:4px 0}
+#tech-photo-workspace:has(#intake-live-preview:not([hidden])) #intake-source-stage{display:none!important}
+#tech-photo-workspace:has(#intake-split-viewer:not([hidden]),#intake-image-workspace:not([hidden])) #intake-live-preview{display:none!important}
+.mg4k-embedded #tech-top-state #intake-live-stage:not([hidden]){display:flex!important}
+.mg4k-embedded #tech-top-state #intake-progress:not([hidden]),.mg4k-embedded #tech-top-state #intake-phase-strip:not([hidden]){display:grid!important}
+@media(max-width:600px){#tech-top-state .workflow-step{padding:5px;gap:4px}#tech-top-state .workflow-step b{width:16px;height:16px}#tech-top-state .workflow-step strong{font-size:9px}#tech-top-state #intake-phase-strip{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style><link rel="stylesheet" href="/editorial-compare.css"></head><body>
 <header><div class="brand">MG <span>4K</span> / TECH MASTER</div><nav><a href="/">MG4K GENERATIVE</a> <a href="/studio">MG4K Studio</a></nav></header>
 <style>.mg4k-embedded body>header{display:none!important}.mg4k-embedded body{padding-top:0}</style><link rel="stylesheet" href="/studio.css">
@@ -361,8 +374,8 @@
         </div>
         <div id="intake-experience-feedback" hidden>
           <p id="intake-candidate-review-state" role="status"></p>
-          <button type="button" class="btn primary-action" id="intake-candidate-accept">Принять геометрию</button>
-          <button type="button" class="btn mutebtn" id="intake-candidate-rework" hidden>На доработку · новая версия</button>
+          <button type="button" class="btn primary-action" id="intake-candidate-accept">Принять</button>
+          <button type="button" class="btn mutebtn" id="intake-candidate-rework" hidden>Переделать</button>
           <label for="intake-experience-assessment">Дополнительная оценка</label>
           <select id="intake-experience-assessment">
             <option value="UNCERTAIN">Нужна дополнительная проверка</option>
@@ -386,14 +399,17 @@
       </section>
       <p id="intake-message" class="muted" role="status"></p>
       <section id="intake-failure-panel" class="source-state" data-phase="error" hidden>
-        <strong>Обработка остановлена</strong>
-        <p>Оригинал сохранён. Непроверенный результат не передаётся дальше.</p>
+        <strong>Проверьте результат</strong>
+        <p>Оригинал и доступные результаты сохранены. Выберите дальнейшее действие.</p>
         <figure class="raw-source-stage" id="intake-rejected-stage" hidden>
           <figcaption>Результат обработки · не прошёл техническую проверку</figcaption>
           <img id="intake-rejected-image" alt="Непринятый результат технической обработки">
         </figure>
         <p id="intake-rejected-notice" class="muted" role="status">Превью результата недоступно.</p>
-        <button id="intake-failure-new-source" class="btn primary-action" type="button">Выбрать фотографию заново</button>
+        <button id="intake-stage-accept" class="btn primary-action" type="button" hidden>Принять</button>
+        <button id="intake-stage-redo" class="btn mutebtn" type="button">Переделать</button>
+        <p id="intake-stage-review-message" role="status"></p>
+        <button id="intake-failure-new-source" class="btn mutebtn" type="button" hidden>Выбрать другую фотографию</button>
         <button id="intake-failure-details" class="btn mutebtn" type="button">Посмотреть диагностику</button>
       </section>
       <div id="intake-recheck-panel" class="note" hidden>
@@ -403,6 +419,7 @@
           <span class="muted">Повторная генерация не выполняется.</span>
         </div>
       </div>
+      <figure class="raw-source-stage" id="intake-live-preview" hidden><figcaption id="intake-live-preview-title">Последний результат</figcaption><img id="intake-live-preview-image" alt="Реальный результат этапа"><p class="muted" id="intake-live-preview-caption"></p></figure>
       <figure class="raw-source-stage" id="intake-source-stage" hidden aria-label="Шаг 1: превью загруженного оригинала">
         <figcaption>01 · Оригинал / защищённое превью</figcaption>
         <img id="intake-source-image" alt="Превью исходной фотографии до автоматической коррекции">
@@ -744,9 +761,14 @@ function arrangeTechWorkspace(){
  const controls=document.createElement("section");controls.id="tech-control-panel";controls.className="panel";
  controls.setAttribute("aria-label","Управление обработкой");
  rail.append(controls);photo.id="tech-photo-workspace";photo.setAttribute("aria-label","Фотография и визуальное сравнение");
- const visualIds=new Set(["intake-source-stage","intake-split-viewer","intake-image-workspace","intake-comparison","intake-geometry-panel"]);
+ const visualIds=new Set(["intake-live-preview","intake-source-stage","intake-split-viewer","intake-image-workspace","intake-comparison","intake-geometry-panel"]);
  for(const node of [...photo.children])if(!visualIds.has(node.id))controls.append(node);
- const workflow=document.querySelector("body>.workflow-nav");if(workflow)controls.prepend(workflow);
+ const top=document.createElement("section");top.id="tech-top-state";top.setAttribute("aria-label","Этапы и состояние обработки");
+ document.querySelector(".editorial-layout").before(top);
+ const workflow=document.querySelector("body>.workflow-nav");if(workflow)top.append(workflow);
+ for(const id of ["intake-status-row","intake-live-stage","intake-progress","intake-phase-strip"])top.append(e(id));
+ const heading=controls.querySelector(".qa-head");if(heading)heading.hidden=true;
+ controls.prepend(e("intake-failure-panel"));
  // Keep each viewer with its own local zoom/split controls, while preserving
  // the parent panel's visibility contract after moving it to the photo column.
  function portal(id,parents){
@@ -1568,7 +1590,7 @@ function renderCandidateReview(){
  const accepted=!!review;
  e("intake-candidate-review-state").textContent=accepted?"Геометрия принята пользователем. Исходная версия сохранена.":"Результат доступен для самостоятельной приёмки, даже если автопроверка не пройдена.";
  e("intake-candidate-accept").hidden=accepted;
- e("intake-candidate-rework").hidden=!accepted||!!intakeState?.next_revision_job_id||(intakeState?.revision_num||1)>=12;
+ e("intake-candidate-rework").hidden=!(accepted||intakeState?.can_retry_failed)||!!intakeState?.next_revision_job_id||(intakeState?.revision_num||1)>=12;
  e("intake-candidate-accept").disabled=intakeBusy;
  e("intake-candidate-rework").disabled=intakeBusy;
 }
@@ -1589,7 +1611,8 @@ async function acceptDisplayedCandidate(){
 async function reworkAcceptedResult(candidate=false){
  const id=intakeId,token=jobToken(id),a=experienceSelected;
  if(!id||intakeBusy||candidate&&(!a||a.id!==id)||!candidate&&!intakeState?.can_rework_accepted_master)return;
- const payload=candidate?{attempt_number:a.attempt_number,preview_sha256:a.preview_sha256,note:e("intake-experience-note").value.trim()}:{master_sha256:intakeProof?.master_sha256,note:"Повторный анализ принятой версии"};
+ const accepted=experienceData?.candidate_reviews?.some(x=>a&&x.attempt_number===a.attempt_number&&x.preview_sha256===a.preview_sha256);
+ const payload=candidate?(accepted?{attempt_number:a.attempt_number,preview_sha256:a.preview_sha256,note:e("intake-experience-note").value.trim()}:{retry_failed:true,note:e("intake-experience-note").value.trim()}):{master_sha256:intakeProof?.master_sha256,note:"Повторный анализ принятой версии"};
  intakeBusy=true;updateIntakeActions();if(candidate)renderCandidateReview();
  let failure="";
  try{
@@ -1705,7 +1728,7 @@ function deriveTechPhases(data,pending=false){
      else if(i===current)set(steps[i].id,failed?"hold":"active",failed?"Остановлено":
        stage==="geometry_retry_1"?"Попытка 2 из 3":stage==="geometry_retry_2"?"Попытка 3 из 3":"Выполняется");
    }
-   note=failed?"Обработка остановлена. Результат не подтверждён.":
+   note=failed?"Проверьте последний сохранённый результат.":
      current===3?"Сохранение и проверка TIFF. Качество этапов ещё не подтверждено.":
      "Техническая обработка · процент по серверным этапам.";
  }
@@ -1732,6 +1755,11 @@ function deriveTechPhases(data,pending=false){
    for(let i=0;i<3;i++)set(steps[i].id,"review","Нет полной диагностики");
    if(data.geometry_hold)set("geometry","hold","Не подтверждена");
    note=approved?"Мастер утверждён; отчёт этапов недоступен.":"Мастер создан; требуется проверка.";
+ }
+ for(const checkpoint of data.stage_previews||[]){
+   if(!defs.some(([id])=>id===checkpoint.stage))continue;
+   if(checkpoint.accepted)set(checkpoint.stage,"done","Принято пользователем");
+   else if(!ready)set(checkpoint.stage,checkpoint.operation_status==="HOLD"?"hold":"review",checkpoint.operation_status==="HOLD"?"Результат для приёмки":"Результат сохранён");
  }
  const canvas=data.canvas_fill;
  let scope="technical";
@@ -1771,8 +1799,9 @@ function setIntake(data){
  e("intake-status").textContent=readableStatus[data.status]||data.status||"Неизвестно";
  e("intake-stage").textContent=data.stage||"—";
  e("intake-message").textContent=data.geometry_hold?"Геометрия требует доработки. Доступен промежуточный результат; причины указаны в отчёте.":technicalFailureMessage(data.error);
- const failed=data.status==="FAILED"&&!data.technical_master_ready;
+ const failed=["FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(data.status);
  e("intake-failure-panel").hidden=!failed;
+ renderStageRecovery(data);
  e("intake-technical-error").textContent=data.error?String(data.error).slice(0,1000):"";
  e("intake-technical-error").hidden=!data.error;
  e("intake-download-diagnostics").disabled=!data.job_id;
@@ -1856,6 +1885,54 @@ function setIntake(data){
  }
  updateIntakeActions();
 }
+let liveStageURL=null,liveStageKey="",liveStageRequest=null,liveStageDisplayed=null;
+const stageNames={optics:"02 · После оптики",geometry:"03 · После геометрии",photometry:"04 · После света и цвета",rejected:"Последний результат обработки"};
+function resetLiveStagePreview(){
+ liveStageRequest=null;liveStageKey="";liveStageDisplayed=null;
+ if(liveStageURL)URL.revokeObjectURL(liveStageURL);liveStageURL=null;
+ e("intake-live-preview").hidden=true;e("intake-live-preview-image").removeAttribute("src");
+}
+function renderStageRecovery(data){
+ const current=liveStageDisplayed?.job_id===data.job_id?liveStageDisplayed:null;
+ const stage=current&&data.stage_previews?.find(x=>x.stage===current.stage&&x.sha256===current.sha256);
+ e("intake-stage-accept").hidden=!stage||stage.accepted===true||data.technical_master_ready;
+ e("intake-stage-accept").disabled=intakeBusy;
+ e("intake-stage-redo").hidden=!data.can_retry_failed;
+ e("intake-stage-redo").disabled=intakeBusy;
+ e("intake-rejected-notice").textContent=stage?(stage.accepted?"Результат принят пользователем.":"Показан последний сохранённый результат."):data.technical_master_ready?"Результат доступен для проверки.":"Если обработанный кадр не создан, остаётся оригинал. Повторная загрузка не нужна.";
+}
+async function loadLatestStagePreview(data){
+ const id=data.job_id,stage=data.stage_previews?.at(-1);
+ if(!stage||id!==intakeId)return;
+ const key=id+":"+stage.stage+":"+stage.sha256;
+ if(liveStageKey===key||liveStageRequest===key)return;
+ liveStageRequest=key;
+ let url=null;
+ try{
+  const res=await fetch(base+"/job/stage-preview?job="+encodeURIComponent(id)+"&stage="+encodeURIComponent(stage.stage),{headers:sessionHeaders(),cache:"no-store"});
+  if(!res.ok||res.headers.get("content-type")!=="image/jpeg")throw Error("preview unavailable");
+  url=URL.createObjectURL(await res.blob());const image=new Image();image.src=url;await image.decode();
+  if(intakeId!==id||liveStageRequest!==key||intakeState?.technical_master_ready)return;
+  if(liveStageURL)URL.revokeObjectURL(liveStageURL);liveStageURL=url;url=null;liveStageKey=key;liveStageDisplayed={...stage,job_id:id};
+  e("intake-live-preview-image").src=liveStageURL;e("intake-live-preview-title").textContent=stageNames[stage.stage]||"Последний результат";
+  e("intake-live-preview-caption").textContent=stage.operation_status==="HOLD"?"Проверка этапа не пройдена. Показаны реально сохранённые пиксели.":"Промежуточный результат. Исходник сохранён.";
+  e("intake-live-preview").hidden=false;renderStageRecovery(intakeState);
+ }finally{if(url)URL.revokeObjectURL(url);if(liveStageRequest===key)liveStageRequest=null;}
+}
+async function stageRecoveryAction(accept){
+ const id=intakeId,data=intakeState,ev=liveStageDisplayed;
+ if(!id||intakeBusy||accept&&(!ev||ev.job_id!==id)||!accept&&!data?.can_retry_failed)return;
+ const payload=ev&&ev.job_id===id?{stage:ev.stage,preview_sha256:ev.sha256}:{retry_failed:true};
+ intakeBusy=true;renderStageRecovery(data);const notice=e("intake-stage-review-message");notice.textContent="";
+ try{
+  const res=await fetch(base+"/job/"+(accept?"stage-accept":"accepted-rework")+"?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify(payload)});
+  const out=await res.json();if(!res.ok)throw Error(out.error||"Действие не выполнено");
+  if(intakeId!==id)return;
+  if(accept){await intakeStatus();notice.textContent="Результат принят. Переделать можно в любой момент.";}
+  else{const token=jobToken(id);if(token)persistJobToken(out.job_id,token);activateIntake(out.job_id,out.revision_num);}
+ }catch(err){if(intakeId===id)notice.textContent=String(err.message||err);}
+ finally{intakeBusy=false;renderStageRecovery(intakeState||{});}
+}
 async function loadRejectedPreview(id){
  if(rejectedPreviewRequest||rejectedPreviewURL||intakeId!==id)return;
  const request={id};rejectedPreviewRequest=request;
@@ -1888,7 +1965,8 @@ async function intakeStatus(){
  if(intakeId!==requestedId)return;
  if(!r.ok){if(["checking","stored","ready","preview_error"].includes(sourceUI.phase)){intakeState=null;updateIntakeActions();setSourceUI("confirmation_error");}e("intake-status").textContent="Ошибка "+r.status;e("intake-message").textContent=d.error||"Нет доступа к заданию";if(["checking","stored","ready"].includes(sourceUI.phase))setSourceUI("confirmation_error");return}
  setIntake(d);
- if(d.rejected_preview_available===true&&!d.technical_master_ready)loadRejectedPreview(requestedId);
+ if(!d.technical_master_ready)loadLatestStagePreview(d).catch(()=>{});
+ if(d.rejected_preview_available===true&&!d.technical_master_ready&&!d.stage_previews?.length)loadRejectedPreview(requestedId);
  if(d.source_preview_ready&&intakeStagePreviewFor!==intakeId&&!sourcePreviewRequest)
   loadSourceStagePreview(intakeId).catch(err=>{if(intakeId===requestedId){e("intake-message").textContent="Превью: "+String(err.message||err);if(!d.technical_master_ready)setSourceUI("preview_error");}});
  if(d.technical_master_ready&&d.technical_qa?.master_sha256)
@@ -1947,6 +2025,7 @@ function clearIntakeBuffer(){
  e("intake-stage").textContent="—";e("intake-message").textContent="";
  e("intake-failure-panel").hidden=true;e("intake-technical-error").hidden=true;e("intake-technical-error").textContent="";
  e("intake-download-diagnostics").disabled=true;e("intake-diagnostics-message").textContent="";
+ resetLiveStagePreview();
  rejectedPreviewRequest=null;if(rejectedPreviewURL)URL.revokeObjectURL(rejectedPreviewURL);rejectedPreviewURL=null;
  e("intake-rejected-image").removeAttribute("src");e("intake-rejected-stage").hidden=true;e("intake-rejected-notice").textContent="Превью результата недоступно.";
  e("intake-correction-report").hidden=true;e("intake-auto-geometry-status").textContent="";
@@ -2658,7 +2737,9 @@ e("intake-canvas-approve").addEventListener("click",()=>decideCanvasFill("APPROV
 e("intake-canvas-reject").addEventListener("click",()=>decideCanvasFill("REJECTED"));
 e("intake-canvas-download").addEventListener("click",downloadCanvasFill);
 e("intake-canvas-seam").addEventListener("change",updateIntakeActions);
-e("intake-failure-new-source").addEventListener("click",()=>{const file=e("file");file.closest("details")?.setAttribute("open","");file.click()});
+e("intake-stage-accept").addEventListener("click",()=>stageRecoveryAction(true));
+ e("intake-stage-redo").addEventListener("click",()=>stageRecoveryAction(false));
+ e("intake-failure-new-source").addEventListener("click",()=>{const file=e("file");file.closest("details")?.setAttribute("open","");file.click()});
 e("intake-download-diagnostics").addEventListener("click",downloadTechnicalDiagnostics);
 e("intake-failure-details").addEventListener("click",()=>{const d=e("intake-tech-details");d.open=true;d.scrollIntoView({block:"start",behavior:"smooth"})});
 e("intake-experience").addEventListener("toggle",()=>{if(e("intake-experience").open&&experienceFor!==intakeId)loadExperience();});

@@ -492,6 +492,23 @@ function rejectedPreviewVerified(obj,job){
  obj.customMetadata?.source_sha256===job.source_sha256&&SHA.test(obj.customMetadata?.sha256||"")&&
  obj.checksums?.sha256&&hex(obj.checksums.sha256)===obj.customMetadata.sha256);
 }
+const LIVE_STAGE_NAMES=["optics","geometry","photometry","rejected"];
+function stagePreviewKey(job,stage){return key(job.job_id,stage==="rejected"?"diagnostics/rejected-preview.jpg":"diagnostics/stage-"+stage+".jpg");}
+async function stagePreviewEvidence(env,job,stage){
+ if(!LIVE_STAGE_NAMES.includes(stage))return null;
+ const h=await env.TROPICANA_EDITORIAL_R2.head(stagePreviewKey(job,stage)),m=h?.customMetadata;
+ const valid=stage==="rejected"?rejectedPreviewVerified(h,job):h&&h.size>=4&&h.size<=8*1024*1024&&
+   h.httpMetadata?.contentType==="image/jpeg"&&m?.kind==="TECH_STAGE_PREVIEW"&&m.job_id===job.job_id&&
+   m.source_sha256===job.source_sha256&&m.stage===stage&&SHA.test(m.sha256||"")&&h.checksums?.sha256&&hex(h.checksums.sha256)===m.sha256;
+ return valid?{stage,sha256:m.sha256,bytes:h.size,operation_status:m.operation_status||"UNVERIFIED"}:null;
+}
+async function stageReview(env,job,evidence){
+ if(!evidence)return null;
+ const o=await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"diagnostics/stage-review-"+evidence.stage+".json"));
+ const r=o?await o.json().catch(()=>null):null;
+ return r?.policy==="TECH_STAGE_VISUAL_ACCEPTANCE_V1"&&r.job_id===job.job_id&&r.source_sha256===job.source_sha256&&
+   r.preview_sha256===evidence.sha256&&r.stage===evidence.stage&&r.decision==="ACCEPTED"?r:null;
+}
 // A draft is a checksum-verified TIFF, not an approval or a handoff.
 async function draftMaster(env,job,a){
   if(a.approved)return null;
@@ -868,6 +885,27 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     const event=await acceptGeometryCandidate(env,job,input);
     return event?json({ok:true,event},201):json({error:"candidate_acceptance_invalid_or_integrity_HOLD"},422);
   }
+  if(path==="/api/editorial/job/stage-preview"&&method==="GET"){
+    const stage=url.searchParams.get("stage"),ev=await stagePreviewEvidence(env,job,stage);
+    if(!ev)return json({error:"stage_preview_unavailable"},404);
+    const o=await env.TROPICANA_EDITORIAL_R2.get(stagePreviewKey(job,stage));
+    if(!o||o.size!==ev.bytes||!o.checksums?.sha256||hex(o.checksums.sha256)!==ev.sha256)return json({error:"stage_preview_integrity_HOLD"},409);
+    return new Response(o.body,{headers:{"content-type":"image/jpeg","cache-control":"private,no-store","x-content-type-options":"nosniff"}});
+  }
+  if(path==="/api/editorial/job/stage-accept"&&method==="POST"){
+    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
+    const ev=await stagePreviewEvidence(env,job,input?.stage);
+    if(!ev||input.preview_sha256!==ev.sha256)return json({error:"stage_preview_integrity_HOLD"},422);
+    let review=await stageReview(env,job,ev);
+    if(!review){
+      const record={policy:"TECH_STAGE_VISUAL_ACCEPTANCE_V1",job_id:id,source_sha256:job.source_sha256,stage:ev.stage,
+        preview_sha256:ev.sha256,decision:"ACCEPTED",at:new Date().toISOString(),effect:"PREVIEW_ACCEPTED_NOT_TIFF_APPROVAL"};
+      await env.TROPICANA_EDITORIAL_R2.put(key(id,"diagnostics/stage-review-"+ev.stage+".json"),JSON.stringify(record),{
+        onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
+      review=await stageReview(env,job,ev);
+    }
+    return review?json({ok:true,event:review},201):json({error:"stage_review_conflict"},409);
+  }
   if(path==="/api/editorial/job/accepted-rework"&&method==="POST"){
     // An accepted preview or approved master can start a new independent
     // analysis from the immutable original. Never mutate the prior acceptance.
@@ -881,6 +919,14 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       review=await readCandidateReview(env,job,input.attempt_number);
       if(!review||review.preview_sha256!==input.preview_sha256||!await geometryExperiencePreview(env,job,input.attempt_number))
         return json({error:"accepted_candidate_required"},409);
+    }else if(input?.stage!==undefined){
+      const ev=await stagePreviewEvidence(env,job,input.stage);
+      if(!ev||input.preview_sha256!==ev.sha256)return json({error:"stage_preview_integrity_HOLD"},409);
+      review=await stageReview(env,job,ev);
+      if(!review&&!["FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(state(job,a).status))return json({error:"terminal_or_accepted_stage_required"},409);
+      review=review||{stage:ev.stage,preview_sha256:ev.sha256,at:null};
+    }else if(input?.retry_failed===true){
+      if(!["FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(state(job,a).status))return json({error:"terminal_job_required"},409);
     }else if(!a.approved||input?.master_sha256!==a.q?.master_sha256){
       return json({error:"approved_master_required"},409);
     }
@@ -890,7 +936,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     if(!original||original.size!==job.source_bytes||(native||original.customMetadata?.sha256)!==job.source_sha256)
       return json({error:"immutable_original_integrity_HOLD"},409);
     const version=(job.revision_num||1)+1;
-    const context={kind:review?"ACCEPTED_GEOMETRY_CANDIDATE":"APPROVED_MASTER",
+    const context={kind:review?.stage?"STAGE_REWORK":review?"ACCEPTED_GEOMETRY_CANDIDATE":input?.retry_failed?"FAILED_JOB_REWORK":"APPROVED_MASTER",stage:review?.stage||null,
       attempt_number:review?.attempt_number||null,preview_sha256:review?.preview_sha256||null,
       master_sha256:a.approved?a.q.master_sha256:null,accepted_at:review?.at||a.d?.at,
       note,source_sha256:job.source_sha256};
@@ -923,6 +969,9 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
   if(path==="/api/editorial/job/status"&&method==="GET"){
     const out=state(job,a);
     out.rejected_preview_available=out.status==="FAILED"&&!a.q&&rejectedPreviewVerified(await env.TROPICANA_EDITORIAL_R2.head(key(id,"diagnostics/rejected-preview.jpg")),job);
+    const stages=(await Promise.all(LIVE_STAGE_NAMES.map(stage=>stagePreviewEvidence(env,job,stage)))).filter(Boolean);
+    out.stage_previews=await Promise.all(stages.map(async ev=>({...ev,accepted:!!await stageReview(env,job,ev)})));
+    out.can_retry_failed=["FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(out.status)&&!a.revision&&(job.revision_num||1)<12;
     const [draft,feedback]=await Promise.all([draftMaster(env,job,a),geometryFeedback(env,job)]);
     out.draft_result=draft?{revision:draft.job.revision_num||1,previous:draft.previous,
       sha256:draft.q.master_sha256,geometry_approved:false}:null;

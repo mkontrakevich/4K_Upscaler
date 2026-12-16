@@ -303,6 +303,12 @@ def route(handler,method:str)->bool:
         if action=="status":
             _json(handler,200,state if state else {"status":"NOT_FOUND","job_id":job_id})
             return True
+        if re.fullmatch(r"stage-(optics|geometry|photometry)(-meta)?",action):
+            stage=action.removesuffix("-meta")
+            metadata=action.endswith("-meta")
+            _send_file(handler,_path(job_id)/"technical"/(stage+(".json" if metadata else ".jpg")),
+                       "application/json" if metadata else "image/jpeg")
+            return True
         if state.get("status") in ("READY","FAILED","HOLD"):
             if action=="geometry-experience-checkpoint":
                 _send_file(handler,_path(job_id)/"technical"/"geometry-experience-checkpoint.json","application/json")
