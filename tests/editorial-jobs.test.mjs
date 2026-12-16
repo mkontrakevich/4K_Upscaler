@@ -1469,3 +1469,43 @@ test("approved master can start new rework without revoking previous approval",a
  assert.deepEqual(await(await h.r2.get(root+"technical/decision.json")).json(),previous);
  assert.equal((await(await h.call(base+"status?job="+job.job_id)).json()).can_rework_accepted_master,false);
 });
+
+
+test("interrupted processing exposes verified stage pixels and permits acceptance and redo from saved original",async()=>{
+ const h=harness(),job=await intake(h),root="tropicana-park/editorial-jobs/"+job.job_id+"/";
+ const raw=new Uint8Array(job.source_bytes);
+ await h.r2.put(job.source_key,raw,{customMetadata:{sha256:job.source_sha256}});
+ await h.r2.put(root+"processing-state.json",JSON.stringify({status:"FAILED",stage:"technical_failed",error:"test_failure"}));
+ const jpg=Uint8Array.from([255,216,255,217]),digest=await crypto.subtle.digest("SHA-256",jpg);
+ const sha=[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,"0")).join("");
+ for(const stage of ["optics","geometry"]){
+  await h.r2.put(root+"diagnostics/stage-"+stage+".jpg",jpg,{sha256:digest,httpMetadata:{contentType:"image/jpeg"},
+   customMetadata:{kind:"TECH_STAGE_PREVIEW",job_id:job.job_id,source_sha256:job.source_sha256,stage,sha256:sha,operation_status:"APPLIED"}});
+ }
+ const base="/api/editorial/job/",tail="?job="+job.job_id;
+ const status=async()=>await(await h.call(base+"status"+tail)).json();
+ const before=await status();assert.equal(before.can_retry_failed,true);
+ assert.deepEqual(before.stage_previews.map(x=>x.stage),["optics","geometry"]);
+ assert.equal((await h.call(base+"stage-preview"+tail+"&stage=geometry","GET",undefined,false)).status,404);
+ assert.deepEqual(new Uint8Array(await(await h.call(base+"stage-preview"+tail+"&stage=geometry")).arrayBuffer()),jpg);
+ assert.equal((await h.call(base+"stage-accept"+tail,"POST",{stage:"geometry",preview_sha256:"f".repeat(64)})).status,422);
+ assert.equal((await h.call(base+"stage-accept"+tail,"POST",{stage:"geometry",preview_sha256:sha})).status,201);
+ assert.equal((await status()).stage_previews.at(-1).accepted,true);
+ assert.equal(await h.r2.get(root+"technical/decision.json"),null);
+ assert.equal((await status()).can_handoff,false);
+ h.env.TROPICANA_TECH_WORKFLOW={create:async()=>{}};
+ const redo=await h.call(base+"accepted-rework"+tail,"POST",{stage:"geometry",preview_sha256:sha});
+ assert.equal(redo.status,201);const child=await redo.json();
+ assert.equal(child.source_unchanged,true);assert.equal(child.workflow_started,true);
+ assert.equal((await status()).can_retry_failed,false);
+});
+test("failed job with no rendered checkpoint can retry immutable original without pretending a result exists",async()=>{
+ const h=harness(),job=await intake(h),root="tropicana-park/editorial-jobs/"+job.job_id+"/",tail="?job="+job.job_id;
+ await h.r2.put(job.source_key,new Uint8Array(job.source_bytes),{customMetadata:{sha256:job.source_sha256}});
+ await h.r2.put(root+"processing-state.json",JSON.stringify({status:"HOLD"}));
+ const base="/api/editorial/job/",s=await(await h.call(base+"status"+tail)).json();
+ assert.deepEqual(s.stage_previews,[]);assert.equal(s.can_retry_failed,true);
+ assert.equal((await h.call(base+"stage-accept"+tail,"POST",{stage:"optics",preview_sha256:"a".repeat(64)})).status,422);
+ h.env.TROPICANA_TECH_WORKFLOW={create:async()=>{}};
+ assert.equal((await h.call(base+"accepted-rework"+tail,"POST",{retry_failed:true})).status,201);
+});
