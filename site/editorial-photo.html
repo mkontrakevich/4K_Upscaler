@@ -435,6 +435,50 @@ body:has(#intake-tech-details[hidden]) #tech-control-panel:not(:has(#source-uplo
  .tech-docked main{padding-inline:8px}
  .tech-docked #tech-photo-workspace .qa-split-viewport{height:max(100px,calc(var(--tech-photo-height) - 150px))}
 }
+
+/* Mobile-first unified control dock: one progress track, one action column. */
+#tech-control-dock{grid-template-columns:minmax(0,1fr);grid-auto-flow:row;align-content:start;gap:8px;max-height:48dvh}
+#tech-control-dock>*,#tech-control-dock>.workspace-rail{grid-area:auto;grid-column:1/-1;min-width:0;width:100%;margin:0}
+#tech-control-dock .dock-navigation{display:block;min-width:0}
+#tech-control-dock #tech-top-state{display:none!important}
+#tech-control-dock #tech-workflow-nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;background:none;border:0;overflow:visible}
+#tech-control-dock #tech-workflow-nav .workflow-step{position:relative;display:flex;flex-direction:column;justify-content:flex-start;align-items:center;text-align:center;min-width:0;min-height:0;padding:12px 0 2px;gap:2px;background:none;border:0}
+#tech-control-dock #tech-workflow-nav .workflow-step:before{content:"";position:absolute;inset:0 0 auto;height:5px;background:#284657;border-radius:2px}
+#tech-control-dock #tech-workflow-nav .workflow-step:after{content:"";position:absolute;top:0;left:0;height:5px;width:var(--stage-fill,0%);background:#69c9e8;border-radius:2px;transition:width .2s linear}
+#tech-control-dock #tech-workflow-nav .workflow-step[data-stage-state="completed"]:after{width:100%;background:#79c7bc}
+#tech-control-dock #tech-workflow-nav .workflow-step[data-stage-state="current"] strong{color:#e8f9ff}
+#tech-control-dock #tech-workflow-nav .workflow-step[data-stage-state="pending"] strong{color:#8aa2b3}
+#tech-control-dock #tech-workflow-nav .workflow-step b,#tech-control-dock #tech-workflow-nav .workflow-step small{display:none}
+#tech-control-dock #tech-workflow-nav .workflow-step span{width:100%;min-width:0}
+#tech-control-dock #tech-workflow-nav .workflow-step strong{font-size:clamp(9px,2.4vw,12px);letter-spacing:0;white-space:nowrap;word-break:normal;overflow-wrap:normal;line-height:1.3}
+#tech-control-dock #tech-dock-progress{height:auto;min-height:18px;overflow:visible;display:block;font-size:12px;line-height:1.3}
+#tech-control-dock #tech-progress-popup progress{display:none!important}
+#tech-control-dock #tech-progress-popup #intake-live-stage,#tech-control-dock #tech-progress-popup .upload-live-caption{margin:0}
+#tech-control-dock #tech-dock-idle{font-size:12px;line-height:1.3}
+#tech-control-dock .workspace-rail{display:grid;grid-template-columns:minmax(0,1fr);height:auto;max-height:none;overflow:visible;gap:8px;align-content:start}
+#tech-control-dock .source-entry-panel{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;min-width:0}
+#tech-control-dock .computer-upload{min-width:0}
+#tech-control-dock .computer-upload .fields{position:relative;display:grid;gap:4px;min-width:0}
+#tech-control-dock #file{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;padding:0;border:0}
+#tech-control-dock .tech-file-label,#tech-control-dock #dock-yandex>summary{display:flex;align-items:center;justify-content:center;min-height:44px;width:100%;margin:0;padding:8px 6px;border:1px solid #4d8cae;border-radius:4px;background:#193d52;color:#fff;text-align:center;font:inherit;font-size:13px;line-height:1.2;cursor:pointer;white-space:nowrap}
+#tech-control-dock #dock-yandex>summary{background:#122a3b;list-style:none}
+#tech-control-dock #dock-yandex>summary::-webkit-details-marker{display:none}
+#tech-control-dock #file:focus-visible+.tech-file-label{outline:2px solid #69c9e8;outline-offset:2px}
+#tech-control-dock #dock-yandex[open]{grid-column:1/-1;grid-row:auto}
+#tech-control-dock .source-help{line-height:1.3}
+#tech-control-dock .source-help>span{display:none}
+#tech-control-dock #upload-result:empty{display:none}
+#tech-control-dock .btn{min-height:44px;white-space:normal;overflow-wrap:normal}
+#tech-control-dock #simple-stage-actions{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+#tech-control-dock #simple-stage-name,#tech-control-dock #simple-stage-notice{grid-column:1/-1}
+#tech-control-dock .source-entry-panel:has(#dock-yandex[open]) .computer-upload{grid-column:1/-1}
+@media(max-width:800px){
+ .tech-docked body>header{gap:8px;padding:10px 12px}
+ .tech-docked body>header .brand{font-size:clamp(14px,4.2vw,20px);white-space:nowrap}
+ .tech-docked body>header nav{display:flex;flex-direction:column;align-items:flex-end;gap:2px;font-size:10px;line-height:1.2;white-space:nowrap}
+ #tech-control-dock{width:calc(100vw - 12px);max-height:48dvh;padding:8px 10px max(8px,env(safe-area-inset-bottom))}
+}
+
 </style><link rel="stylesheet" href="/editorial-compare.css"></head><body>
 <header><div class="brand">MG <span>4K</span> / TECH MASTER</div><nav><a href="/">MG4K GENERATIVE</a> <a href="/studio">MG4K Studio</a></nav></header>
 <style>.mg4k-embedded body>header{display:none!important}.mg4k-embedded body{padding-top:0}</style><link rel="stylesheet" href="/studio.css">
@@ -473,6 +517,7 @@ body:has(#intake-tech-details[hidden]) #tech-control-panel:not(:has(#source-uplo
       <div class="computer-upload">
         <div class="fields">
           <input id="file" type="file" accept="image/jpeg,image/png,image/webp,.arw,.dng,.nef,.nrw,.cr2,.cr3,.raf,.orf,.rw2,.pef,.srw,.3fr,.iiq,.x3f">
+          <label for="file" class="tech-file-label">Загрузить файл</label>
           <button id="upload" class="btn mutebtn" type="button" hidden>Повторить загрузку</button>
         </div>
       </div>
@@ -999,6 +1044,27 @@ function arrangeTechWorkspace(){
  const idleObserver=new MutationObserver(updateIdle);
  idleObserver.observe(popup,{attributes:true,attributeFilter:["hidden"]});
  idleObserver.observe(source,{attributes:true,attributeFilter:["data-phase"],subtree:false});idleObserver.observe(e("intake-status"),{childList:true,characterData:true,subtree:true});updateIdle();
+ // Map actual upload/processing progress into the current workflow segment.
+ const workflow=e("tech-workflow-nav"),uploadBar=e("local-upload-progress");
+ const syncUnifiedProgress=()=>{
+   const steps=[...workflow.querySelectorAll("[data-raw-stage]")];
+   const complete=steps.filter(step=>step.dataset.stageState==="completed").length;
+   const mode=popup.hidden?"idle":popup.dataset.mode;
+   const activeBar=mode==="upload"?uploadBar:mode==="technical"?bar:null;
+   const measured=activeBar&&activeBar.hasAttribute("value")?Math.max(0,Math.min(100,activeBar.value)):0;
+   for(const step of steps){
+     const current=step.dataset.stageState==="current";
+     step.style.setProperty("--stage-fill",current?measured+"%":"0%");
+     if(current)step.setAttribute("aria-current","step");else step.removeAttribute("aria-current");
+   }
+   const current=steps.find(step=>step.dataset.stageState==="current");
+   workflow.setAttribute("aria-label","Этапы работы: "+(current?.querySelector("strong")?.textContent||"Завершено")+(activeBar?.hasAttribute("value")?" · "+Math.round(measured)+"%":"")+" · завершено "+complete+" из 4");
+ };
+ const unifiedObserver=new MutationObserver(syncUnifiedProgress);
+ unifiedObserver.observe(workflow,{subtree:true,attributes:true,attributeFilter:["data-stage-state"]});
+ for(const node of [popup,bar,uploadBar])unifiedObserver.observe(node,{attributes:true,attributeFilter:["hidden","data-mode","data-motion","value"]});
+ syncUnifiedProgress();
+
  const empty=document.createElement("div");empty.className="photo-empty";empty.textContent="Выберите фотографию для обработки";photo.append(empty);
 }
 arrangeTechWorkspace();
@@ -1175,7 +1241,7 @@ async function startInlineSplit(id,masterSHA){
 
 function updateRawStages(data){
  const completed=data.mg4k_imported?4:data.approval?.decision==="APPROVED"?3:
-   data.technical_master_ready?2:data.status==="AWAITING_TECH_PROCESSING"?0:1;
+   data.technical_master_ready?2:data.status==="AWAITING_TECH_PROCESSING"&&!data.source_preview_ready?0:1;
  for(const node of document.querySelectorAll("[data-raw-stage]")){
    const n=Number(node.dataset.rawStage);
    node.dataset.stageState=n<=completed?"completed":n===completed+1?"current":"pending";
