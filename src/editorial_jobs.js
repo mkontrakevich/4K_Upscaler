@@ -929,8 +929,8 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       review=review||{stage:ev.stage,preview_sha256:ev.sha256,at:null};
     }else if(input?.retry_failed===true){
       if(!["FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(state(job,a).status))return json({error:"terminal_job_required"},409);
-    }else if(!a.approved||input?.master_sha256!==a.q?.master_sha256){
-      return json({error:"approved_master_required"},409);
+    }else if(!a.q||input?.master_sha256!==a.q.master_sha256||!(a.approved||state(job,a).can_rework)){
+      return json({error:"verified_master_required"},409);
     }
     if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"technical_workflow_missing"},503);
     const original=await env.TROPICANA_EDITORIAL_R2.head(job.source_key);
@@ -938,7 +938,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     if(!original||original.size!==job.source_bytes||(native||original.customMetadata?.sha256)!==job.source_sha256)
       return json({error:"immutable_original_integrity_HOLD"},409);
     const version=(job.revision_num||1)+1;
-    const context={kind:review?.stage?"STAGE_REWORK":review?"ACCEPTED_GEOMETRY_CANDIDATE":input?.retry_failed?"FAILED_JOB_REWORK":"APPROVED_MASTER",stage:review?.stage||null,
+    const context={kind:review?.stage?"STAGE_REWORK":review?"ACCEPTED_GEOMETRY_CANDIDATE":input?.retry_failed?"FAILED_JOB_REWORK":a.approved?"APPROVED_MASTER":"VERIFIED_MASTER_REWORK",stage:review?.stage||null,
       attempt_number:review?.attempt_number||null,preview_sha256:review?.preview_sha256||null,
       master_sha256:a.approved?a.q.master_sha256:null,accepted_at:review?.at||a.d?.at,
       note,source_sha256:job.source_sha256};
