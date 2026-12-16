@@ -1,5 +1,5 @@
 import {readTechnicalCandidate,diagnosticStatus} from "./editorial_diagnostic_protocol.js";
-import {geometryExperienceStatus,geometryExperiencePreview,recordGeometryExperienceFeedback} from "./editorial_geometry_experience.js";
+import {geometryExperienceStatus,geometryExperiencePreview,recordGeometryExperienceFeedback,acceptGeometryCandidate,readCandidateReview} from "./editorial_geometry_experience.js";
 import {fullExtentProof} from "./editorial_full_extent_proof.js";
 // Per-upload Editorial Photo records. Historical DSC09818/V9/V10 artifacts are never mutated.
 import {canvasPlan,readCanvasState,canvasOutputVerified,canvasGeometryConsentValid} from "./editorial_canvas_fill.js";
@@ -20,14 +20,14 @@ const hex=bytes=>[...new Uint8Array(bytes)].map(v=>v.toString(16).padStart(2,"0"
 
 export async function createEditorialIntakeJob(env,session,{filename,mime,source_key,source_sha256,bytes,
   parent_job_id=null,root_job_id=null,revision_num=1,inherit_access_hash=null,
-  correction_plan=null,geometry_retry_reference_sha256=null}) {
+  correction_plan=null,geometry_retry_reference_sha256=null,accepted_review_context=null}) {
   const id=crypto.randomUUID();
   const token=crypto.randomUUID().replaceAll("-","")+crypto.randomUUID().replaceAll("-","");
   const stamp=new Date().toISOString();
   const record={
     schema:1,job_id:id,owner_session_id:session.id,
     access_hash:inherit_access_hash||await hash(new TextEncoder().encode(token)),
-    parent_job_id,root_job_id,revision_num,correction_plan,geometry_retry_reference_sha256,
+    parent_job_id,root_job_id,revision_num,correction_plan,geometry_retry_reference_sha256,accepted_review_context,
     project:"tropicana-park",filename:String(filename||"image").slice(0,128),
     mime,source_key,source_sha256,source_bytes:bytes,created_at:stamp,
     status:parent_job_id?"QUEUED":"AWAITING_TECH_PROCESSING",stage:parent_job_id?"revision_queued":"source_stored",progress:parent_job_id?0:null,
@@ -604,6 +604,7 @@ function state(job,a) {
     ok:true,job_id:job.job_id,filename:job.filename,project:job.project,
     revision_num:job.revision_num||1,parent_job_id:job.parent_job_id||null,
     root_job_id:job.root_job_id||job.job_id,
+    accepted_review_context:job.accepted_review_context||null,
     source_sha256:job.source_sha256,source_bytes:job.source_bytes,
     source_verification:sourceVerification(job,a),
     processing_summary:processingSummary(job,a),
@@ -669,6 +670,7 @@ function state(job,a) {
     locks:job.locks,approval:a.d?{decision:a.d.decision,at:a.d.at}:null,
     can_approve:!!a.q&&!a.d&&!measuredGeometryHold(a.q),can_reject:!!a.q&&!a.d,
     can_rework:!!a.q&&!a.revision&&!a.approved&&(!a.d||a.d.decision==="REWORK_REQUESTED")&&(job.revision_num||1)<12,
+    can_rework_accepted_master:a.approved&&!a.revision&&(job.revision_num||1)<12,
     can_retry_rework:!!a.q&&!a.revision&&a.d?.decision==="REWORK_REQUESTED"&&(job.revision_num||1)<12,
     can_upload_revision:(a.d?.decision==="REWORK_REQUESTED"||a.autoHold)&&!a.revision,
     geometry_hold:measuredGeometryHold(a.q),
@@ -860,6 +862,58 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     const object=await geometryExperiencePreview(env,job,Number(raw));
     if(!object)return json({error:"geometry_attempt_missing_or_integrity_HOLD"},404);
     return new Response(object.body,{headers:{"content-type":"image/jpeg","cache-control":"private,no-store","x-content-type-options":"nosniff"}});
+  }
+  if(path==="/api/editorial/job/geometry-candidate-accept"&&method==="POST"){
+    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
+    const event=await acceptGeometryCandidate(env,job,input);
+    return event?json({ok:true,event},201):json({error:"candidate_acceptance_invalid_or_integrity_HOLD"},422);
+  }
+  if(path==="/api/editorial/job/accepted-rework"&&method==="POST"){
+    // An accepted preview or approved master can start a new independent
+    // analysis from the immutable original. Never mutate the prior acceptance.
+    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
+    const note=typeof input?.note==="string"?input.note.trim():"";
+    if(note.length>2000)return json({error:"invalid_rework_note"},422);
+    if((job.revision_num||1)>=12)return json({error:"revision_limit_reached"},409);
+    if(a.revision)return json({error:"revision_already_created",job_id:a.revision.job_id},409);
+    let review=null;
+    if(input?.attempt_number!==undefined){
+      review=await readCandidateReview(env,job,input.attempt_number);
+      if(!review||review.preview_sha256!==input.preview_sha256||!await geometryExperiencePreview(env,job,input.attempt_number))
+        return json({error:"accepted_candidate_required"},409);
+    }else if(!a.approved||input?.master_sha256!==a.q?.master_sha256){
+      return json({error:"approved_master_required"},409);
+    }
+    if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"technical_workflow_missing"},503);
+    const original=await env.TROPICANA_EDITORIAL_R2.head(job.source_key);
+    const native=original?.checksums?.sha256?hex(original.checksums.sha256):null;
+    if(!original||original.size!==job.source_bytes||(native||original.customMetadata?.sha256)!==job.source_sha256)
+      return json({error:"immutable_original_integrity_HOLD"},409);
+    const version=(job.revision_num||1)+1;
+    const context={kind:review?"ACCEPTED_GEOMETRY_CANDIDATE":"APPROVED_MASTER",
+      attempt_number:review?.attempt_number||null,preview_sha256:review?.preview_sha256||null,
+      master_sha256:a.approved?a.q.master_sha256:null,accepted_at:review?.at||a.d?.at,
+      note,source_sha256:job.source_sha256};
+    const child=await createEditorialIntakeJob(env,{id:job.owner_session_id},{
+      filename:job.filename,mime:job.mime,source_key:job.source_key,source_sha256:job.source_sha256,bytes:job.source_bytes,
+      parent_job_id:id,root_job_id:job.root_job_id||id,revision_num:version,
+      inherit_access_hash:job.access_hash,correction_plan:null,geometry_retry_reference_sha256:a.q?.master_sha256||null,
+      accepted_review_context:context
+    });
+    const link={schema:2,type:"ACCEPTED_RESULT_REWORK_V1",job_id:child.job_id,revision_num:version,
+      source_sha256:job.source_sha256,source_unchanged:true,parent_decision_mutated:false,
+      accepted_review_context:context,created_at:new Date().toISOString()};
+    const saved=await env.TROPICANA_EDITORIAL_R2.put(key(id,"rework/revision.json"),JSON.stringify(link),{
+      onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
+    if(!saved){await env.TROPICANA_EDITORIAL_R2.delete(key(child.job_id,"job.json"));return json({error:"revision_race_conflict"},409);}
+    let started=false;
+    try{await env.TROPICANA_TECH_WORKFLOW.create({id:child.job_id,params:{job_id:child.job_id}});started=true;}
+    catch(error){await env.TROPICANA_EDITORIAL_R2.put(key(child.job_id,"processing-state.json"),JSON.stringify({
+      job_id:child.job_id,status:"HOLD",stage:"accepted_rework_dispatch_hold",progress:null,
+      error:String(error?.message||error).slice(0,250),message:"Доработка не запущена. Принятый вариант сохранён."
+    }),{httpMetadata:{contentType:"application/json"}});}
+    return json({ok:true,job_id:child.job_id,parent_job_id:id,revision_num:version,status:started?"QUEUED":"HOLD",
+      workflow_started:started,source_unchanged:true,parent_decision_mutated:false,generation_started:false},201);
   }
   if(path==="/api/editorial/job/geometry-experience-feedback"&&method==="POST"){
     let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
