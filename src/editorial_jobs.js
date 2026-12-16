@@ -683,9 +683,9 @@ function state(job,a) {
       a.processing?.message||job.message,
     error:a.processing?.error||null,
     geometry_retry_unchanged:!!(a.q&&job.geometry_retry_reference_sha256&&a.q.master_sha256===job.geometry_retry_reference_sha256),
-    technical_master_ready:!!a.q,technical_qa:a.q?{master_sha256:a.q.master_sha256,master_bytes:a.q.master_bytes,bit_depth:16,HDR_applied:false,source_kind:a.q.source_kind||"RASTER"}:null,
+    technical_master_ready:!!a.q,technical_qa:a.q?{master_sha256:a.q.master_sha256,preview_sha256:a.q.preview_sha256,master_bytes:a.q.master_bytes,bit_depth:16,HDR_applied:false,source_kind:a.q.source_kind||"RASTER"}:null,
     locks:job.locks,approval:a.d?{decision:a.d.decision,at:a.d.at}:null,
-    can_approve:!!a.q&&!a.d&&!measuredGeometryHold(a.q),can_reject:!!a.q&&!a.d,
+    can_approve:!!a.q&&!a.d&&!measuredGeometryHold(a.q),can_operator_approve:!!a.q&&!a.d&&measuredGeometryHold(a.q),can_reject:!!a.q&&!a.d,
     can_rework:!!a.q&&!a.revision&&!a.approved&&(!a.d||a.d.decision==="REWORK_REQUESTED")&&(job.revision_num||1)<12,
     can_rework_accepted_master:a.approved&&!a.revision&&(job.revision_num||1)<12,
     can_retry_rework:!!a.q&&!a.revision&&a.d?.decision==="REWORK_REQUESTED"&&(job.revision_num||1)<12,
@@ -807,7 +807,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
   if(path==="/api/editorial/job/canvas-fill"&&method==="POST"){
     let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
     const plan=canvasPlan(a.q,job);
-    if(!plan||(!a.approved&&!a.canvasWarning)||measuredGeometryHold(a.q)&&!a.canvasWarning)return json({error:"approved_canvas_master_required"},409);
+    if(!plan||(!a.approved&&!a.canvasWarning)||measuredGeometryHold(a.q)&&!a.canvasWarning&&!a.d?.operator_geometry_override)return json({error:"approved_canvas_master_required"},409);
     const reuse=input?.reuse_donor===true;
     if(input?.master_sha256!==plan.master_sha256||(!reuse&&input?.paid_confirmed!==true))return json({error:"explicit_paid_canvas_confirmation_required"},422);
     if(reuse&&!a.canvas?.can_reuse_donor)return json({error:"canvas_recovery_donor_unavailable"},409);
@@ -1441,11 +1441,20 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       return json({error:"visual_QA_checklist_required"},400);
     if(a.d)return json(a.d.decision===input.decision?{ok:true,idempotent:true,decision:a.d.decision}:{error:"decision_already_recorded"},a.d.decision===input.decision?200:409);
     if(!a.q)return json({error:"technical_master_not_ready_or_failed_QA"},409);
-    if(input.decision==="APPROVED"&&measuredGeometryHold(a.q))return json({error:"geometry_correction_HOLD"},409);
     if(input.master_sha256!==a.q.master_sha256)return json({error:"master_hash_mismatch"},409);
+    const geometryOverride=input.decision==="APPROVED"&&measuredGeometryHold(a.q);
+    if(geometryOverride){
+      if(input.operator_geometry_override!==true||input.preview_sha256!==a.q.preview_sha256)
+        return json({error:"geometry_correction_HOLD"},409);
+      const preview=await env.TROPICANA_EDITORIAL_R2.head(key(id,"technical/fullres-preview.jpg"));
+      if(!preview||preview.size!==a.q.preview_bytes||preview.httpMetadata?.contentType!=="image/jpeg"||
+        preview.customMetadata?.sha256!==a.q.preview_sha256||!preview.checksums?.sha256||hex(preview.checksums.sha256)!==a.q.preview_sha256)
+        return json({error:"technical_preview_integrity_HOLD"},409);
+    }
     const d={schema:1,job_id:id,decision:input.decision,source_sha256:job.source_sha256,
       master_sha256:a.q.master_sha256,at:new Date().toISOString(),owner_session_id:owner.session.id,
       visual_qa_checks:input.decision==="APPROVED"?input.checks:null,
+      operator_geometry_override:geometryOverride?{decision:"USER_ACCEPTED",automatic_verdict:"HOLD",reason:geometryHoldReason(a.q),preview_sha256:a.q.preview_sha256}:null,
       categories:input.decision==="REWORK_REQUESTED"?categories:null,
       note:input.decision==="REWORK_REQUESTED"?input.note.trim():null,
       revision_num:job.revision_num||1,
