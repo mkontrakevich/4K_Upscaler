@@ -446,7 +446,31 @@ async function recordExperienceFailure(env,id,job,stage,error){
  await env.TROPICANA_EDITORIAL_R2.put(ROOT(id)+"diagnostics/geometry-experience-terminal-"+stage+".json",JSON.stringify(record),{
   onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
 }
+// Stage previews are independent of final TIFF QA and survive later failure.
+async function persistStagePreviews(env,id,job){
+ const c=await processor(env),bucket=env.TROPICANA_EDITORIAL_R2;
+ for(const stage of ["optics","geometry","photometry"]){
+  const k=ROOT(id)+"diagnostics/stage-"+stage+".jpg";
+  if(await bucket.head(k))continue;
+  try{
+   const res=await c.fetch(new Request(endpoint(id,"stage-"+stage+"-meta")));
+   if(!res.ok)continue;
+   const m=await res.json();
+   if(m.policy!=="TECH_STAGE_PREVIEW_V1"||m.job_id!==id||m.source_sha256!==job.source_sha256||
+     m.stage!==stage||m.preview_only!==true||!SHA.test(String(m.sha256||""))||
+     !Number.isSafeInteger(m.bytes)||m.bytes<4||m.bytes>8*1024*1024)continue;
+   const img=await c.fetch(new Request(endpoint(id,"stage-"+stage)));
+   if(!img.ok||img.headers.get("content-type")!=="image/jpeg"||Number(img.headers.get("content-length"))!==m.bytes)continue;
+   await persistKnownLength(env,k,img,m.bytes,{
+     onlyIf:new Headers({"If-None-Match":"*"}),sha256:fromHex(m.sha256),httpMetadata:{contentType:"image/jpeg"},
+     customMetadata:{kind:"TECH_STAGE_PREVIEW",job_id:id,source_sha256:job.source_sha256,sha256:m.sha256,stage,
+       operation_status:String(m.operation_status||"UNVERIFIED").slice(0,40)}
+   });
+  }catch{}
+ }
+}
 async function recoverExperience(env,id,job,stage,error){
+ await persistStagePreviews(env,id,job).catch(()=>{});
  try{
    const c=await processor(env);
    const response=await c.fetch(new Request(endpoint(id,"geometry-experience-checkpoint")));
@@ -620,6 +644,7 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
         await step.sleep("technical-poll-wait-"+n,"5 seconds");
         const state=await step.do("technical-poll-"+n,async()=>{
           const p=await status(env,id);
+          if(p.status==="READY"||p.status==="FAILED"||p.status==="HOLD"||Number(p.progress)>=45)await persistStagePreviews(env,id,job).catch(()=>{});
           await update(env,id,{status:p.status==="READY"?"TECHNICAL_QA_PENDING":p.status,
             stage:p.status==="READY"?"master_verification":p.stage||"technical_processing",
             progress:p.status==="READY"?94:typeof p.progress==="number"?Math.min(93,p.progress):null,
