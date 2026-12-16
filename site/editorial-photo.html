@@ -1665,7 +1665,7 @@ async function reworkAcceptedResult(candidate=false){
  if(!id||intakeBusy||candidate&&(!a||a.id!==id)||!candidate&&!intakeState?.can_rework_accepted_master)return;
  const accepted=experienceData?.candidate_reviews?.some(x=>a&&x.attempt_number===a.attempt_number&&x.preview_sha256===a.preview_sha256);
  const payload=candidate?(accepted?{attempt_number:a.attempt_number,preview_sha256:a.preview_sha256,note:e("intake-experience-note").value.trim()}:{retry_failed:true,note:e("intake-experience-note").value.trim()}):{master_sha256:intakeProof?.master_sha256,note:"Повторный анализ принятой версии"};
- intakeBusy=true;updateIntakeActions();if(candidate)renderCandidateReview();
+ intakeBusy=true;showProgressDispatch("Запуск повторной обработки");updateIntakeActions();if(candidate)renderCandidateReview();
  let failure="";
  try{
   const res=await fetch(base+"/job/accepted-rework?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify(payload)});
@@ -1674,7 +1674,7 @@ async function reworkAcceptedResult(candidate=false){
   if(token)persistJobToken(data.job_id,token);
   activateIntake(data.job_id,data.revision_num);
  }catch(err){failure=String(err.message||err);}
- finally{intakeBusy=false;updateIntakeActions();if(experienceSelected)renderCandidateReview();if(failure&&intakeId===id)e(candidate?"intake-candidate-review-state":"intake-message").textContent="Доработка не запущена: "+failure;}
+ finally{hideProgressDispatch();intakeBusy=false;updateIntakeActions();if(experienceSelected)renderCandidateReview();if(failure&&intakeId===id)e(candidate?"intake-candidate-review-state":"intake-message").textContent="Доработка не запущена: "+failure;}
 }
 async function saveExperienceFeedback(){
  const a=experienceSelected;if(!a||a.id!==intakeId)return;
@@ -2011,7 +2011,7 @@ async function stageRecoveryAction(accept){
  const id=intakeId,data=intakeState,ev=liveStageDisplayed;
  if(!id||intakeBusy||accept&&(!ev||ev.job_id!==id||!liveSplitReadyKey||liveSplitReadyKey!==liveStageKey)||!accept&&!data?.can_retry_failed)return;
  const payload=ev&&ev.job_id===id?{stage:ev.stage,preview_sha256:ev.sha256}:{retry_failed:true};
- intakeBusy=true;renderStageRecovery(data);const notice=e("intake-stage-review-message");notice.textContent="";
+ intakeBusy=true;if(!accept)showProgressDispatch("Запуск повторной обработки");renderStageRecovery(data);const notice=e("intake-stage-review-message");notice.textContent="";
  try{
   const res=await fetch(base+"/job/"+(accept?"stage-accept":"accepted-rework")+"?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify(payload)});
   const out=await res.json();if(!res.ok)throw Error(out.error||"Действие не выполнено");
@@ -2019,7 +2019,7 @@ async function stageRecoveryAction(accept){
   if(accept){await intakeStatus();notice.textContent="Результат принят. Переделать можно в любой момент.";}
   else{const token=jobToken(id);if(token)persistJobToken(out.job_id,token);activateIntake(out.job_id,out.revision_num);}
  }catch(err){if(intakeId===id)notice.textContent=String(err.message||err);}
- finally{intakeBusy=false;renderStageRecovery(intakeState||{});}
+ finally{if(!accept)hideProgressDispatch();intakeBusy=false;renderStageRecovery(intakeState||{});}
 }
 async function loadRejectedPreview(id){
  if(rejectedPreviewRequest||rejectedPreviewURL||intakeId!==id)return;
