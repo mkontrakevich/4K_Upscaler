@@ -298,6 +298,30 @@
 .live-split-controls{display:flex;align-items:center;gap:12px;margin:12px 0;font-size:12px;color:#a9c5d6}
 .live-split-controls input{min-width:0;flex:1;accent-color:#69c9e8}
 #live-split-notice:empty{display:none}
+
+/* Fixed-height stage strip; progress overlay never participates in layout. */
+#tech-top-state{display:block!important;min-height:84px;margin:0 0 12px}
+#tech-top-state #intake-phase-strip{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:48px 28px;gap:4px 8px;margin:0;min-height:80px}
+#tech-top-state #intake-phase-strip[hidden]{visibility:hidden}
+#tech-top-state .tech-phase{min-width:0;overflow:hidden}
+#tech-top-state .tech-phase small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.15}
+#tech-top-state .tech-phase-note{margin:0;line-height:14px;max-height:28px;overflow:hidden}
+#tech-progress-popup{position:fixed;z-index:1000;bottom:max(20px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:min(440px,calc(100vw - 28px));box-sizing:border-box;padding:16px 18px;background:#102638;border:1px solid #42657a;border-radius:10px;box-shadow:0 12px 40px #0008;color:#e3edf4;pointer-events:none}
+#tech-progress-popup[hidden]{display:none!important}
+.tech-popup-heading{font-size:13px;font-weight:600;margin-bottom:8px;color:#c5dbe7}
+#tech-progress-popup #intake-status-row{display:none!important}
+#tech-progress-popup:not([data-mode="technical"]) #intake-live-stage,#tech-progress-popup:not([data-mode="technical"]) #intake-progress,#tech-progress-popup:not([data-mode="upload"]) #local-upload-live,#tech-progress-popup:not([data-mode="dispatch"]) #tech-popup-pending{display:none!important}
+#tech-progress-popup #intake-live-stage{margin:0 0 8px}
+#tech-progress-popup progress{display:block;width:100%;height:10px;margin:8px 0 0;accent-color:#69c9e8;border-radius:5px;overflow:hidden}
+#tech-popup-pending,#tech-popup-source{font-size:12px;color:#b5cfde}
+#tech-progress-popup #local-upload-live{margin:0}
+#tech-progress-popup progress:indeterminate{appearance:none;background:linear-gradient(90deg,#284657 0%,#6ac9e6 50%,#284657 100%);background-size:200% 100%;animation:tech-popup-flow 1.4s linear infinite}
+#tech-progress-popup progress:indeterminate::-webkit-progress-bar{background:transparent}
+#tech-progress-popup progress:indeterminate::-webkit-progress-value{background:transparent}
+@keyframes tech-popup-flow{from{background-position:200% 0}to{background-position:0 0}}
+#source-state-progress,#intake-canvas-progress{display:none!important}
+@media(max-width:600px){#tech-top-state{min-height:132px}#tech-top-state #intake-phase-strip{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:48px 48px 28px;min-height:132px}#tech-progress-popup{bottom:max(12px,env(safe-area-inset-bottom));padding:13px}}
+@media(prefers-reduced-motion:reduce){#tech-progress-popup progress:indeterminate{animation:none}}
 </style><link rel="stylesheet" href="/editorial-compare.css"></head><body>
 <header><div class="brand">MG <span>4K</span> / TECH MASTER</div><nav><a href="/">MG4K GENERATIVE</a> <a href="/studio">MG4K Studio</a></nav></header>
 <style>.mg4k-embedded body>header{display:none!important}.mg4k-embedded body{padding-top:0}</style><link rel="stylesheet" href="/studio.css">
@@ -784,7 +808,26 @@ function arrangeTechWorkspace(){
  for(const node of [...photo.children])if(!visualIds.has(node.id))controls.append(node);
  const top=document.createElement("section");top.id="tech-top-state";top.setAttribute("aria-label","Этапы и состояние обработки");
  document.querySelector(".editorial-layout").before(top);
- for(const id of ["intake-status-row","intake-live-stage","intake-progress","intake-phase-strip"])top.append(e(id));
+ top.append(e("intake-phase-strip"));
+ const popup=document.createElement("section");popup.id="tech-progress-popup";popup.hidden=true;
+ popup.setAttribute("aria-label","Текущий процесс");popup.setAttribute("role","status");popup.setAttribute("aria-live","polite");
+ popup.innerHTML='<div class="tech-popup-heading">Выполняется обработка</div><div id="tech-popup-pending" hidden></div><div id="tech-popup-source" hidden><div id="tech-popup-source-label"></div><progress aria-label="Подготовка исходника"></progress></div>';
+ document.body.append(popup);
+ for(const id of ["intake-status-row","intake-live-stage","intake-progress","local-upload-live"])popup.append(e(id));
+ const bar=e("intake-progress"),local=e("local-upload-live"),source=e("source-upload-state"),pending=e("tech-popup-pending");
+ function syncProgressPopup(){
+  const technical=bar.dataset.motion==="active"&&!bar.hidden;
+  const upload=!local.hidden&&!technical&&!(!pending.hidden);
+  const preparation=!technical&&!upload&&pending.hidden&&!source.hidden&&["uploading","checking","stored","starting","analyzing"].includes(source.dataset.phase);
+  const dispatch=!technical&&!pending.hidden;
+  popup.dataset.mode=technical?"technical":dispatch?"dispatch":upload?"upload":preparation?"source":"idle";
+  e("tech-popup-source").hidden=!preparation;
+  e("tech-popup-source-label").textContent=e("source-state-title").textContent;
+  popup.hidden=!(technical||dispatch||upload||preparation);
+ }
+ const progressObserver=new MutationObserver(syncProgressPopup);
+ for(const node of [bar,local,source,pending])progressObserver.observe(node,{attributes:true,childList:true,characterData:true,subtree:node===source,attributeFilter:["hidden","data-motion","data-phase","value"]});
+ syncProgressPopup();
  controls.prepend(e("intake-failure-panel"));
  // Keep each viewer with its own local zoom/split controls, while preserving
  // the parent panel's visibility contract after moving it to the photo column.
@@ -805,6 +848,14 @@ function arrangeTechWorkspace(){
  const empty=document.createElement("div");empty.className="photo-empty";empty.textContent="Выберите фотографию для обработки";photo.append(empty);
 }
 arrangeTechWorkspace();
+function showProgressDispatch(label){
+ const node=e("tech-popup-pending");
+ node.replaceChildren();
+ const title=document.createElement("div");title.textContent=label;
+ const progress=document.createElement("progress");progress.setAttribute("aria-label",label);
+ node.append(title,progress);node.hidden=false;
+}
+function hideProgressDispatch(){e("tech-popup-pending").hidden=true;}
 const base="/api/editorial";let session=null,sourceURL=null;
 const RAW_EXTENSIONS=new Set(["arw","dng","nef","nrw","cr2","cr3","raf","orf","rw2","pef","srw","3fr","iiq","x3f"]);
 const hexBytes=buffer=>[...new Uint8Array(buffer)].map(v=>v.toString(16).padStart(2,"0")).join("");
@@ -1003,7 +1054,7 @@ async function loadSourceStagePreview(id){
 }
 async function startTechnicalProcessing(){
  if(!intakeId||intakeBusy||intakeStagePreviewFor!==intakeId||!intakeState?.can_start_processing)return;
- intakeBusy=true;updateIntakeActions();
+ intakeBusy=true;showProgressDispatch("Запуск технической обработки");updateIntakeActions();
  e("intake-process-notice").textContent="Запрашиваю автоанализ и техническую коррекцию…";
  try{
   const r=await fetch(base+"/job/process?job="+encodeURIComponent(intakeId),{
@@ -1014,7 +1065,7 @@ async function startTechnicalProcessing(){
   e("intake-message").textContent="Обработка запущена вручную. Без HDR и без генерации.";
   await intakeStatus();
  }catch(err){e("intake-message").textContent="HOLD: "+String(err.message||err)}
- finally{intakeBusy=false;updateIntakeActions()}
+ finally{hideProgressDispatch();intakeBusy=false;updateIntakeActions()}
 }
 let canvasFillBusy=false,canvasFillPreviewURL=null,canvasFillBeforeURL=null,canvasFillPreviewFor="",canvasFillLoadSeq=0,canvasSplitViewer=null;
 function canvasSplitReady(){const s=canvasSplitViewer?.getState();return !!(s?.ready&&s.aligned&&canvasFillPreviewFor===intakeId+":"+intakeState?.canvas_fill?.run_id+":"+intakeState?.canvas_fill?.proof?.output_sha256)}
@@ -1100,13 +1151,13 @@ async function launchCanvasFill(forcePaid=false){
  if(canvasFillBusy||!intakeId||!intakeState?.can_canvas_fill)return;
  const reuse=!forcePaid&&intakeState.canvas_fill?.can_reuse_donor===true;
  if(!confirm(reuse?"Повторить сборку из сохранённого результата без нового запроса к генератору?":"Запустить один платный запрос Nano Banana Pro для заполнения пустой области? Исходный TIFF не изменяется."))return;
- const id=intakeId;canvasFillBusy=true;updateIntakeActions();
+ const id=intakeId;canvasFillBusy=true;showProgressDispatch("Запуск заполнения окружения");updateIntakeActions();
  try{
   const r=await fetch(base+"/job/canvas-fill?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify({paid_confirmed:!reuse,reuse_donor:reuse,master_sha256:intakeState.technical_qa.master_sha256})});
   const d=await r.json();if(!r.ok)throw Error(d.error||"canvas_start_failed");
   await intakeStatus();
  }catch(error){e("intake-canvas-notice").textContent="Ошибка запуска: "+String(error.message||error)}
- finally{canvasFillBusy=false;updateIntakeActions()}
+ finally{hideProgressDispatch();canvasFillBusy=false;updateIntakeActions()}
 }
 async function decideCanvasFill(decision){
  const c=intakeState?.canvas_fill;if(canvasFillBusy||!c?.can_review)return;
@@ -1614,7 +1665,7 @@ async function reworkAcceptedResult(candidate=false){
  if(!id||intakeBusy||candidate&&(!a||a.id!==id)||!candidate&&!intakeState?.can_rework_accepted_master)return;
  const accepted=experienceData?.candidate_reviews?.some(x=>a&&x.attempt_number===a.attempt_number&&x.preview_sha256===a.preview_sha256);
  const payload=candidate?(accepted?{attempt_number:a.attempt_number,preview_sha256:a.preview_sha256,note:e("intake-experience-note").value.trim()}:{retry_failed:true,note:e("intake-experience-note").value.trim()}):{master_sha256:intakeProof?.master_sha256,note:"Повторный анализ принятой версии"};
- intakeBusy=true;updateIntakeActions();if(candidate)renderCandidateReview();
+ intakeBusy=true;showProgressDispatch("Запуск повторной обработки");updateIntakeActions();if(candidate)renderCandidateReview();
  let failure="";
  try{
   const res=await fetch(base+"/job/accepted-rework?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify(payload)});
@@ -1623,7 +1674,7 @@ async function reworkAcceptedResult(candidate=false){
   if(token)persistJobToken(data.job_id,token);
   activateIntake(data.job_id,data.revision_num);
  }catch(err){failure=String(err.message||err);}
- finally{intakeBusy=false;updateIntakeActions();if(experienceSelected)renderCandidateReview();if(failure&&intakeId===id)e(candidate?"intake-candidate-review-state":"intake-message").textContent="Доработка не запущена: "+failure;}
+ finally{hideProgressDispatch();intakeBusy=false;updateIntakeActions();if(experienceSelected)renderCandidateReview();if(failure&&intakeId===id)e(candidate?"intake-candidate-review-state":"intake-message").textContent="Доработка не запущена: "+failure;}
 }
 async function saveExperienceFeedback(){
  const a=experienceSelected;if(!a||a.id!==intakeId)return;
@@ -1960,7 +2011,7 @@ async function stageRecoveryAction(accept){
  const id=intakeId,data=intakeState,ev=liveStageDisplayed;
  if(!id||intakeBusy||accept&&(!ev||ev.job_id!==id||!liveSplitReadyKey||liveSplitReadyKey!==liveStageKey)||!accept&&!data?.can_retry_failed)return;
  const payload=ev&&ev.job_id===id?{stage:ev.stage,preview_sha256:ev.sha256}:{retry_failed:true};
- intakeBusy=true;renderStageRecovery(data);const notice=e("intake-stage-review-message");notice.textContent="";
+ intakeBusy=true;if(!accept)showProgressDispatch("Запуск повторной обработки");renderStageRecovery(data);const notice=e("intake-stage-review-message");notice.textContent="";
  try{
   const res=await fetch(base+"/job/"+(accept?"stage-accept":"accepted-rework")+"?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify(payload)});
   const out=await res.json();if(!res.ok)throw Error(out.error||"Действие не выполнено");
@@ -1968,7 +2019,7 @@ async function stageRecoveryAction(accept){
   if(accept){await intakeStatus();notice.textContent="Результат принят. Переделать можно в любой момент.";}
   else{const token=jobToken(id);if(token)persistJobToken(out.job_id,token);activateIntake(out.job_id,out.revision_num);}
  }catch(err){if(intakeId===id)notice.textContent=String(err.message||err);}
- finally{intakeBusy=false;renderStageRecovery(intakeState||{});}
+ finally{if(!accept)hideProgressDispatch();intakeBusy=false;renderStageRecovery(intakeState||{});}
 }
 async function loadRejectedPreview(id){
  if(rejectedPreviewRequest||rejectedPreviewURL||intakeId!==id)return;
@@ -2047,7 +2098,7 @@ async function downloadTechnicalDiagnostics(){
  finally{if(intakeId===id)button.disabled=false}
 }
 function clearIntakeBuffer(){
- resetExperience();
+ resetExperience();hideProgressDispatch();
  renderTechPhases(deriveTechPhases({}));
  e("intake-progress").hidden=true;e("intake-progress").dataset.motion="idle";e("intake-live-stage").hidden=true;
  if(intakePoll)clearInterval(intakePoll);intakePoll=null;
