@@ -221,6 +221,9 @@
 #source-upload-state[hidden],#source-upload-state [hidden],#intake-process[hidden],#upload[hidden],#intake-empty{display:none!important}
 #intake-source-caption{display:block!important}
 #intake-source-stage figcaption{font-size:12px}
+#local-upload-live{margin:12px 0 4px}#local-upload-live[hidden]{display:none!important}
+.upload-live-caption{display:flex;justify-content:space-between;gap:8px;color:#a9d3e6;font-size:12px;margin-bottom:6px}
+#local-upload-progress{display:block;width:100%;height:10px;accent-color:#4bc5ea}
 #upload-result{font-size:11px;overflow-wrap:anywhere}
 #upload-result:empty{display:none}
 #source-upload-state[data-phase="error"]{border-left-color:#e18b76}
@@ -268,6 +271,10 @@
           <button id="upload" class="btn mutebtn" type="button" hidden>Повторить загрузку</button>
         </div>
       </details>
+      <div id="local-upload-live" hidden role="status" aria-live="polite">
+        <div class="upload-live-caption"><span id="local-upload-label">Подготовка файла</span><output id="local-upload-percent"></output></div>
+        <progress id="local-upload-progress" max="100" aria-label="Передача оригинала"></progress>
+      </div>
       <p id="upload-result" class="key"></p>
       <div class="source-help">
         <strong id="status" class="status">TECH MASTER проверяется…</strong>
@@ -694,6 +701,7 @@
 </div></main>
 <script src="/editorial-split.js"></script><script src="/editorial-geometry-preview.js"></script>
 <script>
+const e=id=>document.getElementById(id);
 const base="/api/editorial";let session=null,sourceURL=null;
 const RAW_EXTENSIONS=new Set(["arw","dng","nef","nrw","cr2","cr3","raf","orf","rw2","pef","srw","3fr","iiq","x3f"]);
 const hexBytes=buffer=>[...new Uint8Array(buffer)].map(v=>v.toString(16).padStart(2,"0")).join("");
@@ -724,7 +732,7 @@ function renderSourceUI(){
  e("intake-status-row").hidden=phase!=="later";
  e("source-state-title").textContent=title;e("source-state-detail").textContent=detail;
  e("source-state-file").textContent=filename;e("source-state-file").hidden=!filename;
- e("source-state-progress").hidden=!["uploading","checking","stored","starting","analyzing"].includes(phase);
+ e("source-state-progress").hidden=!["uploading","checking","stored","starting","analyzing"].includes(phase)||(phase==="uploading"&&kind==="local");
  const retry=e("source-state-retry");retry.hidden=!(["preview_error","confirmation_error"].includes(phase)||(phase==="error"&&kind&& !sourceUploadBusy));
  retry.disabled=sourceUploadBusy;
  retry.textContent=["preview_error","confirmation_error"].includes(phase)?"Повторить проверку":"Повторить загрузку";
@@ -2172,7 +2180,6 @@ async function intakeHandoff(){
 }
 
 if(window.parent!==window&&new URLSearchParams(location.search).get("embedded")==="1")document.documentElement.classList.add("mg4k-embedded");
-const e=id=>document.getElementById(id);
 if(document.documentElement.classList.contains("mg4k-embedded")){
  const uploadDetails=document.querySelector(".computer-upload");if(uploadDetails)uploadDetails.open=true;
 }
@@ -2197,6 +2204,31 @@ async function sessionStart(){
   return session;
  })();
  try{return await sessionStarting}finally{sessionStarting=null}
+}
+function localUploadProgress(label,percent=null){
+ const panel=e("local-upload-live"),bar=e("local-upload-progress");
+ panel.hidden=false;e("local-upload-label").textContent=label;
+ if(Number.isFinite(percent)){bar.value=Math.min(100,Math.max(0,percent));e("local-upload-percent").textContent=Math.floor(bar.value)+"%";}
+ else{bar.removeAttribute("value");e("local-upload-percent").textContent="";}
+}
+function sendLocalUpload(url,headers,body){
+ return new Promise((resolve,reject)=>{
+  const xhr=new XMLHttpRequest();xhr.open("POST",url,true);xhr.timeout=240000;
+  for(const [name,value] of Object.entries(headers))xhr.setRequestHeader(name,value);
+  xhr.upload.addEventListener("progress",event=>{
+   localUploadProgress("Загружаем оригинал",event.lengthComputable&&event.total>0?event.loaded/event.total*100:null);
+  });
+  xhr.upload.addEventListener("load",()=>localUploadProgress("Передача завершена · сохраняем оригинал",100));
+  xhr.addEventListener("load",()=>{
+   const status=xhr.status;
+   if(status<200||status>599){reject(Error("Сервер не подтвердил загрузку"));return;}
+   resolve(new Response(xhr.responseText,{status,headers:{"content-type":"application/json"}}));
+  });
+  xhr.addEventListener("error",()=>reject(Error("Соединение прервано. Сохранение оригинала не подтверждено.")));
+  xhr.addEventListener("timeout",()=>reject(Error("Сервер не подтвердил сохранение за 240 секунд. Проверьте соединение.")));
+  xhr.addEventListener("abort",()=>reject(Error("Загрузка отменена")));
+  localUploadProgress("Загружаем оригинал",0);xhr.send(body);
+ });
 }
 function sourceUploadError(data,fallback){
  if(data?.error==="upload_session_limit")return "Достигнут лимит загрузок текущей сессии ("+(data.limit||5)+"). Предыдущие задания сохранены. Выберите ранее загруженное задание или повторите загрузку после окончания ограничения.";
@@ -2330,7 +2362,7 @@ async function upload(){
  const ext=fileExt(file),isRaw=RAW_EXTENSIONS.has(ext);
  if(isRaw&&file.size>90*1024*1024)throw Error("RAW больше 90 MiB");
  if(!isRaw&&file.size>8*1024*1024)throw Error("Растровый источник больше 8 МБ");
- beginNewSource();sourceUploadBusy=true;setSourceUI("uploading",{filename:file.name,kind:"local"});e("file").disabled=true;e("upload").disabled=true;e("yandex-import").disabled=true;
+ beginNewSource();sourceUploadBusy=true;localUploadProgress("Подготовка файла");setSourceUI("uploading",{filename:file.name,kind:"local"});e("file").disabled=true;e("upload").disabled=true;e("yandex-import").disabled=true;
  if(!isRaw&&file.type.startsWith("image/")){
    localSourceStageURL=URL.createObjectURL(file);e("intake-source-image").src=localSourceStageURL;
    e("intake-source-stage").hidden=false;e("intake-source-caption").textContent="Локальное превью · загружается оригинал.";
@@ -2342,20 +2374,18 @@ async function upload(){
    const digest=await crypto.subtle.digest("SHA-256",await file.arrayBuffer());
    const sha=hexBytes(digest);
    e("upload-result").textContent="RAW проверен · загружаю в защищённый TECH-контур…";
-   r=await withUploadSession(s=>fetch(base+"/upload-raw",{
-     method:"POST",
-     headers:{
+   localUploadProgress("Подключаемся к TECH MASTER");
+   r=await withUploadSession(s=>sendLocalUpload(base+"/upload-raw",{
        "x-session-id":s.id,"x-session-token":s.token,
        "content-type":"application/octet-stream",
        "x-source-size":String(file.size),
        "x-source-sha256":sha,
        "x-source-filename":encodeURIComponent(file.name)
-     },
-     body:file
-   }));
+     },file));
  }else{
    const form=new FormData();form.append("file",file);
-   r=await withUploadSession(s=>fetch(base+"/upload",{method:"POST",headers:{"x-session-id":s.id,"x-session-token":s.token},body:form}));
+   localUploadProgress("Подключаемся к TECH MASTER");
+   r=await withUploadSession(s=>sendLocalUpload(base+"/upload",{"x-session-id":s.id,"x-session-token":s.token},form));
  }
  const data=await r.json().catch(()=>({error:"invalid_response"}));
  if(!r.ok)throw Error(sourceUploadError(data,"Не удалось загрузить исходник"));
@@ -2372,7 +2402,7 @@ async function upload(){
    e("source-label").textContent="RAW загружен · превью подготавливается без технической коррекции";
  }
  }catch(err){setSourceUI("error",{filename:file.name,kind:"local",error:String(err.message||err)});e("intake-source-caption").textContent="Локальное превью · файл не загружен.";throw err;}
- finally{sourceUploadBusy=false;e("file").disabled=false;e("upload").disabled=false;e("yandex-import").disabled=!yandexSelected;renderSourceUI();}
+ finally{sourceUploadBusy=false;e("local-upload-live").hidden=true;e("file").disabled=false;e("upload").disabled=false;e("yandex-import").disabled=!yandexSelected;renderSourceUI();}
 }
 async function load(){const id=e("job").value.trim();if(!/^[0-9a-f-]{36}$/i.test(id))return say("Укажите UUID задания");const r=await fetch(base+"/view?job="+encodeURIComponent(id)+"&kind=manifest");const data=await r.json();if(!r.ok)return say(data);e("status").textContent=data.status||"REVIEW";say(data);e("source").src=base+"/view?job="+encodeURIComponent(id)+"&kind=source";e("source").classList.add("ready");e("source-label").hidden=true;
 e("optical").src=base+"/view?job="+encodeURIComponent(id)+"&kind=optical";e("optical").classList.add("ready");e("optical-label").hidden=true;
