@@ -146,7 +146,9 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
 
     # Persist actual pixel checkpoints before entering the next stage.
     # Atomic manifests bind each display preview to the original and the job.
+    stage_display_white=None
     def stage_preview(stage, pixels, evidence):
+        nonlocal stage_display_white
         try:
             out.mkdir(parents=True, exist_ok=True)
             h,w=pixels.shape[:2]
@@ -154,9 +156,13 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
             view=cv2.resize(pixels,(max(1,round(w*scale)),max(1,round(h*scale))),interpolation=cv2.INTER_AREA)
             f=view.astype(np.float32)/65535.
             if source_kind=="CAMERA_RAW":
-                samples=f[f>0]
-                white=max(float(np.percentile(samples,99.5)) if samples.size else 1.,1/65535)
-                f=np.power(np.clip(f/white*.96,0,1),1/2.2)
+                if stage_display_white is None:
+                    src=source_preview_rgb16 if source_preview_rgb16 is not None else pixels
+                    sh,sw=src.shape[:2]
+                    sample=cv2.resize(src,(max(1,round(sw*min(1.,600/max(sh,sw)))),max(1,round(sh*min(1.,600/max(sh,sw))))),interpolation=cv2.INTER_AREA).astype(np.float32)/65535.
+                    samples=sample[sample>0]
+                    stage_display_white=max(float(np.percentile(samples,99.5)) if samples.size else 1.,1/65535)
+                f=np.power(np.clip(f/stage_display_white*.96,0,1),1/2.2)
             ok,buf=cv2.imencode(".jpg",np.uint8(np.rint(np.clip(f,0,1)*255))[:,:,::-1],[cv2.IMWRITE_JPEG_QUALITY,90])
             if not ok: return
             data=buf.tobytes()
