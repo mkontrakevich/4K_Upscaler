@@ -470,3 +470,12 @@ test("compact popup replaces duplicate upload status and preserves full width sp
  assert.match(html,/id="live-split-controls"[^>]*><input id="live-split-range"/);
  assert.match(html,/if\(archive\)e\("intake-tech-details"\).append\(archive\)/);
 });
+
+
+test("diagnostics are collapsed below the uploaded photograph and reset with new source",()=>{
+ assert.match(html,/<details class="qa-tech-details" id="intake-tech-details" hidden>/);
+ assert.match(html,/photo.after\(e\("intake-tech-details"\)\)/);
+ assert.match(html,/intakeStagePreviewFor=id;\s*e\("intake-tech-details"\).hidden=false/);
+ assert.match(html,/function clearIntakeBuffer\(\)\{\s*resetExperience\(\);hideProgressDispatch\(\);\s*e\("intake-tech-details"\).hidden=true;e\("intake-tech-details"\).open=false/);
+ assert.match(html,/body:has\(#intake-tech-details\[hidden\]\) #tech-control-panel:not\(:has/);
+});
