@@ -1539,3 +1539,40 @@ test("verified but unapproved master can redo without marking it approved",async
  assert.equal((await h.call(base+"accepted-rework"+tail,"POST",{master_sha256:sha})).status,201);
  assert.equal(await h.r2.get("tropicana-park/editorial-jobs/"+job.job_id+"/technical/decision.json"),null);
 });
+
+test("explicit visual approval of verified TIFF unlocks canvas but retains automatic geometry HOLD",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ const root="tropicana-park/editorial-jobs/"+job.job_id+"/",k=root+"technical/qa.json";
+ const q=await (await h.r2.get(k)).json();
+ q.auto_geometry_analysis={status:"OBSERVATION_ONLY",scene:{intent:"ANGLE"},verticals:{status:"HOLD",median_tilt_deg:2.3602}};
+ q.geometry="AUTO_VERTICAL_PERSPECTIVE_CORRECTION";
+ q.qa_checks.GEOMETRY_UNCHANGED="NOT_APPLICABLE";q.qa_checks.GEOMETRY_TRANSFORM_EVIDENCED="PASS";q.qa_checks.AUTO_VERTICAL_PERSPECTIVE_CORRECTED="PASS";
+ q.auto_vertical_perspective_correction={...q.auto_vertical_perspective_correction,status:"APPLIED",geometry_transform:"AUTO_VERTICAL_PERSPECTIVE_CORRECTION",
+   homography:[[.8,.1,10],[0,.8,20],[0,0,1]],crop_area_fraction:0,invalid_border_fraction:.2,max_corner_drift_fraction:.11,vertical_residual_after_deg:.05,changed_mean_absolute_fraction:.09,
+   operations:[{op:"AUTO_VERTICAL_PERSPECTIVE"}],canvas_policy_version:3,canvas_review:{status:"BACKGROUND_FILLED",source_extent_preserved:true,source_crop_fraction:0,valid_mask_sha256:"d".repeat(64),blank_pixels_excluded_from_geometry_QA:true,generative_fill:false,background_fraction:.2,background_rgb16:[32768,32768,32768],projected_source_corners_norm:[[.01,.01],[.99,.1],[.85,.99],[.05,.9]]}};
+
+ q.auto_geometry_analysis.semantic_advice={mode:"MAIN_PLANE"};
+ await h.r2.put(k,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});
+ const ep=x=>"/api/editorial/job/"+x+"?job="+job.job_id;
+
+ let st=await (await h.call(ep("status"))).json();
+ assert.equal(st.geometry_hold,true);
+ assert.equal(st.can_operator_approve,true);
+ const input={decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS};
+ assert.equal((await h.call(ep("decision"),"POST",input)).status,409);
+ assert.equal((await h.call(ep("decision"),"POST",{...input,operator_geometry_override:true,preview_sha256:"f".repeat(64)})).status,409);
+ const approval={...input,operator_geometry_override:true,preview_sha256:q.preview_sha256};
+ assert.equal((await h.call(ep("decision"),"POST",approval,false)).status,404);
+ assert.equal((await h.call(ep("decision"),"POST",approval)).status,200);
+ st=await (await h.call(ep("status"))).json();
+ assert.equal(st.geometry_hold,true);
+ assert.equal(st.approval.decision,"APPROVED");
+ assert.equal(st.can_canvas_fill,true);
+ assert.equal(st.can_handoff,false);
+ const d=await (await h.r2.get(root+"technical/decision.json")).json();
+ assert.equal(d.operator_geometry_override.automatic_verdict,"HOLD");
+ assert.equal(d.operator_geometry_override.preview_sha256,q.preview_sha256);
+ assert.equal((await h.call(ep("canvas-fill"),"POST",{master_sha256:sha,paid_confirmed:false})).status,422);
+ h.env.TROPICANA_TECH_WORKFLOW={create:async()=>({})};h.env.OPENROUTER_API_KEY="test";
+ assert.equal((await h.call(ep("canvas-fill"),"POST",{master_sha256:sha,paid_confirmed:true})).status,202);
+});
