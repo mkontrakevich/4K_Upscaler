@@ -349,33 +349,40 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
     # Raster sources retain their direct 16→8 mapping. Camera RAW receives one
     # deterministic global display transform (no local tone mapping / no HDR)
     # so visual QA and downstream MG4K can inspect the approved sensor-derived master.
-    if source_kind == "CAMERA_RAW":
-        linear = np.clip(rgb16.astype(np.float32) / 65535.0, 0.0, 1.0)
-        positive = linear[np.any(linear > 0, axis=2)]
-        white = float(np.percentile(positive, 99.5)) if positive.size else 1.0
-        white = max(white, 1.0 / 65535.0)
-        display = np.clip(linear / white * 0.96, 0.0, 1.0)
-        display = np.power(display, 1.0 / 2.2)
-        view = np.uint8(np.rint(display * 255.0))
-    else:
-        view = np.uint8(np.rint(rgb16.astype(np.float32) / 257))
-    ok, compressed = cv2.imencode(".jpg", view[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 94])
-    if not ok:
-        raise ValueError("preview_encode_failed")
-    preview.write_bytes(compressed.tobytes())
+    def encode_display_preview(pixels, destination, raw):
+        # A full-size float32 RGB conversion, percentile selection and gamma
+        # arrays can exceed the container memory limit on camera RAWs.
+        # Histogram + lookup table preserves the same global display curve
+        # while limiting temporaries to a small row strip.
+        if raw:
+            hist=np.zeros(65536,dtype=np.int64)
+            for y in range(0,pixels.shape[0],128):
+                stripe=pixels[y:y+128]
+                values=stripe[np.any(stripe>0,axis=2)]
+                hist+=np.bincount(values.reshape(-1),minlength=65536)
+            total=int(hist.sum())
+            if total:
+                rank=(total-1)*.995
+                cumulative=np.cumsum(hist)
+                low=int(np.searchsorted(cumulative,int(np.floor(rank))+1))
+                high=int(np.searchsorted(cumulative,int(np.ceil(rank))+1))
+                white=max((low+(high-low)*(rank-np.floor(rank)))/65535.,1/65535.)
+            else:
+                white=1.
+            linear=np.arange(65536,dtype=np.float32)/65535.
+            lut=np.uint8(np.rint(np.power(np.clip(linear/white*.96,0,1),1/2.2)*255))
+        else:
+            lut=np.uint8(np.rint(np.arange(65536,dtype=np.float32)/257))
+        view=np.empty(pixels.shape,dtype=np.uint8)
+        for y in range(0,pixels.shape[0],128):
+            view[y:y+128]=lut[pixels[y:y+128,:,::-1]]
+        ok,compressed=cv2.imencode(".jpg",view,[cv2.IMWRITE_JPEG_QUALITY,94])
+        if not ok: raise ValueError("preview_encode_failed")
+        destination.write_bytes(compressed.tobytes())
 
+    encode_display_preview(rgb16,preview,source_kind=="CAMERA_RAW")
     if source_preview_rgb16 is not None:
-        source_linear = np.clip(source_preview_rgb16.astype(np.float32) / 65535.0, 0.0, 1.0)
-        source_positive = source_linear[np.any(source_linear > 0, axis=2)]
-        source_white = float(np.percentile(source_positive, 99.5)) if source_positive.size else 1.0
-        source_white = max(source_white, 1.0 / 65535.0)
-        source_display = np.clip(source_linear / source_white * 0.96, 0.0, 1.0)
-        source_display = np.power(source_display, 1.0 / 2.2)
-        source_view = np.uint8(np.rint(source_display * 255.0))
-        ok, source_encoded = cv2.imencode(".jpg", source_view[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 94])
-        if not ok:
-            raise ValueError("RAW_source_preview_encode_failed")
-        source_preview.write_bytes(source_encoded.tobytes())
+        encode_display_preview(source_preview_rgb16,source_preview,True)
     report("master_verification", 90)
     with tifffile.TiffFile(master) as check:
         page = check.pages[0]

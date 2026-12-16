@@ -479,3 +479,17 @@ test("diagnostics are collapsed below the uploaded photograph and reset with new
  assert.match(html,/function clearIntakeBuffer\(\)\{\s*resetExperience\(\);hideProgressDispatch\(\);\s*e\("intake-tech-details"\).hidden=true;e\("intake-tech-details"\).open=false/);
  assert.match(html,/body:has\(#intake-tech-details\[hidden\]\) #tech-control-panel:not\(:has/);
 });
+
+
+test("photo-first layout has one fixed bottom dock and reserves room for the image",()=>{
+ assert.match(html,/dock.append\(navigation,progressSlot,rail\);document.body.append\(dock\)/);
+ assert.match(html,/navigation.append\(e\("tech-workflow-nav"\),top\)/);
+ assert.match(html,/progressSlot.append\(idle,popup\)/);
+ assert.match(html,/#tech-control-dock\{position:fixed/);
+ assert.match(html,/resize.observe\(dock\)/);
+ assert.match(html,/padding-bottom:calc\(var\(--tech-dock-height\) \+ 18px\)/);
+ assert.match(html,/grid-template-areas:"primary";gap:0/);
+ assert.match(html,/#tech-dock-progress\{height:40px/);
+ assert.match(html,/workspace-rail\{position:static;height:96px;max-height:96px/);
+ assert.match(html,/photo.after\(e\("intake-tech-details"\)\)/);
+});

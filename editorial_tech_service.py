@@ -80,7 +80,7 @@ def _start_worker(job_id: str,filename: str,expected_sha: str)->None:
                 reason=outcome.stderr[-1200:]
                 if "CORRECTION_HOLD:" in reason:
                     raise ValueError("CORRECTION_HOLD:"+reason.split("CORRECTION_HOLD:")[-1].splitlines()[0][:180])
-                raise RuntimeError("technical_script_failed:"+reason)
+                raise RuntimeError("technical_script_failed:exit="+str(outcome.returncode)+":"+reason)
             qa=json.loads((jobdir/"technical"/"qa.json").read_text(encoding="utf-8"))
             if qa.get("technical_status")!="TECHNICAL_QA_PASS" or qa.get("HDR_applied") is not False or qa.get("master_bit_depth")!=16:
                 raise RuntimeError("technical_qa_failed")
