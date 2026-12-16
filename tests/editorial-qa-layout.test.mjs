@@ -441,7 +441,7 @@ test("intermediate acceptance uses decoded current-job source and result in a dr
 test("live progress uses fixed popup outside layout and stable stage strip",()=>{
  assert.match(html,/#tech-progress-popup\{position:fixed/);
  assert.match(html,/document.body.append\(popup\)/);
- assert.match(html,/for\(const id of \["intake-status-row","intake-live-stage","intake-progress","local-upload-live"\]\)popup.append\(e\(id\)\)/);
+ assert.match(html,/for\(const id of \["intake-status-row","intake-live-stage","intake-progress","local-upload-live"\]\)e\("tech-popup-content"\).append\(e\(id\)\)/);
  assert.match(html,/#tech-top-state #intake-phase-strip\[hidden\]\{visibility:hidden\}/);
  assert.match(html,/bar.dataset.motion==="active"&&!bar.hidden/);
  assert.match(html,/showProgressDispatch\("Запуск технической обработки"\)/);
@@ -459,4 +459,14 @@ test("simple stage review uses one action pair and thin split",()=>{
  assert.match(html,/liveSplitReadyKey===liveStageKey/);
  assert.match(html,/canvas\?\.can_review&&canvasSplitReady\(\)/);
  assert.match(html,/target.kind==="stage"\|\|target.kind==="retry"/);
+});
+
+test("compact popup replaces duplicate upload status and preserves full width split slider",()=>{
+ assert.match(html,/#tech-progress-popup\{display:grid;grid-template-columns:minmax\(0,1fr\) auto/);
+ assert.match(html,/id="tech-popup-toggle"[^>]+>Свернуть</);
+ assert.match(html,/popup.dataset.collapsed=String\(collapsed\)/);
+ assert.match(html,/#tech-top-state .tech-phase small,#tech-top-state .tech-phase-note\{display:none!important\}/);
+ assert.match(html,/#source-upload-state:is\(\[data-phase="uploading"\]/);
+ assert.match(html,/id="live-split-controls"[^>]*><input id="live-split-range"/);
+ assert.match(html,/if\(archive\)e\("intake-tech-details"\).append\(archive\)/);
 });
