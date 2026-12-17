@@ -84,6 +84,10 @@ try:
         # A rejected upload is terminal for that job ID; use an independent
         # immutable job for the successful preview instead of reviving it.
 
+        # Simulate the exact production failure: abandoned UPLOADING state
+        # with partial bytes. Re-send original to the same job, no new job.
+        tech.PREVIEWS[job]={"job_id":job,"source_sha256":digest,"status":"UPLOADING","stage":"preview_source_receive"}
+        stale=Path(temp)/job;stale.mkdir();(stale/"preview-source").write_bytes(source[:100])
         ready_call = api("POST", job, "preview-start", source, digest)
         assert ready_call.code == 202
         assert not (Path(temp)/job/"technical").exists()

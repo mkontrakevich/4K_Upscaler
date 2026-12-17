@@ -606,6 +606,15 @@ body:has(#intake-canvas-split-viewer:not([hidden])) #tech-dock-messages #intake-
  #tech-control-dock .workspace-rail:has(>#tech-control-panel:not([hidden]) #simple-stage-actions:not([hidden])){grid-template-rows:44px 44px}
  #tech-control-dock[data-environment="true"] .workspace-rail{grid-template-rows:44px!important}
 }
+/* Source recovery is one action row, never a floating error card. */
+#tech-control-dock #source-upload-state{display:none!important}
+#tech-control-dock #tech-source-detail:not([hidden]){display:block;grid-row:3;grid-column:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;line-height:16px;color:#c5d6e2}
+#tech-control-dock:has(#tech-source-detail:not([hidden])) #simple-stage-name{display:none}
+#tech-control-dock #source-state-retry[hidden]{display:none!important}
+#tech-control-dock .source-entry-panel:has(#source-state-retry:not([hidden])){grid-template-columns:repeat(3,minmax(0,1fr));align-content:end}
+#tech-control-dock #source-state-retry:not([hidden]){grid-column:3;grid-row:1;width:100%;height:44px;min-height:44px;margin:0}
+#tech-control-dock:has(#source-state-retry:not([hidden])) .workspace-rail{grid-template-columns:minmax(0,1fr)!important;grid-template-rows:44px!important}
+#tech-control-dock:has(#source-state-retry:not([hidden])) #tech-control-panel{display:none!important}
 </style><link rel="stylesheet" href="/editorial-compare.css"></head><body>
 <header><div class="brand">MG <span>4K</span> / TECH MASTER</div><nav><a href="/">MG4K GENERATIVE</a> <a href="/studio">MG4K Studio</a></nav></header>
 <style>.mg4k-embedded body>header{display:none!important}.mg4k-embedded body{padding-top:0}</style><link rel="stylesheet" href="/studio.css">
@@ -1169,7 +1178,7 @@ function arrangeTechWorkspace(){
  const cloudButton=document.createElement("button");cloudButton.type="button";cloudButton.id="tech-cloud-open";cloudButton.className="btn mutebtn";cloudButton.textContent="По ссылке из облака";cloudButton.setAttribute("aria-haspopup","dialog");cloudButton.setAttribute("aria-controls","dock-yandex");
  cloudButton.addEventListener("click",()=>{if(!yandex.open){yandex.showModal();e("yandex-url").focus();}});
  yandex.addEventListener("click",event=>{if(event.target!==yandex)return;const r=yandex.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)yandex.close();});
- sourcePanel.append(cloudButton);
+ sourcePanel.append(cloudButton,e("source-state-retry"));
  for(const id of ["intake-stage-report","intake-photometry-summary","intake-experience","intake-correction-report"])e("intake-tech-details").append(e(id));
  e("intake-experience").append(e("intake-experience-compare"));
  e("intake-tech-details").querySelector("summary").textContent="Технический протокол";
@@ -1180,6 +1189,9 @@ function arrangeTechWorkspace(){
  progressSlot.append(messages);
  const stageLabel=e("simple-stage-name");
  progressSlot.append(stageLabel);
+ const sourceDetail=document.createElement("span");sourceDetail.id="tech-source-detail";sourceDetail.hidden=true;progressSlot.append(sourceDetail);
+ const syncSourceDetail=()=>{const failed=["preview_error","confirmation_error","error"].includes(source.dataset.phase);sourceDetail.hidden=!failed;sourceDetail.textContent=failed?[e("source-state-file").textContent,e("source-state-detail").textContent].filter(Boolean).join(" · "):"";};
+ new MutationObserver(syncSourceDetail).observe(source,{attributes:true,childList:true,characterData:true,subtree:true});syncSourceDetail();
  document.documentElement.classList.add("tech-docked");
  const measure=()=>{
   const header=document.querySelector("body>header");
@@ -1258,7 +1270,7 @@ function renderSourceUI(){
  e("source-state-progress").hidden=!["uploading","checking","stored","starting","analyzing"].includes(phase)||(phase==="uploading"&&kind==="local");
  const retry=e("source-state-retry");retry.hidden=!(["preview_error","confirmation_error"].includes(phase)||(phase==="error"&&kind&& !sourceUploadBusy));
  retry.disabled=sourceUploadBusy;
- retry.textContent=["preview_error","confirmation_error"].includes(phase)?"Повторить проверку":"Повторить загрузку";
+ retry.textContent=phase==="preview_error"?"Восстановить превью":phase==="confirmation_error"?"Повторить проверку":"Повторить загрузку";
  e("upload").hidden=true;
  if(studioEmbedded&&phase!=="later")window.parent.postMessage({type:"MG4K_SOURCE_STATE",jobId:intakeId,phase,label:title,detail,indeterminate:!e("source-state-progress").hidden},location.origin);
 }
@@ -3202,7 +3214,8 @@ e("file").addEventListener("change",()=>{
  upload().catch(err=>{e("upload-result").textContent="";if(!intakeId)setSourceUI("error",{filename:file.name,kind:"local",error:String(err.message||err)});else e("intake-message").textContent=String(err.message||err);say(String(err));});
 });
 e("source-state-retry").addEventListener("click",()=>{
- if(["preview_error","confirmation_error"].includes(sourceUI.phase)){setSourceUI("checking");intakeStatus().catch(err=>setSourceUI("confirmation_error",{error:String(err.message||err)}));return;}
+ if(sourceUI.phase==="preview_error"&&intakeId){const id=intakeId;setSourceUI("checking");(async()=>{try{if(intakeState?.source_preview_status==="FAILED"||!intakeState?.source_preview_ready){const r=await fetch(base+"/job/preview-retry?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:"{}"});if(!r.ok)throw Error((await r.json().catch(()=>({}))).error||"preview_retry_failed");}await intakeStatus();}catch(err){if(intakeId===id)setSourceUI("preview_error",{error:String(err.message||err)});}})();return;}
+ if(sourceUI.phase==="confirmation_error"){setSourceUI("checking");intakeStatus().catch(err=>setSourceUI("confirmation_error",{error:String(err.message||err)}));return;}
  if(sourceUI.kind==="yandex")importYandexSelection().catch(err=>say(String(err)));
  else if(sourceUI.kind==="local")upload().catch(err=>say(String(err)));
 });

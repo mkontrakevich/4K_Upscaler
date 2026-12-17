@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import uuid
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -366,31 +367,41 @@ def route(handler,method:str)->bool:
         if not SHA.fullmatch(source_sha) or length<10000 or length>MAX_SOURCE:
             _json(handler,400,{"error":"invalid_preview_source_integrity_or_length"})
             return True
+        # A retry after an interrupted stream must never attach to a stale
+        # UPLOADING record. Each receive has its own file and ownership token.
+        attempt=uuid.uuid4().hex
         with MUTEX:
             existing=PREVIEWS.get(job_id)
-            if existing:
-                _json(handler,200,dict(existing) if existing.get("source_sha256")==source_sha
-                      else {"error":"preview_source_conflict"})
-                return True
+            if existing and existing.get("source_sha256")!=source_sha:
+                _json(handler,409,{"error":"preview_source_conflict"});return True
+            if existing and existing.get("status") in ("QUEUED","PROCESSING","READY"):
+                _json(handler,200,dict(existing));return True
             PREVIEWS[job_id]={"job_id":job_id,"source_sha256":source_sha,
-                              "status":"UPLOADING","stage":"preview_source_receive"}
+                              "status":"UPLOADING","stage":"preview_source_receive","receive_attempt":attempt}
         folder=_path(job_id);folder.mkdir(parents=True,exist_ok=True)
         source_path=folder/"preview-source"
+        pending=folder/("preview-source."+attempt+".part")
         digest=hashlib.sha256();received=0
-        with source_path.open("wb") as out:
-            while received<length:
-                chunk=handler.rfile.read(min(1024*1024,length-received))
-                if not chunk:break
-                out.write(chunk);digest.update(chunk);received+=len(chunk)
-        if received!=length or digest.hexdigest()!=source_sha:
-            source_path.unlink(missing_ok=True)
+        try:
+            with pending.open("wb") as out:
+                while received<length:
+                    chunk=handler.rfile.read(min(1024*1024,length-received))
+                    if not chunk:break
+                    out.write(chunk);digest.update(chunk);received+=len(chunk)
+            if received!=length or digest.hexdigest()!=source_sha:
+                raise ValueError("preview_source_sha256_mismatch")
             with MUTEX:
-                PREVIEWS[job_id]={"job_id":job_id,"source_sha256":source_sha,
-                                  "status":"FAILED","error":"preview_source_sha256_mismatch"}
-            _json(handler,409,{"error":"preview_source_sha256_mismatch"})
-            return True
-        with MUTEX:
-            PREVIEWS[job_id].update(status="QUEUED",stage="preview_only_queued")
+                if PREVIEWS.get(job_id,{}).get("receive_attempt")!=attempt:
+                    _json(handler,409,{"error":"preview_receive_superseded"});return True
+                pending.replace(source_path)
+                PREVIEWS[job_id].update(status="QUEUED",stage="preview_only_queued")
+        except Exception as error:
+            with MUTEX:
+                if PREVIEWS.get(job_id,{}).get("receive_attempt")==attempt:
+                    PREVIEWS[job_id].update(status="FAILED",stage="preview_receive_failed",error=str(error)[:200])
+            _json(handler,409,{"error":"preview_source_transfer_failed"});return True
+        finally:
+            pending.unlink(missing_ok=True)
         threading.Thread(target=_preview_worker,args=(job_id,source_sha),daemon=True,
                          name="editorial-preview-"+job_id[:8]).start()
         _json(handler,202,dict(PREVIEWS[job_id]))

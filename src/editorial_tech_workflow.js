@@ -563,9 +563,9 @@ async function runSourcePreview(env,id,job,step){
     throw Error("preview_only_requires_original_camera_raw");
   await update(env,id,{status:"PROCESSING",stage:"RAW_thumbnail_only",
     message:"Извлекается превью RAW; техническая коррекция ещё не запущена."},true);
-  await step.do("transfer-source-for-preview",()=>start(env,id,job,true));
+  await step.do("transfer-source-for-preview",async()=>{const result=await start(env,id,job,true);if(result.status==="UPLOADING")throw Error("RAW_preview_transfer_incomplete");return result});
   let ready=null;
-  for(let n=0;n<48;n++){
+  for(let n=0;n<120;n++){
     await step.sleep("preview-wait-"+n,"2 seconds");
     const state=await step.do("preview-poll-"+n,()=>status(env,id,true));
     if(state.status==="READY"){ready=state;break}

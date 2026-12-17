@@ -1147,6 +1147,25 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       message:"Проверка пока не прошла. Откройте диагностику для причины."},409);
   }
 
+  if(path==="/api/editorial/job/preview-retry"&&method==="POST"){
+    if(job.mime!=="application/x-camera-raw"||job.status!=="AWAITING_TECH_PROCESSING"||a.processing||a.q||a.d)
+      return json({error:"preview_retry_not_allowed"},409);
+    if(a.previewReady)return json({ok:true,status:"READY"});
+    if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"technical_workflow_not_configured"},503);
+    const original=await env.TROPICANA_EDITORIAL_R2.head(job.source_key);
+    if(!original||original.size!==job.source_bytes||(original.checksums?.sha256?hex(original.checksums.sha256):original.customMetadata?.sha256)!==job.source_sha256)
+      return json({error:"immutable_original_integrity_HOLD"},409);
+    const stateKey=key(id,"preview-state.json"),old=await env.TROPICANA_EDITORIAL_R2.get(stateKey);
+    const prev=old?await old.json():null;
+    const age=Date.now()-Date.parse(prev?.updated_at||prev?.at||job.created_at);
+    if(prev&&["QUEUED","PROCESSING"].includes(prev.status)&&age<360000)return json({ok:true,status:prev.status},202);
+    const mark=await env.TROPICANA_EDITORIAL_R2.put(stateKey,JSON.stringify({job_id:id,status:"QUEUED",stage:"preview_retry",updated_at:new Date().toISOString()}),{onlyIf:old?{etagMatches:old.etag}:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
+    if(!mark)return json({ok:true,status:"QUEUED"},202);
+    try{await env.TROPICANA_TECH_WORKFLOW.create({id:crypto.randomUUID(),params:{job_id:id,preview_only:true}})}
+    catch(error){await env.TROPICANA_EDITORIAL_R2.put(stateKey,JSON.stringify({job_id:id,status:"FAILED",stage:"preview_dispatch_failed",error:String(error?.message||error).slice(0,200),updated_at:new Date().toISOString()}),{httpMetadata:{contentType:"application/json"}});return json({error:"preview_dispatch_failed"},503)}
+    return json({ok:true,status:"QUEUED"},202);
+  }
+
   if(path==="/api/editorial/job/process"&&method==="POST"){
     // Explicit user action only. Historical rework jobs have their own guarded entrypoints.
     if(job.status!=="AWAITING_TECH_PROCESSING"||a.processing||a.q||a.d)
