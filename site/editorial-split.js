@@ -11,6 +11,9 @@
   function create(root, options={}) {
     if(!root)throw Error("editorial_split_root_missing");
     const prefix=options.prefix||"intake-split";
+    // Canvas fill must retain exact master grid verification; source comparison may fit different rasters.
+    const strictGrid=prefix==="intake-canvas-split"||options.strictGrid===true;
+    const canSplit=()=>state.ready&&(state.aligned||!strictGrid);
     const sourceLabel=options.sourceLabel||"Источник",techLabel=options.techLabel||"Tech Master";
     const find=id=>byId(root,id.replace("intake-split",prefix));
     const canvas=find("intake-split-canvas");
@@ -59,19 +62,20 @@
         const on=state.mode===button.dataset.intakeMode;
         button.setAttribute("aria-pressed",on?"true":"false");
         button.classList.toggle("active",on);
-        button.disabled=button.dataset.intakeMode==="split"&&!state.aligned;
+        button.disabled=button.dataset.intakeMode==="split"&&!canSplit();
       });
-      range.disabled=state.mode!=="split"||!state.aligned;
+      range.disabled=state.mode!=="split"||!canSplit();
       range.value=String(Math.round(state.position*100));
       range.setAttribute("aria-valuetext",Math.round(state.position*100)+"% исходника слева");
       percent.textContent=String(Math.round(state.position*100))+"%";
-      handle.hidden=state.mode!=="split"||!state.aligned;
-      range.parentElement.hidden=state.mode!=="split"||!state.aligned;
+      handle.hidden=state.mode!=="split"||!canSplit();
+      range.parentElement.hidden=state.mode!=="split"||!canSplit();
       zoomLabel.textContent="Масштаб "+(state.zoom==="fit"?"FIT":Math.round(state.scale*100)+"%")+
         " · "+dimensionsText();
       notice.textContent=state.aligned?
-        "Пиксельное совмещение без изменения геометрии. Перетащите разделитель; Shift+перетаскивание — панорама, Ctrl+колесо — масштаб.":
-        "Размеры изображений различаются. Точный сплит заблокирован; сравнивайте отдельно, не подтверждая совмещение.";
+        "Единая пиксельная сетка. Перетащите разделитель; Shift+перетаскивание — панорама, Ctrl+колесо — масштаб.":
+        strictGrid?"Размеры изображений различаются. Проверка сетки заполнения не пройдена.":
+        "Визуальный сплит: разные размеры кадров, пропорции сохранены. Не является точным пиксельным совмещением.";
     }
     function drawImage(img,x,y,w,h){
       context.drawImage(img,x,y,w,h);
@@ -97,11 +101,19 @@
       context.imageSmoothingQuality="high";
       if(state.mode==="source"){
         drawImage(state.source,dx,dy,w,h);
-      }else if(state.mode==="tech"||!state.aligned){
+      }else if(state.mode==="tech"||!canSplit()){
         drawImage(state.tech,dx,dy,w,h);
       }else{
-        // Identical x/y/scale for both bitmaps: a genuine pixel-aligned overlay.
-        drawImage(state.source,dx,dy,w,h);
+        // Different rasters: use independent aspect-preserving fit, linked zoom/pan.
+        // Same-size rasters retain the existing common coordinate grid.
+        if(state.aligned)drawImage(state.source,dx,dy,w,h);
+        else{
+          const a=state.source,b=state.tech;
+          const aFit=Math.min(width/a.naturalWidth,height/a.naturalHeight);
+          const bFit=Math.min(width/b.naturalWidth,height/b.naturalHeight);
+          const aScale=aFit*(scale/bFit),aw=a.naturalWidth*aScale,ah=a.naturalHeight*aScale;
+          drawImage(a,(width-aw)/2+state.panX,(height-ah)/2+state.panY,aw,ah);
+        }
         context.save();context.beginPath();
         context.rect(width*state.position,0,width*(1-state.position),height);context.clip();
         drawImage(state.tech,dx,dy,w,h);
@@ -116,7 +128,7 @@
     }
     function setMode(mode){
       if(!["source","tech","split"].includes(mode)||!state.ready)return;
-      if(mode==="split"&&!state.aligned)return;
+      if(mode==="split"&&!canSplit())return;
       state.mode=mode;
       if(state.zoom==="fit"){state.panX=0;state.panY=0;}
       draw();
@@ -146,7 +158,7 @@
         if(requestId!==state.generation||state.disposed)return false;
         state.source=imgs[0];state.tech=imgs[1];
         state.aligned=aligned(state.source,state.tech);
-        state.mode=state.aligned?"split":"tech";state.position=.5;
+        state.mode=state.aligned||!strictGrid?"split":"tech";state.position=.5;
         state.zoom="fit";state.scale=1;state.panX=0;state.panY=0;state.ready=true;
         nativeSource.href=sourceUrl;nativeTech.href=techUrl;
         renderToolbar();draw();
@@ -170,7 +182,7 @@
       const nearSplit=Math.abs(fraction-state.position)*viewport.clientWidth<=38;
       const moving=event.shiftKey||event.button===1||
         (state.zoom!=="fit"&&!nearSplit);
-      const kind=state.mode==="split"&&state.aligned&&!moving?"split":"pan";
+      const kind=state.mode==="split"&&canSplit()&&!moving?"split":"pan";
       state.drag={kind,pointerId:event.pointerId,x:event.clientX,y:event.clientY};
       try{canvas.setPointerCapture(event.pointerId)}catch{}
       if(kind==="split")setPosition(fraction);

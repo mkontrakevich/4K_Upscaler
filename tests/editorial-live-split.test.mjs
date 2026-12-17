@@ -28,12 +28,12 @@ function getFixture(prefix="intake-split"){
  root.querySelectorAll=s=>s==="[data-intake-mode]"?buttons:[];
  root.requestFullscreen=async()=>{};
  const canvas=element(prefix+"-canvas");
- const calls={drawImage:0,clip:0,moveTo:[],lineTo:[]};
+ const calls={drawImage:0,clip:0,moveTo:[],lineTo:[],images:[]};
  canvas.getContext=()=>({
   setTransform:()=>{},fillRect:()=>{},save:()=>{},restore:()=>{},
   beginPath:()=>{},rect:()=>{},clip:()=>calls.clip++,
   moveTo:x=>calls.moveTo.push(x),lineTo:x=>calls.lineTo.push(x),
-  stroke:()=>{},drawImage:()=>calls.drawImage++,
+  stroke:()=>{},drawImage:(img,x,y,w,h)=>{calls.drawImage++;calls.images.push({x,y,w,h,aspect:img.naturalWidth/img.naturalHeight})},
   fillStyle:"",strokeStyle:"",lineWidth:0,
   imageSmoothingEnabled:true,imageSmoothingQuality:"high"
  });
@@ -70,13 +70,17 @@ test("inline current-photo split uses one pixel coordinate space and three modes
  f.viewer.reset();assert.equal(f.viewer.getState().ready,false);
  assert.equal(f.root.hidden,true);
 });
-test("dimensions mismatch blocks pixel overlay rather than inventing homography",async()=>{
+test("dimensions mismatch allows aspect-preserving visual split without claiming pixel alignment",async()=>{
  const f=getFixture();await f.viewer.setImages({sourceUrl:"source",techUrl:"odd-tech"});
  assert.equal(f.viewer.getState().aligned,false);
- assert.equal(f.viewer.getState().mode,"tech");
- assert.equal(f.buttons[2].disabled,true);
- f.viewer.setMode("split");assert.equal(f.viewer.getState().mode,"tech");
- assert.match(f.element("intake-split-notice").textContent,/сплит заблокирован/i);
+ assert.equal(f.viewer.getState().mode,"split");
+ assert.equal(f.buttons[2].disabled,false);
+ f.viewer.setMode("tech");f.viewer.setMode("split");assert.equal(f.viewer.getState().mode,"split");
+ assert.match(f.element("intake-split-notice").textContent,/Визуальный сплит/);
+ assert.equal(f.element("intake-split-range").disabled,false);
+ f.viewer.setPosition(.25);
+ assert.equal(f.element("intake-split-range").value,"25");
+ for(const img of f.calls.images)assert.ok(Math.abs(img.w/img.h-img.aspect)<1e-8);
 });
 test("bad decode does not produce a false ready state",async()=>{
  const f=getFixture();const ok=await f.viewer.setImages({sourceUrl:"source",techUrl:"bad"});
@@ -129,6 +133,8 @@ test("Canvas Fill uses independent aligned Split and gates approval on the decod
  assert.match(f.element("intake-canvas-split-zoom-label").textContent,/До заполнения.*После заполнения/);
  assert.equal(await f.viewer.setImages({sourceUrl:"before",techUrl:"odd-after"}),true);
  assert.equal(f.viewer.getState().aligned,false);
+ assert.equal(f.buttons[2].disabled,true);
+ assert.equal(f.viewer.getState().mode,"tech");
  assert.ok(html.includes('id="intake-canvas-split-viewer"'));
  assert.ok(!html.includes('id="intake-canvas-compare"'));
  assert.match(html,/canvasSplitReady\(\).*intake-canvas-seam/);

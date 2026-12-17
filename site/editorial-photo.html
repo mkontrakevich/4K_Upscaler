@@ -1359,7 +1359,7 @@ async function startInlineSplit(id,masterSHA){
   e("intake-image-workspace").hidden=true;renderSimpleReview(intakeState);
   const dims=viewer.getState();
   if(!dims.aligned)e("intake-message").textContent=
-   "Внимание: разные размеры исходника и Tech Master. Сплит заблокирован; проверьте геометрию вручную.";
+   "Визуальный сплит · разные размеры кадров; пропорции сохранены.";
  }catch(err){
   if(intakeId===id){
    e("intake-image-workspace").hidden=false;
