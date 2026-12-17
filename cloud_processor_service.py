@@ -360,11 +360,14 @@ def _process_job(job_id: str) -> None:
 
         env = bridge.pipeline_env(source_dir, job)
         from mg_identity_engine import face_lock_requested, recover_review_candidate
-        identity_trial = (env.get("MG4K_IDENTITY_ENGINE_EXPERIMENTAL") == "1"
-                          and face_lock_requested(env.get("MG4K_LOCK_PROFILE_JSON", "")))
-        if identity_trial and job.get("mode") != "generative":
-            raise RuntimeError("IDENTITY_TRIAL_MODE_UNSUPPORTED")
+        # Worker authorizes a trial for this job only; inherited flags must not affect other jobs.
+        env.pop("MG4K_IDENTITY_ENGINE_EXPERIMENTAL", None)
+        identity_trial = str((job.get("locks") or {}).get("identity_engine_trial", "")) == "1"
         if identity_trial:
+            if (job.get("mode") != "generative" or not face_lock_requested(env.get("MG4K_LOCK_PROFILE_JSON", ""))
+                    or str((job.get("locks") or {}).get("text_signage", "")).lower() == "hard"):
+                raise RuntimeError("IDENTITY_TRIAL_MODE_UNSUPPORTED")
+            env["MG4K_IDENTITY_ENGINE_EXPERIMENTAL"] = "1"
             # Never spend again automatically to satisfy experimental identity checks.
             env["MG4K_SINGLE_PAID_ATTEMPT"] = "1"
 
