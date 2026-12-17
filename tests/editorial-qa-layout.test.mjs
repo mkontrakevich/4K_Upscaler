@@ -507,3 +507,14 @@ test("integrity recovery has one explicit action and protocol stays outside task
  const guard=s=>s.slice(s.indexOf(begin),s.indexOf(end,s.indexOf(begin)));
  assert.ok(guard(producer).length>3000);assert.equal(guard(receiver),guard(producer));
 });
+
+
+test("source actions stay visible and cloud browser opens as native dialog outside dock flow",()=>{
+ assert.match(html,/cloudButton.textContent="По ссылке из облака"/);
+ assert.match(html,/document.createElement\("dialog"\);yandex.id="dock-yandex"/);
+ assert.match(html,/yandex.showModal\(\)/);
+ assert.match(html,/if\(e\("dock-yandex"\).open\)e\("dock-yandex"\).close\(\)/);
+ assert.match(html,/progressSlot.append\(messages\)/);
+ assert.match(html,/\["intake-source-caption","intake-live-preview-caption","live-split-notice"/);
+ assert.doesNotMatch(html,/replaceLink.id="tech-replace-file"/);
+});
