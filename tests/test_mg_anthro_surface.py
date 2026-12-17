@@ -3,11 +3,11 @@ from dataclasses import replace
 import numpy as np
 from mg_anthro_engine import reconstruct, evaluate_held_out_profile
 from mg_surface_engine import build_surface, validate_surface, refine_registered_depth
-from test_mg_anthro_engine import AnthroTest
+import test_mg_anthro_engine as fixtures
 
 class SurfaceTest(unittest.TestCase):
     def setUp(self):
-        fixture=AnthroTest()
+        fixture=fixtures.AnthroTest()
         fixture.setUp()
         self.field=reconstruct(fixture.points,fixture.mask)
         y,x=np.indices(self.field.z.shape)
