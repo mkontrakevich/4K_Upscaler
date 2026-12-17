@@ -1033,10 +1033,24 @@ def generation_request_prompt(reference: Path) -> tuple[str, dict[str, Any]]:
 
 def generate_image(key: str, reference: Path, trace_name: str, seed: int) -> tuple[Image.Image, dict[str, Any]]:
     request_prompt, aspect = generation_request_prompt(reference)
+    input_references = [{"type": "image_url", "image_url": {"url": image_data(reference)}}]
+    from mg_identity_engine import (
+        face_lock_requested, append_identity_prompt, load_source,
+        detect_face_proposals, reference_payload,
+    )
+    if face_lock_requested(os.environ.get("MG4K_LOCK_PROFILE_JSON", "")):
+        request_prompt = append_identity_prompt(request_prompt)
+        if os.environ.get("MG4K_IDENTITY_ENGINE_EXPERIMENTAL") == "1":
+            source_for_identity = load_source(reference)
+            boxes = detect_face_proposals(source_for_identity)
+            face_refs, locations = reference_payload(source_for_identity, boxes)
+            input_references.extend(face_refs)
+            request_prompt += "\n" + locations
+            logging.info("IDENTITY REFERENCES | proposed_faces=%d | experimental=1", len(boxes))
     payload: dict[str, Any] = {
         "model": CFG["model"],
         "prompt": request_prompt,
-        "input_references": [{"type": "image_url", "image_url": {"url": image_data(reference)}}],
+        "input_references": input_references,
         "resolution": CFG["generation_resolution"],
         "aspect_ratio": aspect["aspect_ratio"],
         "output_format": "png",
