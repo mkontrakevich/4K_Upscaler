@@ -6,12 +6,18 @@ on:
       - 'mg_identity_engine.py'
       - 'v8_safe_appearance.py'
       - 'tests/test_mg_identity_engine.py'
+      - 'tests/identity-worker-contract.test.mjs'
+      - 'cloud_processor_service.py'
+      - 'src/worker.js'
       - '.github/workflows/identity-engine.yml'
   pull_request:
     paths:
       - 'mg_identity_engine.py'
       - 'v8_safe_appearance.py'
       - 'tests/test_mg_identity_engine.py'
+      - 'tests/identity-worker-contract.test.mjs'
+      - 'cloud_processor_service.py'
+      - 'src/worker.js'
       - '.github/workflows/identity-engine.yml'
 permissions:
   contents: read
@@ -25,5 +31,10 @@ jobs:
         with:
           python-version: '3.13'
       - run: pip install 'Pillow>=11,<13' 'numpy>=2,<3' 'opencv-python-headless>=4.10,<5'
-      - run: python -m py_compile mg_identity_engine.py v8_safe_appearance.py
+      - run: python -m py_compile mg_identity_engine.py v8_safe_appearance.py cloud_processor_service.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check src/worker.js
+      - run: node --test tests/identity-worker-contract.test.mjs
       - run: python tests/test_mg_identity_engine.py -v
