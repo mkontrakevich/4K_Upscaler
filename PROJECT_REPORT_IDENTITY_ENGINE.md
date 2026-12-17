@@ -17,3 +17,16 @@ Goal: preserve the appearance of each person while improving image quality.
 5. Real-image acceptance and successful production deployment. Do not enable experimental mode until gates are satisfied.
 
 Status: feature branch only. No deployment of new engine. No persistent face database or recognition template. No demonstrated identity-preservation percentage.
+
+
+## Update 2026-12-17 — selective recovery integration
+- Original-source crop references: e0b11deab3fe0b1397b9b29c67babc6f5ab58fa5.
+- Spatial face-proposal consistency and lossless PNG recovery proof: 1d958260228b5539f8b2e195b4a5b903c2a0e877.
+- Container integration before review and exact reviewed-artifact persistence: 102eeb1bd0b380dd2d6088a6cf7072cad8aea5bc.
+- Seven synthetic Python tests passed: workflow run 50016196799, commit 45c12a20bb94d3755f062bf2633b93a0537549b2.
+- Explicit job opt-in, disabled by default, excludes editorial and hard text-lock jobs: 5bacfe1d1a1b88b016f130d1b6d5a82aaeb511ac and b75117f98f937380ed90885a27f60f70b158f7e9.
+- Worker checks source/result digests, requires explicit approval, preserves proof in archive manifest: b67c2e7e3450a473b1212cea70eeb8458d5da992.
+- Additional Worker contract tests and expanded isolated CI: ab2046e133332988744b2852b35368d2a5d2cf1f. Latest run not yet confirmed at time of writing.
+- Face-proposal overlap is a layout check, not an independent identity similarity measurement. No detector completeness claim. A failed gate holds the trial; automatic fallback orchestration and production UI remain unimplemented.
+- Full scene camera QA is a prerequisite; local face layout is not dense landmark registration. Real-image visual acceptance, profile/small/occluded face detector coverage, provider contract and full persistence/billing E2E remain release blockers.
+- Production unchanged; previous full-frame portrait lock remains available. Do not merge or enable experimental mode before acceptance.
