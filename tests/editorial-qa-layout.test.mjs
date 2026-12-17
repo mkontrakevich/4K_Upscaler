@@ -562,8 +562,8 @@ test("status does not participate in action-row geometry",()=>{
 
 
 test("draft and legacy forms never participate in fixed dock geometry",()=>{
- assert.match(html,/const extraIds=\["intake-draft-panel","intake-geometry-hold","intake-failure-panel"/);
- assert.match(html,/e\("intake-tech-details"\)\.after\(extras\)/);
+ assert.match(html,/const legacyIds=\["intake-draft-panel","intake-geometry-hold","intake-failure-panel"/);
+ assert.match(html,/controls.append\(legacy\)/);assert.doesNotMatch(html,/tech-extra-actions|Дополнительные действия/);
  assert.match(html,/#tech-control-dock #tech-control-panel>:not\(#simple-stage-actions,\.raw-process-actions\)\{display:none!important\}/);
  assert.match(html,/#tech-control-dock>\.workspace-rail\{grid-row:3;grid-column:1;height:44px/);
  assert.match(html,/if\(target.kind==="geometry-hold"\)\{if\(accept\)return acceptCanvasWarning\(\)/);
@@ -576,4 +576,25 @@ test("failed environment run is a persistent explicit retry, not a new initial a
  const d={job_id:"job",approval:{decision:"APPROVED"},can_canvas_fill:true,canvas_fill:{status:"HOLD",can_retry:true,error:"CANVAS_OBJECT_EXPANSION_LIMIT"}};
  assert.equal(run(d).kind,"canvas-retry");assert.match(run(d).label,/Остановлено/);
  assert.equal(run({...d,canvas_fill:{...d.canvas_fill,can_retry:false}}).accept,false);
+});
+
+
+test("export stays in the fixed action dock before and after transfer",()=>{
+ const target=between("function simpleReviewTarget(data){","function renderSimpleReview(data){");
+ const run=new Script(target+";simpleReviewTarget").runInNewContext({intakeId:"job"});
+ const d={job_id:"job",approval:{decision:"APPROVED"},can_handoff:true,can_download:true,canvas_fill:{decision:"APPROVED",can_download:true}};
+ assert.equal(run(d).kind,"next-handoff");assert.equal(run(d).redo,true);
+ const done=run({...d,can_handoff:false,mg4k_imported:true,mg4k_import_url:"/?editorial_import=job"});
+ assert.equal(done.kind,"export-complete");assert.equal(done.accept,true);assert.equal(done.redo,true);assert.equal(done.newSource,true);
+ assert.match(html,/return data.canvas_fill\?\.can_download\?downloadCanvasFill\(\):intakeDownload\(\)/);
+ assert.match(html,/e\("simple-new-source"\).addEventListener/);
+ assert.match(html,/#tech-control-dock #simple-stage-actions\[data-kind="export-complete"\]/);
+});
+
+
+test("project archival recovery remains a primary dock action",()=>{
+ const target=between("function simpleReviewTarget(data){","function renderSimpleReview(data){");
+ const run=new Script(target+";simpleReviewTarget").runInNewContext({intakeId:"job"});
+ assert.equal(run({job_id:"job",can_save_project:true,mg4k_imported:true}).kind,"project-save");
+ assert.match(html,/if\(target.kind==="project-save"\)return saveFinalProjectResult\(\)/);
 });

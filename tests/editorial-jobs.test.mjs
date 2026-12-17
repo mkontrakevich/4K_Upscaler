@@ -1635,3 +1635,18 @@ test("geometry acceptance without a canvas does not invoke generation",async()=>
  const response=await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS,auto_canvas_paid_confirmed:true});
  assert.equal(response.status,200);assert.equal(launches.length,0);
 });
+
+
+test("final accepted TIFF is automatically saved in immutable project results",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ const ep="/api/editorial/job/decision?job="+job.job_id;
+ const res=await h.call(ep,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS});
+ assert.equal(res.status,200);const result=await res.json();
+ assert.equal(result.project_save.ok,true);
+ const path="tropicana-park/results/"+job.job_id+"/"+sha+".tif";
+ assert.equal(result.project_save.key,path);
+ assert.ok(await h.r2.head(path));
+ const status=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(status.project_saved,true);assert.equal(status.can_save_project,false);
+ assert.equal((await h.call("/api/editorial/job/project-save?job="+job.job_id,"POST",{master_sha256:sha})).status,200);
+});
