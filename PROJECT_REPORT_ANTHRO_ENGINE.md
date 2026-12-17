@@ -21,4 +21,4 @@ Inputs are explicit pixel landmarks and a boolean visible mask, not a raw photo.
 
 Privacy: process reference data only for its intended task; no persistent biometric identity registry; require informed consent and retention/deletion controls for permanent character assets.
 
-Project readiness: initial numerical prototype, approximately 25% of first-stage 2.5D research MVP (not overall product or reconstruction accuracy). CI result pending at report creation.
+Project readiness: initial numerical prototype, approximately 25% of first-stage 2.5D research MVP (not overall product or reconstruction accuracy). CI run 50065830799 completed successfully: Python compilation and six synthetic tests passed (workflow commit 9fdf650c2b075f940995ed7daf6c45ea031901ce).
