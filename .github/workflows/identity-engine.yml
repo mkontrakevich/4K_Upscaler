@@ -1,0 +1,29 @@
+name: MG Identity Engine tests
+on:
+  push:
+    branches: ['feature/mg-identity-engine']
+    paths:
+      - 'mg_identity_engine.py'
+      - 'v8_safe_appearance.py'
+      - 'tests/test_mg_identity_engine.py'
+      - '.github/workflows/identity-engine.yml'
+  pull_request:
+    paths:
+      - 'mg_identity_engine.py'
+      - 'v8_safe_appearance.py'
+      - 'tests/test_mg_identity_engine.py'
+      - '.github/workflows/identity-engine.yml'
+permissions:
+  contents: read
+jobs:
+  identity-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install 'Pillow>=11,<13' 'numpy>=2,<3' 'opencv-python-headless>=4.10,<5'
+      - run: python -m py_compile mg_identity_engine.py v8_safe_appearance.py
+      - run: python tests/test_mg_identity_engine.py -v
