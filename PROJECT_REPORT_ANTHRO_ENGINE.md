@@ -29,3 +29,10 @@ Project readiness: initial numerical prototype, approximately 25% of first-stage
 - Five synthetic calibration tests (cc317852ea19cecd251cb190375a382aa13e591c); expanded CI (a9aaca83095bf77672d590cece7670f6febed162), run 50067698792 completed successfully: compilation and all 11 synthetic tests passed.
 - Blocker: raw source workbooks not yet retrieved or parsed. No real-data benchmark or fitted coefficients. Existing height field still uses explicitly marked engineering priors. Dataset B supports sparse midface geometry, not full skull or chin; scale and landmark mapping required before integration. Actual photo perspective and independent validation remain essential.
 - Readiness estimate: 30% of first-stage 2.5D research MVP, not accuracy. Main and production unchanged.
+
+## Update — source acquisition v0.3
+- Reverified dataset B (DOI 10.17632/cnc2j4h26b.1) and article 10.1016/j.dib.2022.108334. No real-data calibration yet.
+- Added tools/anthro_source_audit.py (4ae6d367ffbb497f025ad3e7870fc4b007c4c9f4) and isolated read-only workflow .github/workflows/anthro-source-audit.yml (87e714711fa80f1cb643e6540be8abed6020b54b). Bounded downloads, HTTPS/host checks, temporary in-memory workbook inspection, SHA-256, dimensions only; no individual geometry in logs or repo.
+- First audit run 50068572882 failed: both metadata endpoints returned unsupported shape or another ValueError. Added explicit root-folder query and documented public API endpoint with diagnostic keys and reason (92eec3dab705d218e3e8f37b7dcb7f5a4fb246b0). Second run 50068704093 not yet concluded at report writing.
+- Publisher API documentation: https://data.mendeley.com/api/docs/ (public dataset file endpoints list OAuth2; no attempt to bypass authentication).
+- Preserve current 30% MVP estimate until source data and real benchmark are verified. No production changes.
