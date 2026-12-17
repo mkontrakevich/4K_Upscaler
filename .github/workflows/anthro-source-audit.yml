@@ -1,0 +1,23 @@
+name: MG Anthro Source Audit
+on:
+  push:
+    branches: [feature/mg-anthro-engine]
+    paths:
+      - tools/anthro_source_audit.py
+      - .github/workflows/anthro-source-audit.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install 'openpyxl==3.1.5'
+      - run: python tools/anthro_source_audit.py
