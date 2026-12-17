@@ -477,6 +477,11 @@ function isArchiveImageKey(key) {
 }
 
 function protectedSourceMode(mode){return mode==="portrait_lock"||mode==="text_lock"||mode==="selective_text_lock";}
+function identityTrialJob(job){return String(job?.locks?.identity_engine_trial||"")==="1";}
+function identityTrialProofValid(validation,sourceHash,resultHash){
+  const p=validation?.identity_lock;
+  return validation?.passed===true&&validation?.decision==="IDENTITY_SOURCE_CORE_REVIEW"&&p?.version===1&&p.method==="source_core_bicubic_feather"&&p.source_core_exact===true&&p.lossless_png_verified===true&&p.scene_camera_check_passed===true&&p.human_visual_qa_required===true&&p.automatic_acceptance_allowed===false&&p.detector_completeness_verified===false&&p.face_identity_independently_verified===false&&Number.isInteger(p.face_proposals)&&p.face_proposals>=1&&p.face_proposals<=4&&p.matched_face_proposals===p.face_proposals&&Number.isFinite(p.min_box_iou)&&p.min_box_iou>=.65&&p.min_box_iou<=1&&/^[a-f0-9]{64}$/.test(String(sourceHash||""))&&/^[a-f0-9]{64}$/.test(String(resultHash||""))&&p.source_sha256===sourceHash&&p.result_sha256===resultHash;
+}
 function validTextRegions(boxes){return Array.isArray(boxes)&&boxes.length>0&&boxes.length<=48&&boxes.every(b=>Array.isArray(b)&&b.length===4&&b.every(v=>Number.isInteger(v)&&v>=0&&v<=10000)&&b[2]>b[0]&&b[3]>b[1]);}
 function selectiveTextProofValid(validation,sourceHash,resultHash,regions,maskHash){const p=validation?.selective_text_lock;return validation?.passed===true&&!validation?.mandatory_failures?.length&&!validation?.failed_checks?.length&&!String(validation?.decision||"").toUpperCase().startsWith("REJECTED")&&p?.version===2&&p.method==="confirmed_glyph_mask_source_composite"&&/^[a-f0-9]{64}$/.test(String(maskHash||""))&&p.mask_sha256===maskHash&&p.human_visual_qa_required===true&&/^[a-f0-9]{64}$/.test(String(sourceHash||""))&&/^[a-f0-9]{64}$/.test(String(resultHash||""))&&p.source_sha256===sourceHash&&p.result_sha256===resultHash&&validTextRegions(regions)&&JSON.stringify(p.regions)===JSON.stringify(regions)&&["lossless_png","source_core_exact","candidate_outside_mask_exact","full_frame_dimensions","source_color_profile_preserved","contour_mask_used"].every(k=>p.checks?.[k]===true); }
 function textProofValid(validation,sourceHash,resultHash){
@@ -775,10 +780,11 @@ async function recoverSessionResultFromR2(env, job) {
   const candidate = objects[0];
   const head = await env.TEMP_BUFFER_R7.head(candidate.key);
   if (!head) return job;
+  if(identityTrialJob(job)&&!identityTrialProofValid(job.validation,job.source_sha256,head.customMetadata?.sha256))return job;
   if(protectedSourceMode(job.mode)&&!protectedProofValid(job.mode,job.validation,job.source_sha256,head.customMetadata?.sha256,job.text_regions,job.text_mask_sha256))return job;
 
   job.result_key = candidate.key;
-  if(protectedSourceMode(job.mode))job.result_checksum_sha256=head.customMetadata.sha256;
+  if(protectedSourceMode(job.mode)||identityTrialJob(job))job.result_checksum_sha256=head.customMetadata.sha256;
   job.result_bytes = Number(candidate.size || head.size || 0);
   job.result_content_type = head.httpMetadata?.contentType || job.result_content_type || "application/octet-stream";
   job.result_persist_source = "r2_prefix_recovery";
@@ -821,6 +827,9 @@ async function persistArchiveAccessManifest(env, job) {
     mode:job.mode||null,
     text_regions:job.text_regions||null,
     text_mask_sha256:job.text_mask_sha256||null,
+    identity_engine_trial:identityTrialJob(job),
+    identity_validation:identityTrialJob(job)&&job.validation?.passed===true?job.validation:null,
+    identity_approved:identityTrialJob(job)&&job.decision==="approve"&&job.status==="done",
     portrait_validation:protectedSourceMode(job.mode)&&job.validation?.passed===true?job.validation:null,
     portrait_approved:protectedSourceMode(job.mode)&&job.decision==="approve"&&job.status==="done",
     source_sha256:job.source_sha256||null,
@@ -856,8 +865,9 @@ async function recoverArchivedJobForAccess(env, jobId, token) {
   const latest = finalKeys[0] || resultKeys[0] || donorKeys[0] || (protectedSourceMode(manifest.mode)?null:imageObjects[0]?.key) || null;
   if (!latest) return null;
   const head = await env.TEMP_BUFFER_R7.head(latest);
+  if(manifest.identity_engine_trial===true&&!identityTrialProofValid(manifest.identity_validation,manifest.source_sha256,head?.customMetadata?.sha256))return null;
   if(protectedSourceMode(manifest.mode)&&!protectedProofValid(manifest.mode,manifest.portrait_validation,manifest.source_sha256,head?.customMetadata?.sha256,manifest.text_regions,manifest.text_mask_sha256))return null;
-  const status = finalKeys.length || (protectedSourceMode(manifest.mode)&&manifest.portrait_approved===true) ? "done" : "review";
+  const status = manifest.identity_engine_trial===true?(manifest.identity_approved===true?"done":"review"):(finalKeys.length || (protectedSourceMode(manifest.mode)&&manifest.portrait_approved===true) ? "done" : "review");
   const job = {
     id: jobId,
     session_id: manifest.session_id || null,
@@ -867,7 +877,8 @@ async function recoverArchivedJobForAccess(env, jobId, token) {
     text_regions:manifest.text_regions||null,
     text_mask_sha256:manifest.text_mask_sha256||null,
     source_sha256:manifest.source_sha256||null,
-    validation:manifest.portrait_validation||null,
+    locks:manifest.identity_engine_trial===true?{identity_engine_trial:"1"}:{},
+    validation:manifest.identity_validation||manifest.portrait_validation||null,
     result_checksum_sha256:head?.customMetadata?.sha256||null,
     status,
     stage: status === "done" ? "final" : "awaiting_approval",
@@ -1150,6 +1161,7 @@ function applyContainerState(job, state) {
 }
 
 async function storeContainerResult(env, container, job) {
+  if(identityTrialJob(job))throw new Error("identity_result_requires_verified_push");
   if(protectedSourceMode(job.mode))throw new Error("portrait_result_requires_verified_push");
   const response = await container.fetch(new Request(`http://container/jobs/${job.id}/result`));
   if (!response.ok) {
@@ -1917,6 +1929,7 @@ async function handleApi(request, env, ctx, url) {
     try { body = await request.json(); } catch {}
     const action = String(body.action || "").toLowerCase();
     if (!["approve", "reject", "skip"].includes(action)) return json({ error: "invalid_decision" }, 400);
+    if(action==="approve"&&identityTrialJob(job)&&!identityTrialProofValid(job.validation,job.source_sha256,job.result_checksum_sha256))return json({error:"identity_review_proof_required"},409);
     if(action==="approve"&&protectedSourceMode(job.mode)&&!protectedProofValid(job.mode,job.validation,job.source_sha256,job.result_checksum_sha256,job.text_regions,job.text_mask_sha256))return json({error:job.mode==="selective_text_lock"?"selective_text_qa_required":job.mode==="text_lock"?"text_lock_qa_required":"portrait_lock_qa_required"},409);
 
     // The review pixels are already durable in R2. Container notification is
@@ -1957,7 +1970,7 @@ async function handleApi(request, env, ctx, url) {
     }
 
     await writeJob(env, job);
-    if(protectedSourceMode(job.mode))await persistArchiveAccessManifest(env,job);
+    if(protectedSourceMode(job.mode)||identityTrialJob(job))await persistArchiveAccessManifest(env,job);
     return json({ ok: true, job: publicJob(job) });
   }
 
@@ -2306,6 +2319,11 @@ async function handleApi(request, env, ctx, url) {
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     const checksum = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
 
+    if(identityTrialJob(job)){
+      if(!identityTrialProofValid(validation,job.source_sha256,checksum)||resultContentType!=="image/png")return json({error:"identity_review_proof_required"},409);
+      if(!["review","done"].includes(requestedStatus))return json({error:"invalid_identity_result_status"},400);
+      if(requestedStatus==="done"&&(job.decision!=="approve"||job.result_checksum_sha256!==checksum))return json({error:"identity_explicit_approval_required"},409);
+    }
     if(protectedSourceMode(job.mode)){
       if(!protectedProofValid(job.mode,validation,job.source_sha256,checksum,job.text_regions,job.text_mask_sha256)||resultContentType!=="image/png"||(job.mode!=="selective_text_lock"&&(providerCost?.provider!=="local"||providerCost?.request_count!==0||providerCost?.cost_usd!==0)))return json({error:job.mode==="selective_text_lock"?"selective_text_qa_required":job.mode==="text_lock"?"text_lock_qa_required":"portrait_lock_qa_required"},409);
       if(requestedStatus==="done"&&(job.decision!=="approve"||job.result_checksum_sha256!==checksum))return json({error:"portrait_lock_explicit_approval_required"},409);
@@ -2327,7 +2345,7 @@ async function handleApi(request, env, ctx, url) {
       },
     });
 
-    const archiveKind = requestedStatus === "review" ? (protectedSourceMode(job.mode)?"RESULT":"DONOR_RAW") : "FINAL";
+    const archiveKind = requestedStatus === "review" ? (protectedSourceMode(job.mode)||identityTrialJob(job)?"RESULT":"DONOR_RAW") : "FINAL";
     const archiveKey = await archiveBytes(env, {
       job,
       bytes,
@@ -2339,7 +2357,7 @@ async function handleApi(request, env, ctx, url) {
       persistSource: "container_push",
     });
     if (requestedStatus === "review") {
-      if(protectedSourceMode(job.mode))job.archive_result_key=archiveKey;
+      if(protectedSourceMode(job.mode)||identityTrialJob(job))job.archive_result_key=archiveKey;
       else job.archive_donor_keys = Array.from(new Set([...(job.archive_donor_keys || []), archiveKey]));
     } else {
       job.archive_final_key = archiveKey;
