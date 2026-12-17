@@ -279,7 +279,9 @@ def boundary_gradient_errors(source8, donor8, composed8, missing, start, end):
             after.append(np.mean(np.abs(composed8[x][cross]-source-expected),axis=1))
     return before,after
 
-def complete(master,donor,plan,out):
+def complete(master,donor,plan,out,progress=None):
+    report=progress if callable(progress) else lambda stage,value:None
+    report("masked_composition",66)
     out.mkdir(parents=True,exist_ok=True)
     require(sha(master)==plan["master_sha256"],"parent_master_sha_mismatch")
     with tifffile.TiffFile(master) as f:
@@ -400,6 +402,8 @@ def complete(master,donor,plan,out):
         display[y-lo:end-lo]=display8(result[y:end],kind,white).astype(np.float32)
         eb,ea=boundary_gradient_errors(source_display,baseline,display,mask_halo,y-lo,end-lo)
         seam_before.extend(eb);seam_after.extend(ea)
+        report("masked_composition",min(87,66+int(21*end/h)))
+    report("seam_verification",88)
     b_errors=np.concatenate(seam_before) if seam_before else np.zeros(0,np.float32)
     a_errors=np.concatenate(seam_after) if seam_after else np.zeros(0,np.float32)
     require(a_errors.size>0,"CANVAS_SEAM_QA_EVIDENCE_MISSING")
@@ -421,6 +425,7 @@ def complete(master,donor,plan,out):
         remaining+=int(np.count_nonzero(np.all(b[m]==GRAY,axis=1)))
     require(protected_hash.digest()==result_hash.digest(),"protected_pixels_changed")
     require(changed>=.995*np.count_nonzero(missing) and remaining<=.005*np.count_nonzero(missing),"unfilled_canvas_remaining")
+    report("output_encoding",90)
     target=out/"filled16.tif"
     tifffile.imwrite(target,result,photometric="rgb",bigtiff=True,metadata={"description":"AI-generated missing canvas only; technical master pixels unchanged"})
     # Read-back protected samples from the actual written TIFF.

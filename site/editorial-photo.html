@@ -567,6 +567,28 @@ body:has(#intake-canvas-split-viewer:not([hidden])) #tech-dock-messages #intake-
 /* An unusually short landscape viewport uses the document scroll, not a dock scroll. */
 @media(max-height:380px){.tech-docked #tech-control-dock{position:sticky;bottom:0;left:auto;transform:none;margin:0 auto;width:calc(100% - 12px)}.tech-docked main{padding-bottom:18px}}
 
+/* Compact constant-height operational dock; legacy QA never expands it. */
+#tech-control-dock{height:184px;max-height:none;overflow:visible;grid-template-rows:28px 44px minmax(0,1fr);align-content:start;gap:6px}
+#tech-control-dock #tech-dock-progress{height:44px;min-height:44px;max-height:44px;overflow:visible}
+#tech-control-dock #tech-dock-messages{display:block;height:16px;min-height:0;max-height:16px;overflow:clip;white-space:nowrap;text-overflow:ellipsis}
+#tech-control-dock #tech-dock-messages>*{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tech-control-dock #tech-dock-messages:has(#intake-message:not(:empty)) :is(#intake-source-caption,#intake-split-notice,#intake-canvas-split-status){display:none!important}
+#tech-control-dock .workspace-rail{min-height:0;height:auto;max-height:none;overflow:visible;align-items:start}
+#tech-control-dock :is(#intake-visual-checks,#intake-qa-actions,#intake-canvas-fill,#intake-approved-rework){display:none!important}
+#tech-control-dock[data-environment="true"] .source-entry-panel{display:none!important}
+#tech-control-dock[data-environment="true"] .workspace-rail{grid-template-columns:minmax(0,1fr)!important}
+#tech-control-dock[data-environment="true"] #tech-control-panel{display:block!important;grid-column:1/-1}
+#tech-control-dock[data-environment="true"] #tech-control-panel > :not(#simple-stage-actions){display:none!important}
+#tech-control-dock[data-environment="true"][data-environment-active="true"] #simple-stage-actions{display:none!important}
+#tech-control-dock[data-environment="true"] #simple-stage-name{display:none}
+#tech-control-dock[data-environment="true"] #simple-stage-actions:not([hidden]){grid-template-columns:repeat(2,minmax(0,1fr))}
+#tech-control-dock[data-environment="true"] #simple-stage-actions:has(#simple-redo[hidden]) #simple-accept{grid-column:1/-1}
+#tech-control-dock #simple-stage-name{font-size:11px;line-height:14px;min-height:14px;margin:0}
+#tech-control-dock .source-entry-panel{margin:0;padding:0;align-items:start}
+#tech-control-dock #tech-dock-tools{max-width:100%;min-width:0}
+@media(max-width:800px){#tech-control-dock{height:218px;grid-template-rows:28px 44px minmax(0,1fr);overflow:visible;max-height:none;gap:5px}}
+@media(max-height:380px){#tech-control-dock{position:sticky;bottom:0;left:auto;transform:none;margin:0 auto}}
+
 </style><link rel="stylesheet" href="/editorial-compare.css"></head><body>
 <header><div class="brand">MG <span>4K</span> / TECH MASTER</div><nav><a href="/">MG4K GENERATIVE</a> <a href="/studio">MG4K Studio</a></nav></header>
 <style>.mg4k-embedded body>header{display:none!important}.mg4k-embedded body{padding-top:0}</style><link rel="stylesheet" href="/studio.css">
@@ -1497,7 +1519,7 @@ async function launchCanvasFill(forcePaid=false){
   const r=await fetch(base+"/job/canvas-fill?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify({paid_confirmed:!reuse,reuse_donor:reuse,master_sha256:intakeState.technical_qa.master_sha256})});
   const d=await r.json();if(!r.ok)throw Error(d.error||"canvas_start_failed");
   await intakeStatus();
- }catch(error){e("intake-canvas-notice").textContent="Ошибка запуска: "+String(error.message||error)}
+ }catch(error){e("intake-canvas-notice").textContent="Ошибка запуска: "+String(error.message||error);e("intake-message").textContent="Ошибка запуска: "+String(error.message||error)}
  finally{hideProgressDispatch();canvasFillBusy=false;updateIntakeActions()}
 }
 async function decideCanvasFill(decision){
@@ -1507,7 +1529,7 @@ async function decideCanvasFill(decision){
  try{
   const r=await fetch(base+"/job/canvas-decision?job="+encodeURIComponent(intakeId),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify({run_id:c.run_id,decision,output_sha256:c.proof.output_sha256,seam_reviewed:e("intake-canvas-seam").checked})});
   const d=await r.json();if(!r.ok)throw Error(d.error);await intakeStatus()
- }catch(error){e("intake-canvas-notice").textContent="Ошибка приёмки: "+String(error.message||error)}
+ }catch(error){e("intake-canvas-notice").textContent="Ошибка приёмки: "+String(error.message||error);e("intake-message").textContent="Ошибка приёмки: "+String(error.message||error)}
  finally{canvasFillBusy=false;updateIntakeActions()}
 }
 async function downloadCanvasFill(){
@@ -1589,7 +1611,7 @@ function updateIntakeActions(){
  renderCanvasFill(data).catch(()=>{});
  for(const [id,flag] of [["intake-approve","can_approve"],["intake-reject","can_rework"],["intake-download","can_download"],["intake-handoff","can_handoff"]])
    e(id).disabled=intakeBusy||data[flag]!==true||(id==="intake-approve"&&!reviewChecksPass());
- e("intake-qa-actions").hidden=!(data.can_approve||data.can_rework||data.can_rework_accepted_master);
+ e("intake-qa-actions").hidden=true;
  e("intake-approved-rework").hidden=data.can_rework_accepted_master!==true;
  e("intake-approved-rework").disabled=intakeBusy||data.can_rework_accepted_master!==true;
  e("intake-approve").hidden=data.can_approve!==true;
@@ -1652,7 +1674,7 @@ async function loadIntakePreview(id,sha){
  e("intake-preview").src=intakePreviewURL;
  e("intake-preview-native").href=intakePreviewURL;e("intake-preview-native").hidden=false;
  e("intake-preview-frame").hidden=false;
- e("intake-visual-checks").hidden=false;
+ e("intake-visual-checks").hidden=true;
  intakePreviewReady=true;updateIntakeActions();
  startInlineSplit(id,sha).catch(err=>{e("intake-message").textContent=String(err)});
 }
@@ -2077,10 +2099,10 @@ function renderTechnicalProgress(data){
  const canvas=data.canvas_fill;
  if(!pending&&(!failed&&data.approval?.decision==="APPROVED"||data.canvas_geometry_warning)&&(data.canvas_fill_available||canvas)){
   visible=true;
-  const labels={dispatch:"Запуск заполнения",verify_master:"Проверка TIFF и маски",generation:"Генерация окружения",masked_composition:"Совмещение по маске",verification:"Проверка исходных пикселей"};
+  const labels={dispatch:"Запуск заполнения",verify_master:"Проверка TIFF и маски",generation:"Генерация окружения",masked_composition:"Совмещение по маске",seam_verification:"Проверка шва",output_encoding:"Сохранение изображения",verification:"Проверка исходных пикселей"};
   canvasFailed=["HOLD","FAILED"].includes(canvas?.status);
   if(canvas?.can_download===true&&canvas?.decision==="APPROVED"){label="Заполнение утверждено";progress=100;}
-  else if(canvasFailed){label="Заполнение остановлено";progress=null;}
+  else if(canvasFailed){label=canvas?.can_reuse_donor?"Заполнение остановлено · доступно восстановление без оплаты":"Заполнение остановлено · "+(canvas?.error||"ошибка обработки");progress=null;}
   else if(canvas?.can_review===true){label="Проверьте заполнение";progress=null;}
   else if(canvas?.active===true){label=labels[canvas.stage]||"Заполнение окружения";progress=Number.isFinite(canvas.progress)?Math.max(0,Math.min(99,canvas.progress)):null;}
   else{label=data.canvas_geometry_warning?"Геометрия не подтверждена · заполнение доступно":"Геометрия утверждена · заполните окружение";progress=null;}
@@ -2327,16 +2349,16 @@ function simpleReviewTarget(data){
  if(!data?.job_id||data.job_id!==intakeId)return null;
  const canvas=data.canvas_fill;
  if(data.status==="QA_INTEGRITY_HOLD"&&data.can_recheck_integrity)return {kind:"recheck",label:"Проверка сохранённого TIFF",accept:true,redo:false};
- if(canvas?.can_review&&canvasSplitReady())return {kind:"canvas",label:"Заполнение",accept:true,redo:true};
+ if(canvas?.can_review&&canvasSplitReady())return {kind:"canvas",label:"Окружение готово · визуальная приёмка",accept:true,redo:true};
  if(canvas?.active||canvas?.can_review)return null;
  if(canvas?.decision==="APPROVED"&&data.can_handoff)return {kind:"next-handoff",label:"Заполнение принято",accept:true,redo:false};
  if(canvas?.decision==="APPROVED")return null;
  // Server-confirmed next actions must not depend on a still-mounted comparison viewer.
- if((data.approval?.decision==="APPROVED"||data.canvas_geometry_warning)&&data.can_canvas_fill)return {kind:"next-canvas",label:"Техническая коррекция завершена",accept:true,redo:data.can_rework_accepted_master===true};
+ if((data.approval?.decision==="APPROVED"||data.canvas_geometry_warning)&&data.can_canvas_fill)return {kind:"next-canvas",label:"Геометрия принята",accept:true,redo:false};
  if(data.approval?.decision==="APPROVED"&&data.can_handoff)return {kind:"next-handoff",label:data.canvas_fill_available?"Технический мастер принят":"Пустых областей нет · генерация не требуется",accept:true,redo:data.can_rework_accepted_master===true};
  const stage=liveStageDisplayed?.job_id===data.job_id&&data.stage_previews?.find(x=>x.stage===liveStageDisplayed.stage&&x.sha256===liveStageDisplayed.sha256);
  if(data.technical_master_ready&&intakePreviewReady&&intakeSplitFor===data.job_id+data.technical_qa?.master_sha256&&!e("intake-split-viewer").hidden&&(data.can_approve||data.can_operator_approve||data.can_rework_accepted_master||data.can_rework||data.can_canvas_fill||data.can_handoff)){
-   if(data.approval?.decision==="APPROVED"&&data.can_canvas_fill)return {kind:"next-canvas",label:"Технический мастер принят",accept:true,redo:data.can_rework_accepted_master===true};
+   if(data.approval?.decision==="APPROVED"&&data.can_canvas_fill)return {kind:"next-canvas",label:"Геометрия принята",accept:true,redo:false};
    if(data.approval?.decision==="APPROVED"&&data.can_handoff)return {kind:"next-handoff",label:"Технический мастер принят",accept:true,redo:data.can_rework_accepted_master===true};
    return {kind:"master",label:data.source_verification?.exposure_correction==="HOLD"&&data.source_verification?.color_correction==="HOLD"?"Геометрия готова · свет и цвет без коррекции":"Геометрия и технический мастер · приёмка",accept:data.can_approve===true||data.can_operator_approve===true,redo:data.can_rework_accepted_master===true||data.can_rework===true};
  }
@@ -2355,7 +2377,12 @@ function renderSimpleReview(data){
  const panel=e("simple-stage-actions");if(!panel)return;
  const target=simpleReviewTarget(data);
  const dock=e("tech-control-dock"),sourcePanel=dock?.querySelector(".source-entry-panel");
- if(dock){dock.dataset.job=String(!!data?.job_id);dock.dataset.action=target?.kind||(data?.can_start_processing?"start":"wait");}
+ if(dock){
+   dock.dataset.job=String(!!data?.job_id);
+   dock.dataset.action=target?.kind||(data?.can_start_processing?"start":"wait");
+   dock.dataset.environment=String(!!(data.canvas_fill||((data.approval?.decision==="APPROVED"||data.canvas_geometry_warning)&&data.canvas_fill_available)));
+   dock.dataset.environmentActive=String(data.canvas_fill?.active===true||canvasFillBusy);
+ }
  if(sourcePanel)sourcePanel.dataset.job=data?.job_id||"";
  if(e("tech-diagnostics-link"))e("tech-diagnostics-link").hidden=!data?.job_id||e("intake-tech-details").hidden;
  panel.hidden=!target;panel.dataset.kind=target?.kind||"";
@@ -2363,7 +2390,7 @@ function renderSimpleReview(data){
  const identity=data.job_id+":"+target.kind+":"+target.label;
  if(panel.dataset.identity!==identity){panel.dataset.identity=identity;e("simple-stage-notice").textContent="";}
  e("simple-stage-name").textContent=target.label;
- e("simple-accept").textContent=target.kind==="resume"?"Продолжить обработку":target.kind==="recheck"?"Проверить и продолжить":target.kind==="next-canvas"?"Сгенерировать окружение":target.kind==="next-handoff"?"Сохранить и передать":"Принять";
+ e("simple-accept").textContent=target.kind==="resume"?"Продолжить обработку":target.kind==="recheck"?"Проверить и продолжить":target.kind==="next-canvas"?(data.canvas_fill?.can_reuse_donor?"Восстановить окружение":"Построить окружение"):target.kind==="next-handoff"?"Сохранить и передать":"Принять";
  e("simple-accept").hidden=!target.accept;e("simple-redo").hidden=!target.redo;
  e("simple-accept").disabled=intakeBusy||canvasFillBusy;
  e("simple-redo").disabled=intakeBusy||canvasFillBusy;
@@ -2377,8 +2404,8 @@ async function simpleReviewAction(accept){
  if(target.kind==="stage"||target.kind==="retry")return stageRecoveryAction(accept);
  if(target.kind==="canvas"){
   if(accept){e("intake-canvas-seam").checked=true;return decideCanvasFill("APPROVED");}
+  // Reject visually; the next explicit build action controls any new processing.
   await decideCanvasFill("REJECTED");
-  if(intakeState?.canvas_fill?.decision==="REJECTED"&&intakeState.can_canvas_fill)await launchCanvasFill();
   return;
  }
  if(target.kind==="master"){

@@ -61,7 +61,7 @@ export async function readCanvasState(env,job){
  // Recompose saved generation after a technical failure or an unapproved visual review.
  let reusable=false;
  const recoverable=(verified&&decision!=="APPROVED")||
-    (["HOLD","FAILED"].includes(s?.status)&&/CANVAS_(?:TRANSFER|INPUT_SHA|OUTPUT_|PROCESSOR_STATE_LOST|PROOF_HOLD|SEAM_)|network|timeout|fetch|stream|canvas_master_not_ready|canvas_donor_conflict/i.test(s?.error||""));
+    (["HOLD","FAILED"].includes(s?.status)&&/CANVAS_(?:TRANSFER|INPUT_SHA|OUTPUT_|PROCESSOR_STATE_LOST|PROOF_HOLD|SEAM_|COMPOSITION_TIMEOUT)|network|timeout|fetch|stream|canvas_master_not_ready|canvas_donor_conflict/i.test(s?.error||""));
  if(recoverable){try{reusable=!!(await storedDonor(b,r))}catch{}}
  return {run_id:current.run_id,master_sha256:request.master_sha256,status:integrityHold?"HOLD":s?.status||"QUEUED",stage:integrityHold?"integrity_hold":s?.stage||"dispatch",
   progress:integrityHold?null:s?.progress??null,error:integrityHold?"CANVAS_OUTPUT_INTEGRITY_HOLD":s?.error||null,decision,proof:verified?proof:null,
@@ -213,13 +213,14 @@ export async function runCanvasFill(env,id,run,step,processor){
    const c=await processor(env);return send(c,b,run,"donor",donor.key||r+"donor.png",donor.sha256,donor.size,{"x-canvas-donor-grid":donor.grid_policy||"LEGACY_STRETCH"});
   });
   let proof=null;
-  for(let n=0;n<96;n++){
+  for(let n=0;n<240;n++){
    await step.sleep("canvas-wait-"+n,"5 seconds");
-   const result=await step.do("canvas-poll-"+n,async()=>{const c=await processor(env),q=await c.fetch(new Request(endpoint(run,"status")));return q.json()});
+   const result=await step.do("canvas-poll-"+n,async()=>{const c=await processor(env),q=await c.fetch(new Request(endpoint(run,"status")));const v=await q.json();if(v.status==="PROCESSING"&&Number.isFinite(v.progress)&&v.progress>=65&&v.progress<=90&&["masked_composition","seam_verification","output_encoding"].includes(v.stage))await state(b,r,{status:"PROCESSING",stage:v.stage,progress:v.progress});return v});
    if(result.status==="HOLD")throw Error(result.error||"CANVAS_COMPOSITION_HOLD");
    if(result.status==="READY"){proof=result.proof;break}
    if(result.status==="NOT_FOUND")throw Error("CANVAS_PROCESSOR_STATE_LOST");
   }
+  if(!proof)throw Error("CANVAS_COMPOSITION_TIMEOUT");
   if(!canvasOutputVerified(proof,plan)||proof.donor_sha256!==donor.sha256||proof.resolution_policy!=="ASPECT_RATIO_LOCK_V2"||proof.donor_grid_policy!==(donor.grid_policy||"LEGACY_STRETCH"))throw Error("CANVAS_PROOF_HOLD");
   await step.do("canvas-persist",async()=>{
    await state(b,r,{status:"PROCESSING",stage:"verification",progress:92});

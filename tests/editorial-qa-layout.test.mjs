@@ -537,3 +537,16 @@ test("operational dock has intrinsic height and horizontal actions without neste
  assert.match(css,/:has\(#simple-redo\[hidden\]\) #simple-accept/);
  assert.doesNotMatch(css,/overflow(?:-y)?:auto/);
 });
+
+
+test("environment has one explicit build action, hidden legacy QA and fixed dock height",()=>{
+ const target=between("function simpleReviewTarget(data){","function renderSimpleReview(data){");
+ const run=new Script(target+";simpleReviewTarget").runInNewContext({intakeId:"job"});
+ const job={job_id:"job",approval:{decision:"APPROVED"},can_canvas_fill:true,canvas_fill_available:true,can_rework_accepted_master:true};
+ assert.equal(run(job).kind,"next-canvas");assert.equal(run(job).redo,false);
+ assert.equal(run({...job,canvas_fill:{active:true}}),null);
+ assert.match(html,/Построить окружение/);
+ assert.match(html,/#tech-control-dock\{height:184px;max-height:none;overflow:visible/);
+ assert.match(html,/#tech-control-dock :is\(#intake-visual-checks,#intake-qa-actions,#intake-canvas-fill,#intake-approved-rework\)\{display:none!important\}/);
+ assert.match(html,/e\("intake-qa-actions"\).hidden=true/);
+});

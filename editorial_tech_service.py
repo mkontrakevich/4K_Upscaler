@@ -203,9 +203,11 @@ def _canvas_worker(run_id,plan):
     try:
         from scripts.editorial_canvas_fill import complete
         with PROCESS_SLOT:
-            with MUTEX:CANVAS[run_id].update(status="PROCESSING")
+            with MUTEX:CANVAS[run_id].update(status="PROCESSING",stage="masked_composition",progress=65)
             root=_path(run_id)/"canvas"
-            proof=complete(root/"master",root/"donor",plan,root/"output")
+            def report(stage,progress):
+                with MUTEX:CANVAS[run_id].update(stage=stage,progress=progress)
+            proof=complete(root/"master",root/"donor",plan,root/"output",progress=report)
             with MUTEX:CANVAS[run_id].update(status="READY",proof=proof)
     except Exception as e:
         with MUTEX:CANVAS[run_id].update(status="HOLD",error=str(e)[:300])
