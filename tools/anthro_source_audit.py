@@ -67,7 +67,15 @@ def audit_xlsx(blob):
                         t=value.strip().lower()
                         if t.endswith("_k"): counts["known"]+=1
                         if t.endswith("_r"): counts["approximation"]+=1
-            sheets.append({"sheet_index":i, "rows":s.max_row,"columns":s.max_column,"header_token_counts":counts})
+            # Only sheet provenance suffix and measurement labels from first column.
+            # Never read or log subject-column identifiers.
+            suffix = s.title.lower().strip().rsplit("_",1)[-1]
+            provenance = {"k":"known","r":"approximation"}.get(suffix,"unknown")
+            labels=[]
+            if s.max_row == 67:
+                for (value,) in s.iter_rows(min_row=2,max_row=67,min_col=1,max_col=1,values_only=True):
+                    labels.append(str(value)[:80] if isinstance(value,str) and re.fullmatch(r"[a-zA-Z0-9 ._()/-]{1,80}",value) else "<unrecognized>")
+            sheets.append({"sheet_index":i,"rows":s.max_row,"columns":s.max_column,"provenance":provenance,"measurement_labels":labels if i==1 else [],"label_set_sha256":hashlib.sha256(json.dumps(labels).encode()).hexdigest(),"header_token_counts":counts})
         return sheets
     finally:
         wb.close()
