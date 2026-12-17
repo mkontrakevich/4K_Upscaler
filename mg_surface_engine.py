@@ -109,7 +109,9 @@ def build_surface(field, source_rgb):
     y,x=np.divmod(used,w)
     ox,oy=field.origin_xy
     vertices=np.column_stack(((x-ox)/field.face_width_px,
-        (oy-y)/field.face_width_px,z[y,x])).astype(np.float32)
+        (oy-y)/field.face_width_px,z[y,x])).astype(np.float64)
+    # Keep double precision for exact source-pixel projection; float32 XY can
+    # move triangle boundaries outside the reference renderer's tolerance.
     tri=vertices[faces].astype(np.float64)
     cross=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
     if not np.isfinite(cross).all() or np.any(cross[:,2]<=0):
