@@ -75,7 +75,7 @@ def _start_worker(job_id: str,filename: str,expected_sha: str)->None:
             history_path=jobdir/"geometry-history.json"
             if history_path.exists() and not correction_path.exists():
                 cmd+=["--geometry-history",str(history_path)]
-            outcome=subprocess.run(cmd,capture_output=True,text=True,timeout=480,check=False)
+            outcome=subprocess.run(cmd,capture_output=True,text=True,timeout=900,check=False)
             if outcome.returncode!=0:
                 reason=outcome.stderr[-1200:]
                 if "CORRECTION_HOLD:" in reason:

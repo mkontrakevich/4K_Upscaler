@@ -1576,3 +1576,27 @@ test("explicit visual approval of verified TIFF unlocks canvas but retains autom
  h.env.TROPICANA_TECH_WORKFLOW={create:async()=>({})};h.env.OPENROUTER_API_KEY="test";
  assert.equal((await h.call(ep("canvas-fill"),"POST",{master_sha256:sha,paid_confirmed:true})).status,202);
 });
+
+
+test("timeout recovery resumes the same job once and preserves accepted photometry",async()=>{
+ const h=harness(),job=await intake(h),root="tropicana-park/editorial-jobs/"+job.job_id+"/",tail="?job="+job.job_id,base="/api/editorial/job/";
+ await h.r2.put(job.source_key,new Uint8Array(job.source_bytes),{customMetadata:{sha256:job.source_sha256}});
+ await h.r2.put(root+"processing-state.json",JSON.stringify({status:"FAILED",error:"technical_processing_timeout"}));
+ const jpg=Uint8Array.from([255,216,255,217]),digest=await crypto.subtle.digest("SHA-256",jpg);
+ const sha=[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,"0")).join("");
+ await h.r2.put(root+"diagnostics/stage-photometry.jpg",jpg,{sha256:digest,httpMetadata:{contentType:"image/jpeg"},
+ customMetadata:{kind:"TECH_STAGE_PREVIEW",job_id:job.job_id,source_sha256:job.source_sha256,stage:"photometry",sha256:sha}});
+ assert.equal((await h.call(base+"stage-accept"+tail,"POST",{stage:"photometry",preview_sha256:sha})).status,201);
+ const accepted=await(await h.r2.get(root+"diagnostics/stage-review-photometry.json")).json();
+ const calls=[];h.env.TROPICANA_TECH_WORKFLOW={create:async x=>calls.push(x)};
+ assert.equal((await(await h.call(base+"status"+tail)).json()).can_resume_processing,true);
+ assert.equal((await h.call(base+"resume"+tail,"POST",{},false)).status,404);
+ const response=await h.call(base+"resume"+tail,"POST",{});
+ assert.equal(response.status,202);const r=await response.json();assert.equal(r.job_id,job.job_id);assert.equal(r.revision_num,1);
+ assert.equal(calls.length,1);assert.equal(calls[0].params.job_id,job.job_id);assert.equal(calls[0].params.recover_timeout,true);
+ assert.notEqual(calls[0].id,job.job_id);
+ assert.equal((await h.call(base+"resume"+tail,"POST",{})).status,409);
+ assert.deepEqual(await(await h.r2.get(root+"diagnostics/stage-review-photometry.json")).json(),accepted);
+ assert.equal(await h.r2.get(root+"technical/decision.json"),null);
+ assert.equal(await h.r2.get(root+"rework/revision.json"),null);
+});

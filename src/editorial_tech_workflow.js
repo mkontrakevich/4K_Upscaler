@@ -638,9 +638,20 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
         if(!ownerJob||ownerJob.job_id!==id||ownerJob.source_sha256!==job.source_sha256)return null;
         try{return await geometryHistoryHint(env,ownerJob)}catch{return null}
       });
-      await step.do("start-technical-processor",()=>start(env,id,job));
-      let ready=false;
-      for(let n=0;n<96;n++){
+      // Reattach to a live/finished processor before considering replay from
+      // the immutable source. A deployment can discard ephemeral container state.
+      await step.do("start-technical-processor",async()=>{
+        if(payload.recover_timeout===true){
+          const p=await status(env,id);
+          if(["READY","PROCESSING","QUEUED","UPLOADING"].includes(p.status))return {status:p.status,reused_processor:true};
+          if(p.status!=="NOT_FOUND")throw Error("technical_resume_processor_"+String(p.status||"unknown")+":"+String(p.error||""));
+        }
+        return start(env,id,job);
+      });
+      let ready=false,restarts=0;
+      // 20-minute poll budget allows the full-resolution geometry stage to
+      // complete even after bounded container restarts or slot contention.
+      for(let n=0;n<240;n++){
         await step.sleep("technical-poll-wait-"+n,"5 seconds");
         const state=await step.do("technical-poll-"+n,async()=>{
           const p=await status(env,id);
@@ -661,7 +672,10 @@ export class EditorialTechWorkflow extends WorkflowEntrypoint{
             error:reason,last_processing_stage:state.stage||"technical_processing",last_processing_progress:state.progress??null});
           return {job_id:id,status:"HOLD",reason,generation_started:false};
         }
-        if(state.status==="NOT_FOUND")await step.do("restart-technical-"+n,()=>start(env,id,job));
+        if(state.status==="NOT_FOUND"){
+          if(++restarts>3)throw Error("technical_processor_restart_limit");
+          await step.do("restart-technical-"+n,()=>start(env,id,job));
+        }
       }
       if(!ready)throw Error("technical_processing_timeout");
       let qa;

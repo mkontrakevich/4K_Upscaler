@@ -688,6 +688,15 @@ function processingSummary(job,a){
           attempts:adaptive?.attempts||[],rows};
 }
 
+// Infrastructure recovery is distinct from a creative rework. It never
+// approves a TIFF or replaces an existing acceptance.
+function recoverableTechnicalTimeout(a){
+ return !a.q&&!a.d&&!a.revision&&a.processing?.status==="FAILED"&&
+   a.processing?.error==="technical_processing_timeout";
+}
+async function canResumeTechnical(env,job,a){
+ return recoverableTechnicalTimeout(a)&&!await env.TROPICANA_EDITORIAL_R2.head(key(job.job_id,"recovery/timeout-resume.json"));
+}
 function state(job,a) {
   // The producer may finish its work before the receiver verifies its R2 proof.
   // Never display "awaiting human QA" until the strict technical gate actually passes.
@@ -984,6 +993,30 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     }
     return review?json({ok:true,event:review},201):json({error:"stage_review_conflict"},409);
   }
+  if(path==="/api/editorial/job/resume"&&method==="POST"){
+    if(!await canResumeTechnical(env,job,a))return json({error:"technical_resume_not_available"},409);
+    if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"technical_workflow_missing"},503);
+    const original=await env.TROPICANA_EDITORIAL_R2.head(job.source_key);
+    const native=original?.checksums?.sha256?hex(original.checksums.sha256):null;
+    if(!original||original.size!==job.source_bytes||(native||original.customMetadata?.sha256)!==job.source_sha256)
+      return json({error:"immutable_original_integrity_HOLD"},409);
+    const run=crypto.randomUUID(),b=env.TROPICANA_EDITORIAL_R2,stamp=new Date().toISOString();
+    const marker=await b.put(key(id,"recovery/timeout-resume.json"),JSON.stringify({
+      policy:"SAME_JOB_TIMEOUT_RECOVERY_V1",job_id:id,workflow_id:run,source_sha256:job.source_sha256,at:stamp
+    }),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
+    if(!marker)return json({error:"technical_resume_already_requested"},409);
+    await b.put(key(id,"processing-state.json"),JSON.stringify({job_id:id,status:"QUEUED",stage:"technical_resume",
+      progress:null,message:"Восстанавливаем обработку текущего задания. Приёмки сохранены.",
+      generation_started:false,updated_at:stamp}),{httpMetadata:{contentType:"application/json"}});
+    try{
+      await env.TROPICANA_TECH_WORKFLOW.create({id:run,params:{job_id:id,recover_timeout:true}});
+    }catch(error){
+      await b.put(key(id,"processing-state.json"),JSON.stringify({job_id:id,status:"HOLD",stage:"technical_resume_dispatch_hold",
+        error:"technical_resume_dispatch_not_confirmed",generation_started:false,updated_at:new Date().toISOString()}),{httpMetadata:{contentType:"application/json"}});
+      return json({error:"technical_resume_dispatch_not_confirmed"},503);
+    }
+    return json({ok:true,job_id:id,revision_num:job.revision_num||1,status:"QUEUED",generation_started:false},202);
+  }
   if(path==="/api/editorial/job/accepted-rework"&&method==="POST"){
     // An accepted preview or approved master can start a new independent
     // analysis from the immutable original. Never mutate the prior acceptance.
@@ -1051,6 +1084,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     out.rejected_preview_available=out.status==="FAILED"&&!a.q&&rejectedPreviewVerified(await env.TROPICANA_EDITORIAL_R2.head(key(id,"diagnostics/rejected-preview.jpg")),job);
     const stages=(await Promise.all(LIVE_STAGE_NAMES.map(stage=>stagePreviewEvidence(env,job,stage)))).filter(Boolean);
     out.stage_previews=await Promise.all(stages.map(async ev=>({...ev,accepted:!!await stageReview(env,job,ev)})));
+    out.can_resume_processing=!!await canResumeTechnical(env,job,a);
     out.can_retry_failed=["FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(out.status)&&!a.revision&&(job.revision_num||1)<12;
     out.can_rework_stage=stages.length>0&&!a.revision&&(job.revision_num||1)<12&&["QUEUED","PROCESSING","TECHNICAL_QA_PENDING","AWAITING_HUMAN_QA","FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(out.status);
     const [draft,feedback]=await Promise.all([draftMaster(env,job,a),geometryFeedback(env,job)]);

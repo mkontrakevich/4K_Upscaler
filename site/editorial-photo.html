@@ -1792,6 +1792,7 @@ function updateSourceVerification(data){
 let reworkSubmitting=false;
 function technicalFailureMessage(error){
  const raw=String(error||"");
+ if(raw==="technical_processing_timeout")return "Превышено время обработки. Исходник и принятые этапы сохранены.";
  if(!raw.startsWith("technical_QA_proof_HOLD"))return raw?"Техническая обработка не завершена. Подробности в диагностике.":"";
  const group=raw.split(":")[1];
  const descriptions={
@@ -2335,6 +2336,7 @@ function simpleReviewTarget(data){
    if(data.approval?.decision==="APPROVED"&&data.can_handoff)return {kind:"next-handoff",label:"Технический мастер принят",accept:true,redo:data.can_rework_accepted_master===true};
    return {kind:"master",label:"Технический мастер",accept:data.can_approve===true||data.can_operator_approve===true,redo:data.can_rework_accepted_master===true||data.can_rework===true};
  }
+ if(data.can_resume_processing&&(!stage||stage.accepted))return {kind:"resume",label:"Обработка прервана по времени · приёмки сохранены",accept:true,redo:false};
  if(stage&&(!data.technical_master_ready||data.geometry_hold)&&liveSplitReadyKey&&liveSplitReadyKey===liveStageKey&&!e("intake-live-preview").hidden){
    if(stage.accepted){
      if(data.can_retry_failed&&!data.technical_master_ready)return {kind:"retry",label:"Этап принят · обработка остановлена. Повтор создаст новую версию.",accept:false,redo:true};
@@ -2357,7 +2359,7 @@ function renderSimpleReview(data){
  const identity=data.job_id+":"+target.kind+":"+target.label;
  if(panel.dataset.identity!==identity){panel.dataset.identity=identity;e("simple-stage-notice").textContent="";}
  e("simple-stage-name").textContent=target.label;
- e("simple-accept").textContent=target.kind==="recheck"?"Проверить и продолжить":target.kind==="next-canvas"?"Сгенерировать окружение":target.kind==="next-handoff"?"Сохранить и передать":"Принять";
+ e("simple-accept").textContent=target.kind==="resume"?"Продолжить обработку":target.kind==="recheck"?"Проверить и продолжить":target.kind==="next-canvas"?"Сгенерировать окружение":target.kind==="next-handoff"?"Сохранить и передать":"Принять";
  e("simple-accept").hidden=!target.accept;e("simple-redo").hidden=!target.redo;
  e("simple-accept").disabled=intakeBusy||canvasFillBusy;
  e("simple-redo").disabled=intakeBusy||canvasFillBusy;
@@ -2365,6 +2367,7 @@ function renderSimpleReview(data){
 async function simpleReviewAction(accept){
  const data=intakeState,target=simpleReviewTarget(data);
  if(!target||intakeBusy||canvasFillBusy||!(accept?target.accept:target.redo))return;
+ if(target.kind==="resume")return resumeTechnicalProcessing();
  if(target.kind==="recheck")return recheckIntegrity();
  if(target.kind==="next-canvas"||target.kind==="next-handoff"){if(!accept)return reworkAcceptedResult(false);return target.kind==="next-canvas"?launchCanvasFill():intakeHandoff();}
  if(target.kind==="stage"||target.kind==="retry")return stageRecoveryAction(accept);
@@ -2415,6 +2418,17 @@ async function loadLatestStagePreview(data){
   await prepareLiveSplit(id,key);
  }finally{if(url)URL.revokeObjectURL(url);if(liveStageRequest===key)liveStageRequest=null;}
 }
+async function resumeTechnicalProcessing(){
+ const id=intakeId;
+ if(!id||intakeBusy||!intakeState?.can_resume_processing)return;
+ intakeBusy=true;showProgressDispatch("Восстановление обработки");renderSimpleReview(intakeState);
+ try{
+  const r=await fetch(base+"/job/resume?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:"{}"});
+  const data=await r.json();if(!r.ok)throw Error(data.error||"technical_resume_failed");
+  if(intakeId===id)await intakeStatus();
+ }catch(error){if(intakeId===id)e("intake-message").textContent=String(error.message||error)}
+ finally{hideProgressDispatch();intakeBusy=false;updateIntakeActions();}
+}
 async function stageRecoveryAction(accept,master=false){
  const id=intakeId,data=intakeState,ev=liveStageDisplayed;
  if(!id||intakeBusy||accept&&(!ev||ev.job_id!==id||!liveSplitReadyKey||liveSplitReadyKey!==liveStageKey)||!accept&&!(data?.can_retry_failed||data?.can_rework_stage||master&&data?.can_rework))return;
@@ -2424,7 +2438,7 @@ async function stageRecoveryAction(accept,master=false){
   const res=await fetch(base+"/job/"+(accept?"stage-accept":"accepted-rework")+"?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify(payload)});
   const out=await res.json();if(!res.ok)throw Error(out.error||"Действие не выполнено");
   if(intakeId!==id)return;
-  if(accept){await intakeStatus();notice.textContent="Этап принят. Текущая обработка продолжается без создания новой версии.";if(liveStageDisplayed?.sha256===ev?.sha256&&liveStageDisplayed?.stage===ev?.stage&&intakeState?.can_retry_failed)e("simple-stage-notice").textContent="Этап принят, но обработка остановлена. Повтор возможен только по отдельной кнопке.";}
+  if(accept){await intakeStatus();notice.textContent="Этап принят. Текущая обработка продолжается без создания новой версии.";if(liveStageDisplayed?.sha256===ev?.sha256&&liveStageDisplayed?.stage===ev?.stage&&intakeState?.can_retry_failed&&!intakeState?.can_resume_processing)e("simple-stage-notice").textContent="Этап принят, но обработка остановлена. Повтор возможен только по отдельной кнопке.";}
   else{const token=jobToken(id);if(token)persistJobToken(out.job_id,token);activateIntake(out.job_id,out.revision_num);}
  }catch(err){if(intakeId===id){notice.textContent=String(err.message||err);e("simple-stage-notice").textContent=String(err.message||err);}}
  finally{if(!accept)hideProgressDispatch();intakeBusy=false;renderStageRecovery(intakeState||{});}
