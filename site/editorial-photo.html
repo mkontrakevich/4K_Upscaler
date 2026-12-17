@@ -1473,12 +1473,12 @@ async function renderCanvasFill(data){
  e("intake-canvas-regenerate").disabled=canvasFillBusy||!(c?.can_reuse_donor&&c?.can_retry);
  e("intake-canvas-progress").hidden=studioEmbedded||(!active&&typeof c?.progress!=="number");
  if(typeof c?.progress==="number")e("intake-canvas-progress").value=c.progress;else e("intake-canvas-progress").removeAttribute("value");
- const stages={dispatch:"Запуск",verify_master:"Проверка TIFF и маски",generation:"Генерация окружения",masked_composition:"Совмещение только по маске",verification:"Проверка неизменности исходных пикселей",visual_review:"Ожидает визуальной приёмки"};
+ const stages={dispatch:"Запуск",verify_master:"Проверка TIFF и маски",object_analysis:"Распознавание объектов на границе",generation:"Генерация окружения",masked_composition:"Совмещение по границам объектов",verification:"Проверка защищённых пикселей",visual_review:"Ожидает визуальной приёмки"};
  e("intake-canvas-notice").textContent=c?.decision==="APPROVED"?(data.canvas_geometry_warning?"Заполнение утверждено. Геометрия не подтверждена; это отмечено в имени TIFF.":"Заполнение утверждено. Технический мастер сохранён отдельно."):
    c?.decision==="REJECTED"?"Заполнение отклонено. Повторный запуск требует нового подтверждения расходов.":
    c?.status==="HOLD"||c?.status==="FAILED"?"Заполнение остановлено: "+(c.error||"не пройдена проверка")+". Исходный TIFF сохранён.":
    c?((stages[c.stage]||c.status)+(typeof c.progress==="number"?" · "+c.progress+"%":"")):
-   (Number.isFinite(fraction)?"Пустая область: "+(fraction*100).toFixed(1)+"%. ":"")+(data.canvas_geometry_warning?"Можно заполнить только пустую область. Геометрия остаётся неподтверждённой. Один платный запрос к Nano Banana Pro.":data.geometry_hold?"Сначала исправьте геометрию либо продолжите с предупреждением, если эта версия подходит.":"После утверждения геометрии заполните только недостающие области. Один платный запрос к Nano Banana Pro.");
+   (Number.isFinite(fraction)?"Пустая область: "+(fraction*100).toFixed(1)+"%. ":"")+(data.canvas_geometry_warning?"Дорисовка пустот и связанных объектов. Геометрия остаётся неподтверждённой. Анализ объектов и один запрос Nano Banana Pro.":data.geometry_hold?"Сначала исправьте геометрию либо продолжите с предупреждением, если эта версия подходит.":"После утверждения геометрии — дорисовка пустот и связанных объектов. Анализ объектов и один запрос Nano Banana Pro.");
  const ready=c?.can_preview===true,review=c?.can_review===true;
  e("intake-canvas-review").hidden=!ready;
  e("intake-canvas-download").hidden=c?.can_download!==true;
@@ -1532,7 +1532,7 @@ async function acceptCanvasWarning(){
 async function launchCanvasFill(forcePaid=false){
  if(canvasFillBusy||!intakeId||!intakeState?.can_canvas_fill)return;
  const reuse=!forcePaid&&intakeState.canvas_fill?.can_reuse_donor===true;
- if(!confirm(reuse?"Повторить сборку из сохранённого результата без нового запроса к генератору?":"Запустить один платный запрос Nano Banana Pro для заполнения пустой области? Исходный TIFF не изменяется."))return;
+ if(!confirm(reuse?"Повторить сборку из сохранённого результата без нового запроса к генератору?":"Запустить анализ объектов и одну платную генерацию Nano Banana Pro? Исходный TIFF не изменяется."))return;
  const id=intakeId;canvasFillBusy=true;showProgressDispatch("Запуск заполнения окружения");updateIntakeActions();
  try{
   const r=await fetch(base+"/job/canvas-fill?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify({paid_confirmed:!reuse,reuse_donor:reuse,master_sha256:intakeState.technical_qa.master_sha256})});
@@ -1579,7 +1579,7 @@ function renderGeometryHold(data){
  const proceed=e("intake-hold-continue");
  proceed.hidden=data.can_accept_canvas_warning!==true;
  proceed.disabled=intakeBusy||data.can_accept_canvas_warning!==true;
- e("intake-hold-canvas-rule").textContent=data.canvas_geometry_warning?"Заполнение разрешено только по маске. Предупреждение о геометрии сохраняется.":
+ e("intake-hold-canvas-rule").textContent=data.canvas_geometry_warning?"Дорисовка разрешена по расширенной маске объектов. Предупреждение о геометрии сохраняется.":
    data.can_accept_canvas_warning?"Можно продолжить заполнение с текущей геометрией. Платный запрос подтверждается отдельно.":
    "Заполнение окружения доступно только после исправления и утверждения геометрии.";
  e("intake-hold-retry").hidden=!h.retry;e("intake-hold-retry").disabled=intakeBusy||!h.retry;
@@ -2118,7 +2118,7 @@ function renderTechnicalProgress(data){
  const canvas=data.canvas_fill;
  if(!pending&&(!failed&&data.approval?.decision==="APPROVED"||data.canvas_geometry_warning)&&(data.canvas_fill_available||canvas)){
   visible=true;
-  const labels={dispatch:"Запуск заполнения",verify_master:"Проверка TIFF и маски",generation:"Генерация окружения",masked_composition:"Совмещение по маске",seam_verification:"Проверка шва",output_encoding:"Сохранение изображения",verification:"Проверка исходных пикселей"};
+  const labels={dispatch:"Запуск заполнения",verify_master:"Проверка TIFF и маски",object_analysis:"Распознавание объектов",generation:"Генерация окружения",masked_composition:"Совмещение по границам объектов",seam_verification:"Проверка шва",output_encoding:"Сохранение изображения",verification:"Проверка защищённых пикселей"};
   canvasFailed=["HOLD","FAILED"].includes(canvas?.status);
   if(canvas?.can_download===true&&canvas?.decision==="APPROVED"){label="Заполнение утверждено";progress=100;}
   else if(canvasFailed){label=canvas?.can_reuse_donor?"Заполнение остановлено · доступно восстановление без оплаты":"Заполнение остановлено · "+(canvas?.error||"ошибка обработки");progress=null;}

@@ -233,7 +233,7 @@ def _canvas_route(handler,method,run_id,action):
     if method=="POST" and action=="canvas-object-mask":
         try:
             if state.get("status")!="MASTER_READY":raise ValueError("canvas_master_not_ready")
-            length=int(handler.headers.get("content-length") or 0)
+            length=int(handler.headers.get("content-length") or handler.headers.get("x-mg4k-source-size") or 0)
             if not 2<=length<=262144:raise ValueError("canvas_object_manifest_size")
             raw=handler.rfile.read(length)
             if len(raw)!=length or hashlib.sha256(raw).hexdigest()!=handler.headers.get("x-source-sha256"):raise ValueError("canvas_object_manifest_hash")
@@ -241,6 +241,7 @@ def _canvas_route(handler,method,run_id,action):
             plan=json.loads((folder/"plan.json").read_text())
             from scripts.editorial_canvas_fill import prepare_object_mask,OBJECT_POLICY
             if plan.get("object_policy")!=OBJECT_POLICY:raise ValueError("canvas_object_policy_required")
+            if manifest.get("reference_sha256")!=state.get("preflight",{}).get("reference",{}).get("sha256"):raise ValueError("CANVAS_OBJECT_REFERENCE_MISMATCH")
             with PROCESS_SLOT:
                 receipt=prepare_object_mask(folder/"master",plan,manifest,folder)
             plan["object_mask_receipt"]=receipt

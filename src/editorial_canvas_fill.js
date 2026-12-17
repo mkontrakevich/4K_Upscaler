@@ -130,7 +130,7 @@ async function prepareObjects(env,b,r,plan,id,run,processor,preflight){
  const body=JSON.stringify(manifest),raw=new TextEncoder().encode(body);
  if(raw.byteLength>262144)throw Error("CANVAS_OBJECT_MANIFEST_SIZE");
  await putJSON(b,r+"object-manifest.json",manifest);
- const res=await c.fetch(new Request(endpoint(run,"object-mask"),{method:"POST",body:raw,headers:{"content-type":"application/json","content-length":String(raw.byteLength),"x-source-sha256":await hash(raw)}}));
+ const res=await c.fetch(new Request(endpoint(run,"object-mask"),{method:"POST",body:raw,headers:{"content-type":"application/json","content-length":String(raw.byteLength),"x-mg4k-source-size":String(raw.byteLength),"x-source-sha256":await hash(raw)}}));
  const receipt=await res.json().catch(()=>({}));
  if(!res.ok||receipt.policy!==OBJECT_POLICY||!SHA.test(receipt.mask_sha256||"")||!SHA.test(receipt.reference_sha256||"")||!Number.isSafeInteger(receipt.reference_bytes)||receipt.reference_bytes<100||receipt.reference_bytes>8*1024*1024||receipt.width!==plan.width||receipt.height!==plan.height||Math.abs(receipt.base_fraction-plan.background_fraction)>.000002||!Number.isFinite(receipt.edit_fraction)||receipt.edit_fraction<receipt.base_fraction||receipt.edit_fraction>.72)throw Error(receipt.error||"CANVAS_OBJECT_MASK_HOLD");
  if(ID.test(plan.reuse_from_run||"")){

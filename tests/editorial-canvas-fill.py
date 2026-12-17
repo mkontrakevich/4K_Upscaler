@@ -42,6 +42,25 @@ with tempfile.TemporaryDirectory() as tmp:
     assert proof["seam_overlap_qa"]["visual_quality_status"]=="NO_RESIDUAL_WARNING"
     assert abs(proof["generated_fraction"]-float(missing.mean()))<1e-8
     assert sha(master)==plan["master_sha256"]
+    # Full compositing regression with a semantic region crossing the upper seed boundary.
+    objdir=root/"object-mask";objdir.mkdir()
+    _,(gw,gh)=native_grid(w,h)
+    scale,px,py=fit_grid(w,h,gw,gh)
+    points=[[float(((x+.5)*scale+px)/gw),float(((y+.5)*scale+py)/gh)] for x,y in [(350,10),(580,10),(580,130),(350,130)]]
+    manifest={"policy":OBJECT_POLICY,"master_sha256":plan["master_sha256"],"confidence":.95,"objects":[{"label":"crossing surface","confidence":.95,"polygon":points}]}
+    receipt=prepare_object_mask(master,plan,manifest,objdir)
+    edit=cv2.imread(str(objdir/"object-mask.png"),cv2.IMREAD_GRAYSCALE)>0
+    assert np.all(edit[missing]) and np.any(edit&~missing)
+    modified=donor.copy()
+    modified[70:100,430:500]=np.uint8(np.clip(modified[70:100,430:500].astype(np.int16)+8,0,255))
+    object_donor=root/"object-donor.png";assert cv2.imwrite(str(object_donor),modified[:,:,::-1])
+    object_proof=complete(master,object_donor,{**plan,"object_policy":OBJECT_POLICY,"object_mask_receipt":receipt,"object_mask_path":str(objdir/"object-mask.png")},root/"object-result")
+    object_result=tifffile.imread(root/"object-result/filled16.tif")
+    assert object_proof["generation_scope"]=="OBJECT_AWARE_CANVAS" and object_proof["base_coverage"]
+    assert np.array_equal(object_result[~edit],rgb[~edit])
+    assert np.any(object_result[edit&~missing]!=rgb[edit&~missing])
+    assert object_proof["object_mask_sha256"]==receipt["mask_sha256"]
+    assert sha(master)==plan["master_sha256"]
     try:preflight(master,{**plan,"background_fraction":.01})
     except FillHold:pass
     else:raise AssertionError("incorrect mask accepted")
