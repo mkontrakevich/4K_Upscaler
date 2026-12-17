@@ -9,7 +9,7 @@ import numpy as np
 import tifffile
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"scripts"))
-from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,prepare_reference,native_grid,fit_grid,donor_sampling_maps,ASPECT_POLICY,refine_generated_boundary,compose_generated_boundary_v3,boundary_gradient_errors,SEAM_POLICY_V3,SEAM_POLICY_SMOOTH
+from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,prepare_reference,native_grid,fit_grid,donor_sampling_maps,ASPECT_POLICY,refine_generated_boundary,compose_generated_boundary_v3,boundary_gradient_errors,SEAM_POLICY_V3,SEAM_POLICY_SMOOTH,connected_object_mask,prepare_object_mask,OBJECT_POLICY
 rng=np.random.default_rng(42)
 w,h=960,640
 donor=np.full((h,w,3),[125,151,179],np.uint8)
@@ -135,3 +135,15 @@ for name,source in [
     unchanged,amount=compose_generated_boundary_v3(source,source.astype(np.float32),m)
     assert amount==0. and np.array_equal(unchanged,source),name
 print("MASKED_CANVAS_FILL_EXACT_PROTECTED_PIXELS_PASS")
+
+# Object-aware regression: a crossing object is included; detached object is protected.
+base=np.zeros((100,100),bool);base[:,:15]=True
+manifest={"policy":OBJECT_POLICY,"confidence":.95,"objects":[
+ {"label":"crossing rail","confidence":.95,"polygon":[[.05,.40],[.64,.40],[.64,.51],[.05,.51]]},
+ {"label":"detached object","confidence":.95,"polygon":[[.70,.70],[.85,.70],[.85,.85],[.70,.85]]}]}
+edit,labels=connected_object_mask(base,manifest,(100,100))
+assert np.all(edit[base]) and edit[45,50] and not edit[75,75] and labels==["crossing rail"]
+try:connected_object_mask(base,{**manifest,"confidence":.1},(100,100))
+except FillHold:pass
+else:raise AssertionError("uncertain segmentation accepted")
+print("OBJECT_AWARE_CANVAS_CONNECTED_CONTOURS_PASS")

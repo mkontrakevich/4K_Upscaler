@@ -222,10 +222,35 @@ def _canvas_route(handler,method,run_id,action):
             if state.get("status")!="MASTER_READY" or not state.get("preflight",{}).get("reference"):
                 _json(handler,409,{"error":"canvas_reference_not_ready"});return True
             _send_file(handler,folder/"reference.jpg","image/jpeg");return True
+        if action=="canvas-object-reference":
+            if state.get("status")!="MASTER_READY" or not state.get("object_mask"):
+                _json(handler,409,{"error":"canvas_object_mask_not_ready"});return True
+            _send_file(handler,folder/"object-mask-reference.png","image/png");return True
         names={"canvas-result":("filled16.tif","image/tiff"),"canvas-preview":("preview.jpg","image/jpeg")}
         if action not in names or state.get("status")!="READY":
             _json(handler,409,{"error":"canvas_output_not_ready"});return True
         name,mime=names[action];_send_file(handler,folder/"output"/name,mime);return True
+    if method=="POST" and action=="canvas-object-mask":
+        try:
+            if state.get("status")!="MASTER_READY":raise ValueError("canvas_master_not_ready")
+            length=int(handler.headers.get("content-length") or 0)
+            if not 2<=length<=262144:raise ValueError("canvas_object_manifest_size")
+            raw=handler.rfile.read(length)
+            if len(raw)!=length or hashlib.sha256(raw).hexdigest()!=handler.headers.get("x-source-sha256"):raise ValueError("canvas_object_manifest_hash")
+            manifest=json.loads(raw)
+            plan=json.loads((folder/"plan.json").read_text())
+            from scripts.editorial_canvas_fill import prepare_object_mask,OBJECT_POLICY
+            if plan.get("object_policy")!=OBJECT_POLICY:raise ValueError("canvas_object_policy_required")
+            with PROCESS_SLOT:
+                receipt=prepare_object_mask(folder/"master",plan,manifest,folder)
+            plan["object_mask_receipt"]=receipt
+            plan["object_mask_path"]=str(folder/"object-mask.png")
+            (folder/"plan.json").write_text(json.dumps(plan))
+            with MUTEX:CANVAS[run_id].update(object_mask=receipt)
+            _json(handler,200,receipt)
+        except Exception as e:
+            _json(handler,409,{"error":str(e)[:300]})
+        return True
     if method!="POST" or action not in ("canvas-master","canvas-donor"):
         _json(handler,405,{"error":"canvas_action_not_allowed"});return True
     try:
@@ -245,6 +270,7 @@ def _canvas_route(handler,method,run_id,action):
             grid_policy=handler.headers.get("x-canvas-donor-grid","LEGACY_STRETCH")
             if grid_policy not in ("LEGACY_STRETCH","ASPECT_RATIO_LOCK_V2"):raise ValueError("canvas_donor_grid_policy_unknown")
             plan["donor_grid_policy"]=grid_policy
+            if plan.get("object_policy") and (not state.get("object_mask") or handler.headers.get("x-canvas-object-mask-sha")!=state["object_mask"]["mask_sha256"]):raise ValueError("CANVAS_OBJECT_MASK_REQUIRED")
         folder.mkdir(parents=True,exist_ok=True)
         dst=folder/("master" if action=="canvas-master" else "donor")
         with MUTEX:

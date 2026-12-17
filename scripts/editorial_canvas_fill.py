@@ -94,6 +94,53 @@ def prepare_reference(master,plan,out):
     require(cv2.imwrite(str(out),ref[:,:,::-1],[cv2.IMWRITE_JPEG_QUALITY,94]),"canvas_reference_encode_failed")
     return {"policy":ASPECT_POLICY,"aspect_ratio":ratio,"width":gw,"height":gh,"scale":scale,"padding_xy":[px,py],"bytes":out.stat().st_size,"sha256":sha(out)}
 
+
+OBJECT_POLICY="OBJECT_AWARE_CANVAS_FILL_V1"
+def connected_object_mask(base,manifest,grid):
+    """Rasterize semantic object contours, retaining only components adjoining seed.
+    Contours are normalized native reference coordinates, not bounding boxes."""
+    h,w=base.shape;gw,gh=grid
+    scale,px,py=fit_grid(w,h,gw,gh)
+    require(manifest.get("policy")==OBJECT_POLICY and manifest.get("confidence",0)>=.75,"CANVAS_OBJECT_ANALYSIS_UNCERTAIN")
+    items=manifest.get("objects")
+    require(isinstance(items,list) and len(items)<=40,"CANVAS_OBJECT_SCHEMA")
+    union=base.copy();labels=[]
+    # Adjacency tolerance is for quantization only; it is not the edit mask.
+    radius=max(2,round(max(w,h)*.0015))
+    near=cv2.dilate(base.astype(np.uint8),cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(2*radius+1,2*radius+1)))>0
+    for item in items:
+        require(isinstance(item,dict) and isinstance(item.get("label"),str) and item.get("confidence",0)>=.70,"CANVAS_OBJECT_CONTOUR_UNCERTAIN")
+        poly=np.asarray(item.get("polygon"),np.float64)
+        require(poly.ndim==2 and poly.shape[1]==2 and 3<=len(poly)<=160 and np.all(np.isfinite(poly)) and np.min(poly)>=0 and np.max(poly)<=1,"CANVAS_OBJECT_CONTOUR_INVALID")
+        poly=np.rint((poly*np.array([gw,gh])-np.array([px,py]))/scale-.5).astype(np.int32)
+        m=np.zeros((h,w),np.uint8);cv2.fillPoly(m,[poly],1)
+        require(np.any(m),"CANVAS_OBJECT_CONTOUR_EMPTY")
+        m=(m>0)&(~base)
+        if not np.any(m&near):continue
+        n,components,stats,_=cv2.connectedComponentsWithStats(m.astype(np.uint8),connectivity=8)
+        ids=np.unique(components[m&near]);ids=ids[ids!=0]
+        if not ids.size:continue
+        union|=np.isin(components,ids)
+        labels.append(item["label"][:100])
+    require(float((union&~base).mean())<=.32 and float(union.mean())<=.72,"CANVAS_OBJECT_EXPANSION_LIMIT")
+    require(not items or labels,"CANVAS_OBJECT_CONTACT_NOT_CONFIRMED")
+    require(items or manifest.get("no_crossing_objects") is True,"CANVAS_OBJECT_ANALYSIS_INCOMPLETE")
+    return union,labels
+
+def prepare_object_mask(master,plan,manifest,folder):
+    require(sha(master)==plan["master_sha256"] and manifest.get("master_sha256")==plan["master_sha256"],"CANVAS_OBJECT_MASTER_MISMATCH")
+    rgb=tifffile.imread(master);base=mask_from_proof(rgb,plan);del rgb
+    h,w=base.shape;_,(gw,gh)=native_grid(w,h)
+    edit,labels=connected_object_mask(base,manifest,(gw,gh))
+    target=folder/"object-mask.png"
+    require(cv2.imwrite(str(target),edit.astype(np.uint8)*255),"CANVAS_OBJECT_MASK_ENCODE")
+    scale,px,py=fit_grid(w,h,gw,gh)
+    T=np.array([[scale,0.,px+(scale-1)/2],[0.,scale,py+(scale-1)/2]],np.float64)
+    native=cv2.warpAffine(edit.astype(np.uint8)*255,T,(gw,gh),flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=255)
+    ref=folder/"object-mask-reference.png"
+    require(cv2.imwrite(str(ref),native),"CANVAS_OBJECT_REFERENCE_ENCODE")
+    return {"policy":OBJECT_POLICY,"mask_sha256":sha(target),"reference_sha256":sha(ref),"reference_bytes":ref.stat().st_size,"base_fraction":float(base.mean()),"edit_fraction":float(edit.mean()),"labels":labels,"width":w,"height":h}
+
 def verify_alignment(source,donor,missing):
     # Compare real architectural texture only, not the gray boundary or invented fill.
     h,w=source.shape[:2]
@@ -289,7 +336,16 @@ def complete(master,donor,plan,out,progress=None):
         require(len(f.pages)==1 and f.pages[0].dtype==np.uint16 and f.pages[0].photometric.name=="RGB","invalid_master_TIFF")
         require(f.pages[0].shape==(plan["height"],plan["width"],3) and plan["width"]*plan["height"]<=50_000_000,"invalid_master_dimensions")
         rgb=f.pages[0].asarray()
-    h,w=rgb.shape[:2];missing=mask_from_proof(rgb,plan)
+    h,w=rgb.shape[:2];base=mask_from_proof(rgb,plan);missing=base
+    receipt=None
+    if plan.get("object_policy")==OBJECT_POLICY:
+        receipt=plan.get("object_mask_receipt")
+        mask_path=Path(plan.get("object_mask_path",""))
+        require(isinstance(receipt,dict) and receipt.get("policy")==OBJECT_POLICY and mask_path.is_file() and sha(mask_path)==receipt.get("mask_sha256"),"CANVAS_OBJECT_MASK_INTEGRITY")
+        mask=cv2.imread(str(mask_path),cv2.IMREAD_GRAYSCALE)
+        require(mask is not None and mask.shape==(h,w) and np.all((mask==0)|(mask==255)),"CANVAS_OBJECT_MASK_INVALID")
+        missing=mask>0;del mask
+        require(np.all(missing[base]) and abs(float(missing.mean())-receipt["edit_fraction"])<1e-8 and float((missing&~base).mean())<=.32 and float(missing.mean())<=.72,"CANVAS_OBJECT_MASK_COVERAGE")
     donor_hash=sha(donor)
     d=cv2.imread(str(donor),cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
     require(d is not None and d.ndim==3 and min(d.shape[:2])>=512 and max(d.shape[:2])<=6400 and d.shape[0]*d.shape[1]<=18_000_000,"invalid_generated_donor")
@@ -374,7 +430,8 @@ def complete(master,donor,plan,out,progress=None):
     # Full-resolution output: exact original TIFF sample values outside mask.
     result=rgb.copy()
     # Only a one-pixel halo is needed for measured crossing pairs.
-    halo=1
+    feather=max(3,min(12,round(max(w,h)/600))) if receipt else 0
+    halo=max(1,feather+2)
     max_edge_adjustment=float(np.max(np.abs(offsets)))
     seam_before=[];seam_after=[]
     for y in range(0,h,128):
@@ -395,7 +452,17 @@ def complete(master,donor,plan,out,progress=None):
         pix=display[y-lo:end-lo]/255.
         if kind=="CAMERA_RAW":pix=np.clip(pix**2.2*white/.96,0,1)
         vals=np.uint16(np.rint(pix*65535))
-        result[y:end][m]=vals[m]
+        if receipt and feather:
+            # Feather only inside the semantic edit region, in linear TIFF values.
+            # The geometric seed is always fully generated, never blended with gray.
+            dist_edit=cv2.distanceTransform(mask_halo.astype(np.uint8),cv2.DIST_L2,5)[y-lo:end-lo]
+            alpha=np.clip(dist_edit/feather,0,1)
+            alpha=alpha*alpha*(3-2*alpha)
+            alpha[base[y:end]]=1.
+            a=alpha[m,None]
+            result[y:end][m]=np.uint16(np.rint(vals[m].astype(np.float32)*a+rgb[y:end][m].astype(np.float32)*(1-a)))
+        else:
+            result[y:end][m]=vals[m]
         # Evaluate the quantized output that is actually stored, rather than
         # only the floating-point compositor. Halo pairs are counted once.
         display[y-lo:end-lo]=display8(result[y:end],kind,white).astype(np.float32)
@@ -424,13 +491,14 @@ def complete(master,donor,plan,out,progress=None):
     for y in range(0,h,128):
         m=missing[y:y+128];a=rgb[y:y+128];b=result[y:y+128]
         protected_hash.update(a[~m].tobytes());result_hash.update(b[~m].tobytes())
-        changed+=int(np.count_nonzero(np.any(a[m]!=b[m],axis=1)))
-        remaining+=int(np.count_nonzero(np.all(b[m]==GRAY,axis=1)))
+        seed=base[y:y+128]
+        changed+=int(np.count_nonzero(np.any(a[seed]!=b[seed],axis=1)))
+        remaining+=int(np.count_nonzero(np.all(b[seed]==GRAY,axis=1)))
     require(protected_hash.digest()==result_hash.digest(),"protected_pixels_changed")
-    require(changed>=.995*np.count_nonzero(missing) and remaining<=.005*np.count_nonzero(missing),"unfilled_canvas_remaining")
+    require(changed>=.995*np.count_nonzero(base) and remaining<=.005*np.count_nonzero(base),"unfilled_canvas_remaining")
     report("output_encoding",90)
     target=out/"filled16.tif"
-    tifffile.imwrite(target,result,photometric="rgb",bigtiff=True,metadata={"description":"AI-generated missing canvas only; technical master pixels unchanged"})
+    tifffile.imwrite(target,result,photometric="rgb",bigtiff=True,metadata={"description":"AI canvas restoration; original TIFF unchanged; pixels outside verified edit mask unchanged"})
     # Read-back protected samples from the actual written TIFF.
     with tifffile.TiffFile(target) as f:
         actual=f.pages[0].asarray()
@@ -444,7 +512,8 @@ def complete(master,donor,plan,out,progress=None):
         "donor_sha256":donor_hash,"normalized_donor_sha256":sha(normalized),"original_source_sha256":plan["original_source_sha256"],
         "width":w,"height":h,"bit_depth":16,"generated_fraction":float(missing.mean()),
         "protected_pixels_unchanged":True,"protected_sha256":protected_hash.hexdigest(),
-        "geometry_transform":"IDENTITY","HDR_applied":False,"generation_scope":"MISSING_CANVAS_ONLY",
+        "geometry_transform":"IDENTITY","HDR_applied":False,"generation_scope":"OBJECT_AWARE_CANVAS" if receipt else "MISSING_CANVAS_ONLY",
+        **({"object_policy":OBJECT_POLICY,"object_mask_sha256":receipt["mask_sha256"],"base_fraction":float(base.mean()),"edited_fraction":float(missing.mean()),"object_labels":receipt["labels"],"base_coverage":True} if receipt else {}),
         "alignment":alignment,"seam_overlap_qa":seam_qa,"boundary_overlap_median_rgb_difference":before,
         "resolution_policy":ASPECT_POLICY,"donor_grid_policy":policy,"reference_grid_fit":list(fit_grid(w,h,gw,gh)),"expected_provider_grid":list(native_grid(w,h)[1]),"generated_signal_native_dimensions":[dw,dh],"generated_signal_resampled":(dw,dh)!=(w,h),
         "output_sha256":sha(target),"output_bytes":target.stat().st_size,
