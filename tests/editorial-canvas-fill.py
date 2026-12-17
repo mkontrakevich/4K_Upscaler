@@ -9,7 +9,7 @@ import numpy as np
 import tifffile
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"scripts"))
-from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,prepare_reference,native_grid,fit_grid,donor_sampling_maps,ASPECT_POLICY,refine_generated_boundary,compose_generated_boundary_v3,boundary_gradient_errors,SEAM_POLICY_V3,SEAM_POLICY_SMOOTH,connected_object_mask,prepare_object_mask,OBJECT_POLICY
+from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,prepare_reference,native_grid,fit_grid,donor_sampling_maps,ASPECT_POLICY,refine_generated_boundary,compose_generated_boundary_v3,boundary_gradient_errors,SEAM_POLICY_V3,SEAM_POLICY_SMOOTH,connected_object_mask,prepare_object_mask,OBJECT_POLICY,SEAM_OBJECT_V2,seed_transition,continuous_tone_field,repair_seed_trace
 rng=np.random.default_rng(42)
 w,h=960,640
 donor=np.full((h,w,3),[125,151,179],np.uint8)
@@ -48,18 +48,20 @@ with tempfile.TemporaryDirectory() as tmp:
     scale,px,py=fit_grid(w,h,gw,gh)
     points=[[float(((x+.5)*scale+px)/gw),float(((y+.5)*scale+py)/gh)] for x,y in [(350,10),(580,10),(580,130),(350,130)]]
     manifest={"policy":OBJECT_POLICY,"master_sha256":plan["master_sha256"],"confidence":.95,"objects":[{"label":"crossing surface","confidence":.95,"polygon":points}]}
-    receipt=prepare_object_mask(master,plan,manifest,objdir)
+    receipt=prepare_object_mask(master,{**plan,"seam_policy":SEAM_OBJECT_V2},manifest,objdir)
     edit=cv2.imread(str(objdir/"object-mask.png"),cv2.IMREAD_GRAYSCALE)>0
-    assert np.all(edit[missing]) and np.any(edit&~missing)
+    core,collar,feather=seed_transition(missing)
+    assert np.all(edit[collar]) and np.any(edit&~missing) and np.all(edit[core])
     modified=donor.copy()
     modified[70:100,430:500]=np.uint8(np.clip(modified[70:100,430:500].astype(np.int16)+8,0,255))
     object_donor=root/"object-donor.png";assert cv2.imwrite(str(object_donor),modified[:,:,::-1])
-    object_proof=complete(master,object_donor,{**plan,"object_policy":OBJECT_POLICY,"object_mask_receipt":receipt,"object_mask_path":str(objdir/"object-mask.png")},root/"object-result")
+    object_proof=complete(master,object_donor,{**plan,"object_policy":OBJECT_POLICY,"seam_policy":SEAM_OBJECT_V2,"object_mask_receipt":receipt,"object_mask_path":str(objdir/"object-mask.png")},root/"object-result")
     object_result=tifffile.imread(root/"object-result/filled16.tif")
     assert object_proof["generation_scope"]=="OBJECT_AWARE_CANVAS" and object_proof["base_coverage"]
     assert np.array_equal(object_result[~edit],rgb[~edit])
     assert np.any(object_result[edit&~missing]!=rgb[edit&~missing])
     assert object_proof["object_mask_sha256"]==receipt["mask_sha256"]
+    assert object_proof["seam_policy"]==SEAM_OBJECT_V2 and object_proof["seam_overlap_qa"]["seed_collar"]
     assert sha(master)==plan["master_sha256"]
     try:preflight(master,{**plan,"background_fraction":.01})
     except FillHold:pass
@@ -173,3 +175,22 @@ edit_large,_=connected_object_mask(base,large,(100,100))
 assert float((edit_large&~base).mean())>.32 and float(edit_large.mean())<.90
 assert np.all(edit_large[base]) and not edit_large[95,95]
 print("OBJECT_AWARE_LARGE_CONNECTED_SURFACE_PASS")
+
+# Old outline and tone discontinuity fixtures use the production functions.
+sky=np.full((160,240,3),[12,15,20],np.float32)
+seed=np.zeros(sky.shape[:2],bool);seed[:,:45]=True
+core,collar,feather=seed_transition(seed)
+assert np.all(collar[core]) and np.all(core[seed]) and feather>=8
+trace=sky.copy();trace[:,44:46]+=30
+fixed,n=repair_seed_trace(trace.copy(),seed,12)
+assert n>0 and np.max(np.abs(fixed[:,44:46]-sky[:,44:46]))<8
+assert np.array_equal(fixed[:,70:],sky[:,70:])
+struct=sky.copy();struct[:,45:]+=100
+fixed,n=repair_seed_trace(struct.copy(),seed,12)
+assert np.array_equal(fixed,struct) and n==0
+donor=sky+18
+valid=~core
+field=continuous_tone_field(sky,donor,valid)
+assert np.max(np.abs(field+18))<.01
+assert np.max(np.abs(np.diff(field,axis=1)))<.01
+print("OBJECT_AWARE_SEAM_V2_CORE_TONE_TRACE_PASS")

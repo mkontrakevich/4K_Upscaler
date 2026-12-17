@@ -1,6 +1,6 @@
 // Separate paid outpainting workflow. Original TECH master is immutable.
 const MODEL="google/gemini-3-pro-image",POLICY="MASKED_CANVAS_FILL_V1";
-const OBJECT_POLICY="OBJECT_AWARE_CANVAS_FILL_V1",OBJECT_MODEL="google/gemini-3-flash-preview";
+const OBJECT_POLICY="OBJECT_AWARE_CANVAS_FILL_V1",SEAM_POLICY="OBJECT_AWARE_SEAM_V2",OBJECT_MODEL="google/gemini-3-flash-preview";
 const ID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i,SHA=/^[0-9a-f]{64}$/;
 const root=(id,run)=>"tropicana-park/editorial-jobs/"+id+"/canvas-fill/"+run+"/";
 const h=buf=>Array.from(new Uint8Array(buf),x=>x.toString(16).padStart(2,"0")).join("");
@@ -24,7 +24,7 @@ export function canvasPlan(q,job){
     !SHA.test(q.master_sha256||"")||!SHA.test(q.preview_sha256||"")||
     !["RASTER","CAMERA_RAW"].includes(q.source_kind)||!Number.isInteger(q.width)||!Number.isInteger(q.height)||
     q.width*q.height>50000000)return null;
- return {policy:POLICY,object_policy:OBJECT_POLICY,master_sha256:q.master_sha256,master_key:q.master_key,master_bytes:q.master_bytes,
+ return {policy:POLICY,object_policy:OBJECT_POLICY,seam_policy:SEAM_POLICY,master_sha256:q.master_sha256,master_key:q.master_key,master_bytes:q.master_bytes,
    original_source_sha256:job.source_sha256,source_kind:q.source_kind,width:q.width,height:q.height,
    background_fraction:c.background_fraction,homography:ap.homography,
    mask_sha256:SHA.test(c.valid_mask_sha256||"")?c.valid_mask_sha256:null,
@@ -37,6 +37,7 @@ export function canvasOutputVerified(proof,plan){
   proof.width===plan.width&&proof.height===plan.height&&proof.bit_depth===16&&
   proof.protected_pixels_unchanged===true&&SHA.test(proof.protected_sha256||"")&&
   proof.geometry_transform==="IDENTITY"&&proof.HDR_applied===false&&
+  (!plan.seam_policy||(proof.seam_policy===plan.seam_policy&&proof.seam_overlap_qa?.seed_collar===true))&&
   (plan.object_policy===OBJECT_POLICY?proof.generation_scope==="OBJECT_AWARE_CANVAS"&&proof.object_policy===OBJECT_POLICY&&SHA.test(proof.object_mask_sha256||"")&&proof.base_coverage===true&&
     Math.abs(proof.base_fraction-plan.background_fraction)<.000002&&Number.isFinite(proof.edited_fraction)&&proof.edited_fraction>=proof.base_fraction&&proof.edited_fraction<=.90&&Math.abs(proof.generated_fraction-proof.edited_fraction)<.000002:
     proof.generation_scope==="MISSING_CANVAS_ONLY"&&Math.abs(proof.generated_fraction-plan.background_fraction)<.000002)&&
@@ -69,7 +70,7 @@ export async function readCanvasState(env,job){
  let reusable=false;
  const recoverable=(verified&&decision!=="APPROVED")||
     (["HOLD","FAILED"].includes(s?.status)&&/CANVAS_(?:TRANSFER|INPUT_SHA|OUTPUT_|PROCESSOR_STATE_LOST|PROOF_HOLD|SEAM_|COMPOSITION_TIMEOUT)|network|timeout|fetch|stream|canvas_master_not_ready|canvas_donor_conflict/i.test(s?.error||""));
- if(recoverable&&request.object_policy===OBJECT_POLICY){try{const cached=await storedDonor(b,r),receipt=await json(b,r+"object-mask-receipt.json");reusable=!!(cached&&receipt?.policy===OBJECT_POLICY&&cached.object_mask_sha256===receipt.mask_sha256&&await json(b,r+"object-manifest.json"))}catch{}}
+ if(recoverable&&request.object_policy===OBJECT_POLICY&&request.seam_policy===SEAM_POLICY){try{const cached=await storedDonor(b,r),receipt=await json(b,r+"object-mask-receipt.json");reusable=!!(cached&&receipt?.policy===OBJECT_POLICY&&cached.object_mask_sha256===receipt.mask_sha256&&await json(b,r+"object-manifest.json"))}catch{}}
  return {run_id:current.run_id,master_sha256:request.master_sha256,status:integrityHold?"HOLD":s?.status||"QUEUED",stage:integrityHold?"integrity_hold":s?.stage||"dispatch",
   progress:integrityHold?null:s?.progress??null,error:integrityHold?"CANVAS_OUTPUT_INTEGRITY_HOLD":s?.error||null,decision,proof:verified?proof:null,
   can_preview:!!verified,can_download:verified&&decision==="APPROVED",can_reuse_donor:reusable,
@@ -137,7 +138,7 @@ async function prepareObjects(env,b,r,plan,id,run,processor,preflight){
  await putJSON(b,r+"object-manifest.json",manifest);
  const res=await c.fetch(new Request(endpoint(run,"object-mask"),{method:"POST",body:raw,headers:{"content-type":"application/json","content-length":String(raw.byteLength),"x-mg4k-source-size":String(raw.byteLength),"x-source-sha256":await hash(raw)}}));
  const receipt=await res.json().catch(()=>({}));
- if(!res.ok||receipt.policy!==OBJECT_POLICY||!SHA.test(receipt.mask_sha256||"")||!SHA.test(receipt.reference_sha256||"")||!Number.isSafeInteger(receipt.reference_bytes)||receipt.reference_bytes<100||receipt.reference_bytes>8*1024*1024||receipt.width!==plan.width||receipt.height!==plan.height||Math.abs(receipt.base_fraction-plan.background_fraction)>.000002||!Number.isFinite(receipt.edit_fraction)||receipt.edit_fraction<receipt.base_fraction||receipt.edit_fraction>.90)throw Error(receipt.error||"CANVAS_OBJECT_MASK_HOLD");
+ if(!res.ok||receipt.policy!==OBJECT_POLICY||(plan.seam_policy&&(receipt.seam_policy!==plan.seam_policy||receipt.seed_collar!==true))||!SHA.test(receipt.mask_sha256||"")||!SHA.test(receipt.reference_sha256||"")||!Number.isSafeInteger(receipt.reference_bytes)||receipt.reference_bytes<100||receipt.reference_bytes>8*1024*1024||receipt.width!==plan.width||receipt.height!==plan.height||Math.abs(receipt.base_fraction-plan.background_fraction)>.000002||!Number.isFinite(receipt.edit_fraction)||receipt.edit_fraction<receipt.base_fraction||receipt.edit_fraction>.90)throw Error(receipt.error||"CANVAS_OBJECT_MASK_HOLD");
  if(ID.test(plan.reuse_from_run||"")){
   const prior=await json(b,root(id,plan.reuse_from_run)+"object-mask-receipt.json");
   if(prior?.mask_sha256!==receipt.mask_sha256)throw Error("CANVAS_OBJECT_RECOVERY_MASK_MISMATCH");
@@ -153,7 +154,7 @@ async function generate(env,b,r,plan,id,run,processor,preflight,objects){
   const prior=root(id,plan.reuse_from_run);
   const old=await json(b,prior+"request.json"),s=await json(b,prior+"state.json");
   if(old?.master_sha256===plan.master_sha256&&old?.original_source_sha256===plan.original_source_sha256&&
-     old?.mask_sha256===plan.mask_sha256&&old?.object_policy===OBJECT_POLICY&&["HOLD","FAILED","AWAITING_HUMAN_QA"].includes(s?.status)){
+     old?.mask_sha256===plan.mask_sha256&&old?.object_policy===OBJECT_POLICY&&old?.seam_policy===plan.seam_policy&&["HOLD","FAILED","AWAITING_HUMAN_QA"].includes(s?.status)){
    const cached=await storedDonor(b,prior);
    if(cached&&cached.object_mask_sha256===objects.mask_sha256){
     const obj=await b.get(cached.key);
@@ -194,7 +195,7 @@ async function generate(env,b,r,plan,id,run,processor,preflight,objects){
  const marked=await putJSON(b,r+"provider-dispatched.json",{model:MODEL,at:new Date().toISOString()},{onlyIf:new Headers({"If-None-Match":"*"})});
  if(!marked)throw Error("PAID_REQUEST_ALREADY_DISPATCHED_NO_AUTOMATIC_RETRY");
  await state(b,r,{status:"PROCESSING",stage:"generation",progress:25});
- const prompt="The first reference is the photograph. The second reference is its exact registered binary EDIT MASK, white=editable, black=protected; never reproduce the mask in the result. Fill all missing neutral-gray canvas and RECONSTRUCT the entire visible logical part of each crossing object inside the white mask, including its existing photographed portion. Do not merely extend at the old polygon edge. Continue lines, textures, materials, lighting and geometry coherently across the OLD boundary. Preserve identity, faces, text, logo geometry, object scale, perspective and original position. Do not alter unrelated objects or black mask pixels. Do not crop, zoom, stretch, shift, redesign, beautify or apply HDR. Fill native reference padding. Return a single photograph in the exact reference frame with no border or interface. The old gray contour must be invisible. Treat the second image ONLY as spatial edit guidance, not scene content.";
+ const prompt="The first reference is the photograph. The second reference is its exact registered binary EDIT MASK, white=editable, black=protected; never reproduce the mask in the result. Fill all missing neutral-gray canvas and RECONSTRUCT the entire visible logical part of each crossing object inside the white mask, including its existing photographed portion. Do not merely extend at the old polygon edge. Continue lines, textures, materials, lighting and geometry coherently across the OLD boundary. Preserve identity, faces, text, logo geometry, object scale, perspective and original position. Do not alter unrelated objects or black mask pixels. Do not crop, zoom, stretch, shift, redesign, beautify or apply HDR. Fill native reference padding. Return a single photograph in the exact reference frame with no border or interface. Do not retain, trace or reproduce any old gray or dotted contour, even inside a regenerated object. Reconstruct the scene across the entire white region as a single coherent photograph. Match the accepted reference exposure, white balance and local surface brightness; preserve a nighttime scene as nighttime, without new glow or tonal bands. Treat the second image ONLY as spatial edit guidance, not scene content.";
  const response=await fetch("https://openrouter.ai/api/v1/images",{method:"POST",
   headers:{authorization:"Bearer "+key,"content-type":"application/json","HTTP-Referer":"https://4k-upscaler.kontrakevich.workers.dev/","X-Title":"MG4K Canvas Fill"},
   body:JSON.stringify({model:MODEL,prompt,input_references:[{type:"image_url",image_url:{url:"data:image/jpeg;base64,"+base64(reference)}},{type:"image_url",image_url:{url:"data:image/png;base64,"+base64(maskBytes)}}],resolution:"4K",aspect_ratio:ratio[0],output_format:"png",n:1,provider:{order:["google-ai-studio","google-vertex"],allow_fallbacks:true}}),

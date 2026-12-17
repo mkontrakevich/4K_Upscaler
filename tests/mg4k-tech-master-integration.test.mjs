@@ -35,7 +35,7 @@ test("TECH MASTER remains a non-generative QA-gated stage",()=>{
   ]) assert.ok(tech.includes(token),token);
   assert.match(tech,/<button[^>]*id="intake-approve"[^>]*disabled[^>]*>Утвердить геометрию<\/button>/);
   assert.ok(tech.includes('if(decision==="APPROVED"&&!reviewChecksPass())'));
-  assert.ok(tech.includes("Утверждённый TIFF сохранён и принят выбранным контуром. Генерация не запускалась."));
+  assert.ok(tech.includes("Финальный TIFF передан в MG4K."));
 });
 
 test("MG4K handoff cannot bypass Tech Master approval and provenance",()=>{
@@ -229,7 +229,8 @@ test("portrait lock routes complete source to non-generative processor and requi
  assert.match(target,/data\.can_canvas_fill\)return \{kind:"next-canvas"/);
  assert.match(target,/data\.can_handoff\)return \{kind:"next-handoff"/);
  const action=tech.slice(tech.indexOf("async function simpleReviewAction("),tech.indexOf("function renderStageRecovery("));
- assert.ok(action.includes('return target.kind==="next-canvas"?launchCanvasFill():intakeHandoff()'));
+ assert.ok(action.includes('if(target.kind==="next-canvas")return launchCanvasFill()'));
+ assert.ok(action.includes('if(target.kind==="next-handoff"){if(accept)return intakeHandoff()'));
  assert.ok(worker.includes('PORTRAIT_TECH_GEOMETRY_HOLD'));
  assert.ok(editorial.includes('technical_geometry_unchanged:a.q.qa_checks?.GEOMETRY_UNCHANGED==="PASS"'));
  });
