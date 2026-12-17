@@ -1603,3 +1603,35 @@ test("timeout recovery resumes the same job once and preserves accepted photomet
  assert.equal(await h.r2.get(root+"technical/decision.json"),null);
  assert.equal(await h.r2.get(root+"rework/revision.json"),null);
 });
+
+
+test("geometry acceptance dispatches exactly one authorized canvas job without a second action",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ const root="tropicana-park/editorial-jobs/"+job.job_id+"/",k=root+"technical/qa.json";
+ const q=await (await h.r2.get(k)).json();
+ q.auto_geometry_analysis={status:"OBSERVATION_ONLY",scene:{intent:"ANGLE"},verticals:{status:"HOLD",median_tilt_deg:2.3602}};
+ q.geometry="AUTO_VERTICAL_PERSPECTIVE_CORRECTION";
+ q.qa_checks.GEOMETRY_UNCHANGED="NOT_APPLICABLE";q.qa_checks.GEOMETRY_TRANSFORM_EVIDENCED="PASS";q.qa_checks.AUTO_VERTICAL_PERSPECTIVE_CORRECTED="PASS";
+ q.auto_vertical_perspective_correction={...q.auto_vertical_perspective_correction,status:"APPLIED",geometry_transform:"AUTO_VERTICAL_PERSPECTIVE_CORRECTION",
+   homography:[[.8,.1,10],[0,.8,20],[0,0,1]],crop_area_fraction:0,invalid_border_fraction:.2,max_corner_drift_fraction:.11,vertical_residual_after_deg:.05,changed_mean_absolute_fraction:.09,
+   operations:[{op:"AUTO_VERTICAL_PERSPECTIVE"}],canvas_policy_version:3,canvas_review:{status:"BACKGROUND_FILLED",source_extent_preserved:true,source_crop_fraction:0,valid_mask_sha256:"d".repeat(64),blank_pixels_excluded_from_geometry_QA:true,generative_fill:false,background_fraction:.2,background_rgb16:[32768,32768,32768],projected_source_corners_norm:[[.01,.01],[.99,.1],[.85,.99],[.05,.9]]}};
+ await h.r2.put(k,JSON.stringify(q),{httpMetadata:{contentType:"application/json"}});
+ const launches=[];h.env.TROPICANA_TECH_WORKFLOW={async create(x){launches.push(x)}};h.env.OPENROUTER_API_KEY="test-key-never-used";
+
+ const ep="/api/editorial/job/decision?job="+job.job_id;
+ const body={decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS,auto_canvas_paid_confirmed:true};
+ const approved=await h.call(ep,"POST",body);assert.equal(approved.status,200);
+ const result=await approved.json();assert.equal(result.canvas_start.status,"QUEUED");
+ assert.equal(launches.length,1);assert.equal(launches[0].params.canvas_fill_run_id,result.canvas_start.run_id);
+ assert.equal((await h.call(ep,"POST",body)).status,200);
+ const st=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
+ assert.equal(st.canvas_fill.status,"QUEUED");assert.equal(launches.length,1);
+});
+
+
+test("geometry acceptance without a canvas does not invoke generation",async()=>{
+ const h=harness(),job=await intake(h),sha=await tech(h,job);
+ const launches=[];h.env.TROPICANA_TECH_WORKFLOW={async create(x){launches.push(x)}};h.env.OPENROUTER_API_KEY="test-key-never-used";
+ const response=await h.call("/api/editorial/job/decision?job="+job.job_id,"POST",{decision:"APPROVED",master_sha256:sha,checks:QA_CHECKS,auto_canvas_paid_confirmed:true});
+ assert.equal(response.status,200);assert.equal(launches.length,0);
+});

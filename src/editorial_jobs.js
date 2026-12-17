@@ -864,6 +864,35 @@ export async function verifyEditorialArtisticInput(env,id,bearer,bytes){
     technical_geometry:a.q.geometry||null,technical_geometry_unchanged:a.q.qa_checks?.GEOMETRY_UNCHANGED==="PASS"};
 }
 
+// The same conditional R2 lock protects manual retries and the one automatic
+// generation authorized by an explicit geometry acceptance.
+async function dispatchCanvasFill(env,id,job,a,input){
+    const plan=canvasPlan(a.q,job);
+    if(!plan||(!a.approved&&!a.canvasWarning)||measuredGeometryHold(a.q)&&!a.canvasWarning&&!a.d?.operator_geometry_override)return json({error:"approved_canvas_master_required"},409);
+    const reuse=input?.reuse_donor===true;
+    if(input?.master_sha256!==plan.master_sha256||(!reuse&&input?.paid_confirmed!==true))return json({error:"explicit_paid_canvas_confirmation_required"},422);
+    if(reuse&&!a.canvas?.can_reuse_donor)return json({error:"canvas_recovery_donor_unavailable"},409);
+    if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"canvas_workflow_missing"},503);
+    if(!reuse&&!env.OPENROUTER_API_KEY)return json({error:"canvas_provider_key_missing"},503);
+    if(a.canvas&&!(reuse?a.canvas.can_reuse_donor:a.canvas.can_retry))return json({error:"canvas_attempt_exists",canvas_fill:a.canvas},409);
+    const base=key(id,"canvas-fill/"),run=crypto.randomUUID(),r=base+run+"/";
+    const current=await env.TROPICANA_EDITORIAL_R2.get(base+"current.json");
+    if((!!current)!==!!a.canvas)return json({error:"canvas_state_conflict"},409);
+    if(current){const existing=await current.json();if(existing.run_id!==a.canvas.run_id)return json({error:"canvas_state_changed"},409)}
+    await env.TROPICANA_EDITORIAL_R2.put(r+"request.json",JSON.stringify({...plan,run_id:run,paid_confirmed:!reuse,...(a.canvasWarning?{geometry_warning:"FRONTAL_AXES_UNCONFIRMED"}:{}),...(reuse?{reuse_from_run:a.canvas.run_id}:{}),at:new Date().toISOString()}),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
+    const lock=await env.TROPICANA_EDITORIAL_R2.put(base+"current.json",JSON.stringify({run_id:run,master_sha256:plan.master_sha256}),{
+      onlyIf:current?{etagMatches:current.etag}:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
+    if(!lock)return json({error:"canvas_attempt_race_conflict"},409);
+    await env.TROPICANA_EDITORIAL_R2.put(r+"state.json",JSON.stringify({status:"QUEUED",stage:"dispatch",progress:0}),{httpMetadata:{contentType:"application/json"}});
+    try{
+      await env.TROPICANA_TECH_WORKFLOW.create({id:run,params:{job_id:id,canvas_fill_run_id:run}});
+    }catch(error){
+      // Dispatch can be ambiguous. Do not retry paid calls automatically.
+      await env.TROPICANA_EDITORIAL_R2.put(r+"state.json",JSON.stringify({status:"HOLD",stage:"dispatch_hold",error:"WORKFLOW_DISPATCH_NOT_CONFIRMED"}),{httpMetadata:{contentType:"application/json"}});
+      return json({error:"canvas_workflow_dispatch_not_confirmed",run_id:run},503);
+    }
+    return json({ok:true,status:"QUEUED",run_id:run},202);
+}
 export async function editorialJobApi(request,env,url,authorizeSession) {
   let path=url.pathname;const method=request.method.toUpperCase();
   const id=url.searchParams.get("job")||"";
@@ -893,31 +922,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
   }
   if(path==="/api/editorial/job/canvas-fill"&&method==="POST"){
     let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    const plan=canvasPlan(a.q,job);
-    if(!plan||(!a.approved&&!a.canvasWarning)||measuredGeometryHold(a.q)&&!a.canvasWarning&&!a.d?.operator_geometry_override)return json({error:"approved_canvas_master_required"},409);
-    const reuse=input?.reuse_donor===true;
-    if(input?.master_sha256!==plan.master_sha256||(!reuse&&input?.paid_confirmed!==true))return json({error:"explicit_paid_canvas_confirmation_required"},422);
-    if(reuse&&!a.canvas?.can_reuse_donor)return json({error:"canvas_recovery_donor_unavailable"},409);
-    if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"canvas_workflow_missing"},503);
-    if(!reuse&&!env.OPENROUTER_API_KEY)return json({error:"canvas_provider_key_missing"},503);
-    if(a.canvas&&!(reuse?a.canvas.can_reuse_donor:a.canvas.can_retry))return json({error:"canvas_attempt_exists",canvas_fill:a.canvas},409);
-    const base=key(id,"canvas-fill/"),run=crypto.randomUUID(),r=base+run+"/";
-    const current=await env.TROPICANA_EDITORIAL_R2.get(base+"current.json");
-    if((!!current)!==!!a.canvas)return json({error:"canvas_state_conflict"},409);
-    if(current){const existing=await current.json();if(existing.run_id!==a.canvas.run_id)return json({error:"canvas_state_changed"},409)}
-    await env.TROPICANA_EDITORIAL_R2.put(r+"request.json",JSON.stringify({...plan,run_id:run,paid_confirmed:!reuse,...(a.canvasWarning?{geometry_warning:"FRONTAL_AXES_UNCONFIRMED"}:{}),...(reuse?{reuse_from_run:a.canvas.run_id}:{}),at:new Date().toISOString()}),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
-    const lock=await env.TROPICANA_EDITORIAL_R2.put(base+"current.json",JSON.stringify({run_id:run,master_sha256:plan.master_sha256}),{
-      onlyIf:current?{etagMatches:current.etag}:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
-    if(!lock)return json({error:"canvas_attempt_race_conflict"},409);
-    await env.TROPICANA_EDITORIAL_R2.put(r+"state.json",JSON.stringify({status:"QUEUED",stage:"dispatch",progress:0}),{httpMetadata:{contentType:"application/json"}});
-    try{
-      await env.TROPICANA_TECH_WORKFLOW.create({id:run,params:{job_id:id,canvas_fill_run_id:run}});
-    }catch(error){
-      // Dispatch can be ambiguous. Do not retry paid calls automatically.
-      await env.TROPICANA_EDITORIAL_R2.put(r+"state.json",JSON.stringify({status:"HOLD",stage:"dispatch_hold",error:"WORKFLOW_DISPATCH_NOT_CONFIRMED"}),{httpMetadata:{contentType:"application/json"}});
-      return json({error:"canvas_workflow_dispatch_not_confirmed",run_id:run},503);
-    }
-    return json({ok:true,status:"QUEUED",run_id:run},202);
+    return dispatchCanvasFill(env,id,job,a,input);
   }
   if(path==="/api/editorial/job/canvas-decision"&&method==="POST"){
     let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
@@ -1585,6 +1590,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     const d={schema:1,job_id:id,decision:input.decision,source_sha256:job.source_sha256,
       master_sha256:a.q.master_sha256,at:new Date().toISOString(),owner_session_id:owner.session.id,
       visual_qa_checks:input.decision==="APPROVED"?input.checks:null,
+      auto_canvas_paid_confirmed:input.decision==="APPROVED"&&input.auto_canvas_paid_confirmed===true,
       operator_geometry_override:geometryOverride?{decision:"USER_ACCEPTED",automatic_verdict:"HOLD",reason:geometryHoldReason(a.q),preview_sha256:a.q.preview_sha256}:null,
       categories:input.decision==="REWORK_REQUESTED"?categories:null,
       note:input.decision==="REWORK_REQUESTED"?input.note.trim():null,
@@ -1594,6 +1600,17 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}
     });
     if(!result)return json({error:"decision_race_retry_status"},409);
+    // Only the newly recorded, explicitly authorized decision can dispatch
+    // an automatic generation. Status reads, reloads and duplicate decisions
+    // never initiate paid work. No missing canvas means no provider call.
+    if(d.auto_canvas_paid_confirmed&&canvasPlan(a.q,job)){
+      let canvas_start;
+      try{
+        const response=await dispatchCanvasFill(env,id,job,{...a,d,approved:true},{master_sha256:d.master_sha256,paid_confirmed:true});
+        canvas_start={...(await response.json()),http_status:response.status};
+      }catch(error){canvas_start={ok:false,error:"canvas_auto_dispatch_failed",http_status:503};}
+      return json({ok:true,decision:d.decision,at:d.at,job_id:id,canvas_start});
+    }
     return json({ok:true,decision:d.decision,at:d.at,job_id:id});
   }
 

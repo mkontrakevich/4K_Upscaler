@@ -1576,7 +1576,8 @@ async function acceptCanvasWarning(){
 async function launchCanvasFill(forcePaid=false){
  if(canvasFillBusy||!intakeId||!intakeState?.can_canvas_fill)return;
  const reuse=!forcePaid&&intakeState.canvas_fill?.can_reuse_donor===true;
- if(!confirm(reuse?"Повторить сборку из сохранённого результата без нового запроса к генератору?":"Запустить анализ объектов и одну платную генерацию Nano Banana Pro? Исходный TIFF не изменяется."))return;
+ // The explicit environment/retry button is itself the authorization; no browser confirmation.
+ // It is never invoked by a status refresh.
  const id=intakeId;canvasFillBusy=true;showProgressDispatch("Запуск заполнения окружения");updateIntakeActions();
  try{
   const r=await fetch(base+"/job/canvas-fill?job="+encodeURIComponent(id),{method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify({paid_confirmed:!reuse,reuse_donor:reuse,master_sha256:intakeState.technical_qa.master_sha256})});
@@ -2464,7 +2465,7 @@ function renderSimpleReview(data){
  if(!target){panel.dataset.identity="";e("simple-stage-notice").textContent="";return;}
  const identity=data.job_id+":"+target.kind+":"+target.label;
  if(panel.dataset.identity!==identity){panel.dataset.identity=identity;e("simple-stage-notice").textContent="";}
- e("simple-stage-name").textContent=target.label;
+ e("simple-stage-name").textContent=target.kind==="master"&&target.accept&&data.canvas_fill_available===true?target.label+" · далее анализ объектов и одна платная генерация":((target.kind==="next-canvas"||target.kind==="canvas-retry")&&!data.canvas_fill?.can_reuse_donor?target.label+" · анализ объектов и одна платная генерация":target.label);
  e("simple-accept").textContent=target.kind==="canvas-retry"?(data.canvas_fill?.can_reuse_donor?"Восстановить окружение":"Повторить построение окружения"):target.kind==="geometry-hold"?"Продолжить с предупреждением":target.kind==="resume"?"Продолжить обработку":target.kind==="recheck"?"Проверить и продолжить":target.kind==="next-canvas"?(data.canvas_fill?.can_reuse_donor?"Восстановить окружение":"Построить окружение"):target.kind==="next-handoff"?"Сохранить и передать":"Принять";
  e("simple-redo").textContent=target.kind==="geometry-hold"?"Исправить геометрию":"Переделать";
  e("simple-accept").hidden=!target.accept;e("simple-redo").hidden=!target.redo;
@@ -2925,13 +2926,16 @@ async function intakeDecision(decision){
  try{
   const r=await fetch(base+"/job/decision?job="+encodeURIComponent(intakeId),{
    method:"POST",headers:sessionHeaders({"content-type":"application/json"}),body:JSON.stringify({decision,master_sha256:intakeProof.master_sha256,
+    auto_canvas_paid_confirmed:decision==="APPROVED"&&intakeState?.canvas_fill_available===true,
     operator_geometry_override:decision==="APPROVED"&&intakeState?.can_operator_approve===true,
     preview_sha256:intakeProof.preview_sha256,
     checks:decision==="APPROVED"?{preview_reviewed:true,geometry:true,materials:true,no_hdr:true}:null})
   });
   const d=await r.json();if(!r.ok)throw Error(d.error||"QA decision failed");
   await intakeStatus();
-  // Approval only records the decision. Generation and transfer require a separate explicit action.
+  // Geometry acceptance authorizes the initial environment run server-side.
+  // It never authorizes a retry or repeats a paid request on page reload.
+  if(d.canvas_start&&d.canvas_start.ok!==true){e("intake-message").textContent=canvasFailureLabel(d.canvas_start.error);e("simple-stage-notice").textContent=canvasFailureLabel(d.canvas_start.error);}
  }catch(err){e("intake-message").textContent=String(err);e("simple-stage-notice").textContent=String(err)}
  finally{intakeBusy=false;updateIntakeActions()}
 }
