@@ -491,6 +491,24 @@ body:has(#intake-tech-details[hidden]) #tech-control-panel:not(:has(#source-uplo
 #tech-control-dock #simple-stage-actions[data-kind="next-canvas"] #simple-redo{grid-column:1/-1}
 #tech-control-dock:has(#simple-stage-actions:not([hidden])) .source-entry-panel .source-help{display:none}
 #tech-control-dock:has(#simple-stage-actions:not([hidden])) .workspace-rail{gap:4px}
+/* One operational dock; the expandable protocol never owns task actions. */
+#tech-control-dock{height:168px;max-height:48dvh;overflow-y:auto;align-content:start}
+#tech-control-dock .dock-navigation{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:start}
+#tech-dock-tools{display:flex;gap:10px;align-items:center;font-size:11px;white-space:nowrap}
+#tech-dock-tools button,#tech-dock-tools a{color:#9bc4d8;background:none;border:0;padding:4px 0;font:inherit;cursor:pointer}
+#tech-control-dock[data-job="true"] .source-entry-panel:not([data-expanded="true"]){display:none}
+#tech-control-dock[data-action="start"] .source-entry-panel:not([data-expanded="true"]){display:none}
+#tech-control-dock .source-help,#tech-control-dock #intake-stage-review-message,#tech-control-dock #intake-process-notice{display:none!important}
+#tech-control-dock #tech-control-panel:has(#simple-stage-actions:not([hidden])) > :not(#simple-stage-actions,#intake-destination-panel){display:none!important}
+#tech-control-dock #tech-control-panel:has(#simple-stage-actions[data-kind="next-handoff"]:not([hidden])) #intake-destination-panel{display:none!important}
+#tech-control-dock[data-action="wait"] #tech-control-panel:has(#intake-process[hidden]):not(:has(#simple-stage-actions:not([hidden]),#source-upload-state:is([data-phase="error"],[data-phase="confirmation_error"],[data-phase="preview_error"]),#intake-geometry-hold:not([hidden]),#intake-destination-panel:not([hidden]),#intake-canvas-fill:not([hidden]))) {display:none!important}
+#intake-tech-details:not([open]){display:none!important}
+#intake-tech-details :is(button,input,select,textarea,form,label,#intake-experience-feedback,.legacy-archive){display:none!important}
+#intake-tech-details #intake-download-diagnostics{display:inline-flex!important}
+#intake-tech-details{scroll-margin-top:12px}
+#tech-control-dock[data-action="recheck"] #tech-control-panel #intake-recheck-panel{display:none!important}
+#tech-control-dock[data-action="recheck"] #simple-stage-name{color:#e4b46a}
+@media(max-width:800px){#tech-control-dock{height:176px}#tech-control-dock .dock-navigation{grid-template-columns:minmax(0,1fr)}#tech-dock-tools{justify-content:flex-end;gap:12px}}
 </style><link rel="stylesheet" href="/editorial-compare.css"></head><body>
 <header><div class="brand">MG <span>4K</span> / TECH MASTER</div><nav><a href="/">MG4K GENERATIVE</a> <a href="/studio">MG4K Studio</a></nav></header>
 <style>.mg4k-embedded body>header{display:none!important}.mg4k-embedded body{padding-top:0}</style><link rel="stylesheet" href="/studio.css">
@@ -1026,7 +1044,7 @@ function arrangeTechWorkspace(){
   sync();
  }
  portal("intake-rejected-stage",["intake-failure-panel"]);
- portal("intake-experience-compare",["intake-experience"]);
+ // Candidate evidence remains in the separate read-only protocol.
  portal("intake-canvas-split-viewer",["intake-canvas-fill","intake-canvas-review"]);
  const archive=e("legacy-archive");if(archive)e("intake-tech-details").append(archive);
  photo.after(e("intake-tech-details"));
@@ -1039,12 +1057,19 @@ function arrangeTechWorkspace(){
  const idle=document.createElement("span");idle.id="tech-dock-idle";idle.textContent="Выберите фотографию";
  progressSlot.append(idle,popup);
  const sourcePanel=rail.querySelector(".source-entry-panel");
+ const dockTools=document.createElement("div");dockTools.id="tech-dock-tools";
+ const diagnosticsLink=document.createElement("a");diagnosticsLink.id="tech-diagnostics-link";diagnosticsLink.href="#intake-tech-details";diagnosticsLink.textContent="Протокол";diagnosticsLink.hidden=true;
+ diagnosticsLink.addEventListener("click",event=>{event.preventDefault();const d=e("intake-tech-details");if(d.hidden)return;d.open=true;d.scrollIntoView({block:"start",behavior:"smooth"});});
+ const replaceLink=document.createElement("button");replaceLink.id="tech-replace-file";replaceLink.type="button";replaceLink.textContent="Заменить файл";replaceLink.hidden=true;replaceLink.addEventListener("click",()=>{sourcePanel.dataset.expanded=sourcePanel.dataset.expanded==="true"?"false":"true";});
+ dockTools.append(replaceLink,diagnosticsLink);
  const yandex=document.createElement("details");yandex.id="dock-yandex";
  const yandexSummary=document.createElement("summary");yandexSummary.textContent="Яндекс Диск";yandex.append(yandexSummary);
  for(const node of [sourcePanel.querySelector(".yandex-link-row"),e("yandex-browser"),e("yandex-selection"),e("yandex-status")])if(node)yandex.append(node);
  sourcePanel.append(yandex);
- for(const id of ["intake-stage-report","intake-photometry-summary","intake-experience"])e("intake-tech-details").append(e(id));
- dock.append(navigation,progressSlot,rail);document.body.append(dock);
+ for(const id of ["intake-stage-report","intake-photometry-summary","intake-experience","intake-correction-report"])e("intake-tech-details").append(e(id));
+ e("intake-experience").append(e("intake-experience-compare"));
+ e("intake-tech-details").querySelector("summary").textContent="Технический протокол";
+ dock.append(navigation,progressSlot,rail);document.body.append(dock);navigation.append(dockTools);
  document.documentElement.classList.add("tech-docked");
  const measure=()=>{
   const header=document.querySelector("body>header");
@@ -1291,6 +1316,7 @@ async function loadSourceStagePreview(id){
  e("intake-source-caption").textContent="Превью камеры или исходного изображения · не технический мастер. Оригинал хранится отдельно и не изменяется.";
  intakeStagePreviewFor=id;
  e("intake-tech-details").hidden=false;
+ if(e("tech-diagnostics-link"))e("tech-diagnostics-link").hidden=false;
  updateIntakeActions();
  })();
  try{return await request.promise}catch(err){if(intakeId===id){if(intakeSourceURL)URL.revokeObjectURL(intakeSourceURL);intakeSourceURL=null;intakeSourceFor="";e("intake-source-image").removeAttribute("src");e("intake-source-stage").hidden=true;}throw err}finally{if(sourcePreviewRequest===request)sourcePreviewRequest=null;}
@@ -2227,6 +2253,7 @@ function resetLiveStagePreview(){
 function simpleReviewTarget(data){
  if(!data?.job_id||data.job_id!==intakeId)return null;
  const canvas=data.canvas_fill;
+ if(data.status==="QA_INTEGRITY_HOLD"&&data.can_recheck_integrity)return {kind:"recheck",label:"Проверка сохранённого TIFF",accept:true,redo:false};
  if(canvas?.can_review&&canvasSplitReady())return {kind:"canvas",label:"Заполнение",accept:true,redo:true};
  if(canvas?.active||canvas?.can_review)return null;
  if(canvas?.decision==="APPROVED"&&data.can_handoff)return {kind:"next-handoff",label:"Заполнение принято",accept:true,redo:false};
@@ -2253,12 +2280,17 @@ function simpleReviewTarget(data){
 function renderSimpleReview(data){
  const panel=e("simple-stage-actions");if(!panel)return;
  const target=simpleReviewTarget(data);
+ const dock=e("tech-control-dock"),sourcePanel=dock?.querySelector(".source-entry-panel");
+ if(dock){dock.dataset.job=String(!!data?.job_id);dock.dataset.action=target?.kind||(data?.can_start_processing?"start":"wait");}
+ if(sourcePanel&&sourcePanel.dataset.job!==(data?.job_id||"")){sourcePanel.dataset.job=data?.job_id||"";sourcePanel.dataset.expanded="false";}
+ if(e("tech-replace-file"))e("tech-replace-file").hidden=!data?.job_id;
+ if(e("tech-diagnostics-link"))e("tech-diagnostics-link").hidden=!data?.job_id||e("intake-tech-details").hidden;
  panel.hidden=!target;panel.dataset.kind=target?.kind||"";
  if(!target)return;
  const identity=data.job_id+":"+target.kind+":"+target.label;
  if(panel.dataset.identity!==identity){panel.dataset.identity=identity;e("simple-stage-notice").textContent="";}
  e("simple-stage-name").textContent=target.label;
- e("simple-accept").textContent=target.kind==="resume"?"Продолжить":target.kind==="next-canvas"?"Сгенерировать окружение":target.kind==="next-handoff"?"Сохранить и передать":"Принять";
+ e("simple-accept").textContent=target.kind==="recheck"?"Проверить и продолжить":target.kind==="next-canvas"?"Сгенерировать окружение":target.kind==="next-handoff"?"Сохранить и передать":"Принять";
  e("simple-accept").hidden=!target.accept;e("simple-redo").hidden=!target.redo;
  e("simple-accept").disabled=intakeBusy||canvasFillBusy;
  e("simple-redo").disabled=intakeBusy||canvasFillBusy;
@@ -2266,6 +2298,7 @@ function renderSimpleReview(data){
 async function simpleReviewAction(accept){
  const data=intakeState,target=simpleReviewTarget(data);
  if(!target||intakeBusy||canvasFillBusy||!(accept?target.accept:target.redo))return;
+ if(target.kind==="recheck")return recheckIntegrity();
  if(target.kind==="next-canvas"||target.kind==="next-handoff"){if(!accept)return reworkAcceptedResult(false);return target.kind==="next-canvas"?launchCanvasFill():intakeHandoff();}
  if(target.kind==="stage"||target.kind==="retry")return stageRecoveryAction(accept);
  if(target.kind==="canvas"){
@@ -2374,7 +2407,8 @@ async function intakeStatus(){
 }
 async function recheckIntegrity(){
  if(!intakeId||intakeBusy)return;
- intakeBusy=true;e("intake-recheck").disabled=true;
+ intakeBusy=true;e("intake-recheck").disabled=true;renderSimpleReview(intakeState||{});
+ e("simple-stage-notice").textContent="Проверяем сохранённый TIFF…";
  e("intake-message").textContent="Повторно проверяю сохранённый TECH MASTER…";
  try{
    const r=await fetch(base+"/job/recheck?job="+encodeURIComponent(intakeId),{
@@ -2385,7 +2419,7 @@ async function recheckIntegrity(){
    e("intake-message").textContent="Проверка пройдена. Сравните TECH MASTER с исходником.";
    await intakeStatus();
  }catch(err){
-   e("intake-message").textContent=String(err.message||err)+". Подробности доступны в «Техническом протоколе».";
+   e("intake-message").textContent=String(err.message||err);e("simple-stage-notice").textContent=String(err.message||err);
  }finally{intakeBusy=false;updateIntakeActions()}
 }
 

@@ -421,7 +421,7 @@ test("rejected real candidates are visible and operator acceptance is independen
  assert.match(html,/sourceOnly\?\[0\]:referenceAvailable\?\[0,a.attempt_number\]:\[a.attempt_number\]/);
  assert.match(html,/job\/geometry-candidate-accept\?job=/);
  assert.match(html,/job\/accepted-rework\?job=/);
- assert.match(html,/portal\("intake-experience-compare",\["intake-experience"\]\)/);
+ assert.match(html,/e\("intake-experience"\)\.append\(e\("intake-experience-compare"\)\)/);
 });
 
 
@@ -492,4 +492,18 @@ test("photo-first layout has one fixed bottom dock and reserves room for the ima
  assert.match(html,/#tech-dock-progress\{height:40px/);
  assert.match(html,/workspace-rail\{position:static;height:96px;max-height:96px/);
  assert.match(html,/photo.after\(e\("intake-tech-details"\)\)/);
+});
+
+
+test("integrity recovery has one explicit action and protocol stays outside task controls",()=>{
+ const target=between("function simpleReviewTarget(data){","function renderSimpleReview(data){");
+ const run=new Script(target+";simpleReviewTarget").runInNewContext({intakeId:"job"});
+ assert.equal(run({job_id:"job",status:"QA_INTEGRITY_HOLD",can_recheck_integrity:true}).kind,"recheck");
+ assert.match(html,/if\(target.kind==="recheck"\)return recheckIntegrity\(\)/);
+ assert.match(html,/#intake-tech-details:not\(\[open\]\)\{display:none!important\}/);
+ assert.match(html,/diagnosticsLink.href="#intake-tech-details"/);
+ const producer=readFileSync("src/editorial_tech_workflow.js","utf8"),receiver=readFileSync("src/editorial_jobs.js","utf8");
+ const begin='!["AUTO_VERTICAL_PERSPECTIVE_V1","GUIDE_CAMERA_ROTATION_V1"].includes(ap?.engine)',end='ap?.geometry_transform!=="AUTO_VERTICAL_PERSPECTIVE_CORRECTION"';
+ const guard=s=>s.slice(s.indexOf(begin),s.indexOf(end,s.indexOf(begin)));
+ assert.ok(guard(producer).length>3000);assert.equal(guard(receiver),guard(producer));
 });
