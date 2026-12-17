@@ -122,7 +122,7 @@ def connected_object_mask(base,manifest,grid):
         if not ids.size:continue
         union|=np.isin(components,ids)
         labels.append(item["label"][:100])
-    require(float((union&~base).mean())<=.32 and float(union.mean())<=.72,"CANVAS_OBJECT_EXPANSION_LIMIT")
+    require(float(union.mean())<=.90,"CANVAS_OBJECT_PROTECTED_CONTEXT_INSUFFICIENT")
     require(not items or labels,"CANVAS_OBJECT_CONTACT_NOT_CONFIRMED")
     require(items or manifest.get("no_crossing_objects") is True,"CANVAS_OBJECT_ANALYSIS_INCOMPLETE")
     return union,labels
@@ -345,7 +345,7 @@ def complete(master,donor,plan,out,progress=None):
         mask=cv2.imread(str(mask_path),cv2.IMREAD_GRAYSCALE)
         require(mask is not None and mask.shape==(h,w) and np.all((mask==0)|(mask==255)),"CANVAS_OBJECT_MASK_INVALID")
         missing=mask>0;del mask
-        require(np.all(missing[base]) and abs(float(missing.mean())-receipt["edit_fraction"])<1e-8 and float((missing&~base).mean())<=.32 and float(missing.mean())<=.72,"CANVAS_OBJECT_MASK_COVERAGE")
+        require(np.all(missing[base]) and abs(float(missing.mean())-receipt["edit_fraction"])<1e-8 and float(missing.mean())<=.90,"CANVAS_OBJECT_MASK_COVERAGE")
     donor_hash=sha(donor)
     d=cv2.imread(str(donor),cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
     require(d is not None and d.ndim==3 and min(d.shape[:2])>=512 and max(d.shape[:2])<=6400 and d.shape[0]*d.shape[1]<=18_000_000,"invalid_generated_donor")

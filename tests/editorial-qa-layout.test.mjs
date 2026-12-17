@@ -568,3 +568,12 @@ test("draft and legacy forms never participate in fixed dock geometry",()=>{
  assert.match(html,/#tech-control-dock>\.workspace-rail\{grid-row:3;grid-column:1;height:44px/);
  assert.match(html,/if\(target.kind==="geometry-hold"\)\{if\(accept\)return acceptCanvasWarning\(\)/);
 });
+
+
+test("failed environment run is a persistent explicit retry, not a new initial action",()=>{
+ const target=between("function canvasFailureLabel(error){","function renderSimpleReview(data){");
+ const run=new Script(target+";simpleReviewTarget").runInNewContext({intakeId:"job"});
+ const d={job_id:"job",approval:{decision:"APPROVED"},can_canvas_fill:true,canvas_fill:{status:"HOLD",can_retry:true,error:"CANVAS_OBJECT_EXPANSION_LIMIT"}};
+ assert.equal(run(d).kind,"canvas-retry");assert.match(run(d).label,/Остановлено/);
+ assert.equal(run({...d,canvas_fill:{...d.canvas_fill,can_retry:false}}).accept,false);
+});

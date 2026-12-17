@@ -580,7 +580,7 @@ body:has(#intake-canvas-split-viewer:not([hidden])) #tech-dock-messages #intake-
 #tech-control-dock[data-environment="true"] #tech-control-panel{display:block!important;grid-column:1/-1}
 #tech-control-dock[data-environment="true"] #tech-control-panel > :not(#simple-stage-actions){display:none!important}
 #tech-control-dock[data-environment="true"][data-environment-active="true"] #simple-stage-actions{display:none!important}
-#tech-control-dock[data-environment="true"] #simple-stage-name{display:none}
+#tech-control-dock[data-environment="true"] #simple-stage-name{display:block}
 #tech-control-dock[data-environment="true"] #simple-stage-actions:not([hidden]){grid-template-columns:repeat(2,minmax(0,1fr))}
 #tech-control-dock[data-environment="true"] #simple-stage-actions:has(#simple-redo[hidden]) #simple-accept{grid-column:1/-1}
 #tech-control-dock #simple-stage-name{font-size:11px;line-height:14px;min-height:14px;margin:0}
@@ -2283,7 +2283,7 @@ function setIntake(data){
  if(techTab)techTab.textContent="Tech V"+(data.revision_num||1);
  e("intake-status").textContent=readableStatus[data.status]||data.status||"Неизвестно";
  e("intake-stage").textContent=data.stage||"—";
- e("intake-message").textContent=data.geometry_hold?"Геометрия требует доработки. Доступен промежуточный результат; причины указаны в отчёте.":technicalFailureMessage(data.error);
+ e("intake-message").textContent=["HOLD","FAILED"].includes(data.canvas_fill?.status)?canvasFailureLabel(data.canvas_fill.error):data.geometry_hold?"Геометрия требует доработки. Доступен промежуточный результат; причины указаны в отчёте.":technicalFailureMessage(data.error);
  const failed=["FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(data.status);
  e("intake-failure-panel").hidden=!failed;
  renderStageRecovery(data);
@@ -2410,6 +2410,13 @@ function resetLiveStagePreview(){
  if(liveStageURL)URL.revokeObjectURL(liveStageURL);liveStageURL=null;
  e("intake-live-preview").hidden=true;e("intake-live-preview-image").removeAttribute("src");
 }
+function canvasFailureLabel(error){
+ const code=String(error||"");
+ if(code.includes("CANVAS_OBJECT_EXPANSION_LIMIT")||code.includes("CANVAS_OBJECT_PROTECTED_CONTEXT_INSUFFICIENT"))return "Остановлено: область объектов слишком велика для надёжного совмещения";
+ if(code.includes("CANVAS_OBJECT_CONTOUR_INVALID"))return "Остановлено: некорректные координаты контуров";
+ if(code.includes("CANVAS_OBJECT_ANALYSIS_UNCERTAIN")||code.includes("CANVAS_OBJECT_CONTACT_NOT_CONFIRMED"))return "Остановлено: границы объектов не подтверждены";
+ return "Остановлено: "+(code||"ошибка обработки");
+}
 function simpleReviewTarget(data){
  if(!data?.job_id||data.job_id!==intakeId)return null;
  const canvas=data.canvas_fill;
@@ -2418,6 +2425,7 @@ function simpleReviewTarget(data){
  if(canvas?.active||canvas?.can_review)return null;
  if(canvas?.decision==="APPROVED"&&data.can_handoff)return {kind:"next-handoff",label:"Заполнение принято",accept:true,redo:false};
  if(canvas?.decision==="APPROVED")return null;
+ if(["HOLD","FAILED"].includes(canvas?.status))return {kind:"canvas-retry",label:canvasFailureLabel(canvas.error),accept:canvas.can_retry===true&&data.can_canvas_fill===true,redo:false};
  // Server-confirmed next actions must not depend on a still-mounted comparison viewer.
  if((data.approval?.decision==="APPROVED"||data.canvas_geometry_warning)&&data.can_canvas_fill)return {kind:"next-canvas",label:"Геометрия принята",accept:true,redo:false};
  if(data.approval?.decision==="APPROVED"&&data.can_handoff)return {kind:"next-handoff",label:data.canvas_fill_available?"Технический мастер принят":"Пустых областей нет · генерация не требуется",accept:true,redo:data.can_rework_accepted_master===true};
@@ -2457,7 +2465,7 @@ function renderSimpleReview(data){
  const identity=data.job_id+":"+target.kind+":"+target.label;
  if(panel.dataset.identity!==identity){panel.dataset.identity=identity;e("simple-stage-notice").textContent="";}
  e("simple-stage-name").textContent=target.label;
- e("simple-accept").textContent=target.kind==="geometry-hold"?"Продолжить с предупреждением":target.kind==="resume"?"Продолжить обработку":target.kind==="recheck"?"Проверить и продолжить":target.kind==="next-canvas"?(data.canvas_fill?.can_reuse_donor?"Восстановить окружение":"Построить окружение"):target.kind==="next-handoff"?"Сохранить и передать":"Принять";
+ e("simple-accept").textContent=target.kind==="canvas-retry"?(data.canvas_fill?.can_reuse_donor?"Восстановить окружение":"Повторить построение окружения"):target.kind==="geometry-hold"?"Продолжить с предупреждением":target.kind==="resume"?"Продолжить обработку":target.kind==="recheck"?"Проверить и продолжить":target.kind==="next-canvas"?(data.canvas_fill?.can_reuse_donor?"Восстановить окружение":"Построить окружение"):target.kind==="next-handoff"?"Сохранить и передать":"Принять";
  e("simple-redo").textContent=target.kind==="geometry-hold"?"Исправить геометрию":"Переделать";
  e("simple-accept").hidden=!target.accept;e("simple-redo").hidden=!target.redo;
  e("simple-accept").disabled=intakeBusy||canvasFillBusy;
@@ -2468,6 +2476,7 @@ async function simpleReviewAction(accept){
  if(!target||intakeBusy||canvasFillBusy||!(accept?target.accept:target.redo))return;
  if(target.kind==="resume")return resumeTechnicalProcessing();
  if(target.kind==="recheck")return recheckIntegrity();
+ if(target.kind==="canvas-retry")return launchCanvasFill();
  if(target.kind==="geometry-hold"){if(accept)return acceptCanvasWarning();return data.frontal_rework_available?automaticFrontRework():startAutoGeometryVersion();}
  if(target.kind==="next-canvas"||target.kind==="next-handoff"){if(!accept)return reworkAcceptedResult(false);return target.kind==="next-canvas"?launchCanvasFill():intakeHandoff();}
  if(target.kind==="stage"||target.kind==="retry")return stageRecoveryAction(accept);

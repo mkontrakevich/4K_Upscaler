@@ -166,3 +166,10 @@ try:connected_object_mask(base,{**manifest,"confidence":.1},(100,100))
 except FillHold:pass
 else:raise AssertionError("uncertain segmentation accepted")
 print("OBJECT_AWARE_CANVAS_CONNECTED_CONTOURS_PASS")
+
+# Large crossing surfaces must not be rejected by the former arbitrary 32% expansion ceiling.
+large={"policy":OBJECT_POLICY,"confidence":.95,"objects":[{"label":"large connected surface","confidence":.95,"polygon":[[.05,.10],[.78,.10],[.78,.85],[.05,.85]]}]}
+edit_large,_=connected_object_mask(base,large,(100,100))
+assert float((edit_large&~base).mean())>.32 and float(edit_large.mean())<.90
+assert np.all(edit_large[base]) and not edit_large[95,95]
+print("OBJECT_AWARE_LARGE_CONNECTED_SURFACE_PASS")
