@@ -559,3 +559,12 @@ test("status does not participate in action-row geometry",()=>{
  assert.match(html,/#tech-control-dock \.workspace-rail\{grid-row:3;align-self:end/);
  assert.match(html,/#tech-control-dock #simple-stage-actions:not\(\[hidden\]\)\{grid-template-rows:44px/);
 });
+
+
+test("draft and legacy forms never participate in fixed dock geometry",()=>{
+ assert.match(html,/const extraIds=\["intake-draft-panel","intake-geometry-hold","intake-failure-panel"/);
+ assert.match(html,/e\("intake-tech-details"\)\.after\(extras\)/);
+ assert.match(html,/#tech-control-dock #tech-control-panel>:not\(#simple-stage-actions,\.raw-process-actions\)\{display:none!important\}/);
+ assert.match(html,/#tech-control-dock>\.workspace-rail\{grid-row:3;grid-column:1;height:44px/);
+ assert.match(html,/if\(target.kind==="geometry-hold"\)\{if\(accept\)return acceptCanvasWarning\(\)/);
+});
