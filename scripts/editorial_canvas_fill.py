@@ -192,6 +192,25 @@ def local_seam_field(source,donor,missing):
     field*=np.minimum(weight*400.,1.)[:,:,None]
     return np.clip(field,-5.,5.)
 
+def refine_generated_boundary(source8, generated8, missing, radius=12):
+    """Match the donor to real edge samples, on the generated side only.
+    Preserve donor gradients; taper the local residual to zero. A bounded
+    correction cannot disguise a grossly misregistered donor.
+    """
+    if not np.any(missing) or np.all(missing):
+        return generated8,0.
+    distance,labels=cv2.distanceTransformWithLabels(missing.astype(np.uint8),cv2.DIST_L2,5,labelType=cv2.DIST_LABEL_PIXEL)
+    valid=~missing
+    delta=source8.astype(np.float32)-generated8
+    table=np.zeros((int(labels.max())+1,3),np.float32)
+    table[labels[valid]]=np.clip(delta[valid],-16.,16.)
+    weight=np.clip(1.-(distance-1.)/max(1.,radius),0.,1.)
+    weight=weight*weight*(3.-2.*weight)
+    ring=missing&(distance<=radius)
+    correction=table[labels[ring]]*weight[ring,None]
+    generated8[ring]=np.clip(generated8[ring]+correction,0.,255.)
+    return generated8,float(np.max(np.abs(correction))) if correction.size else 0.
+
 def complete(master,donor,plan,out):
     out.mkdir(parents=True,exist_ok=True)
     require(sha(master)==plan["master_sha256"],"parent_master_sha_mismatch")
@@ -257,13 +276,13 @@ def complete(master,donor,plan,out):
     table[labels[~mp]]=np.clip(residual[~mp],-35,35)
     # A short fade works for textured objects, but leaves a visible coloured strip
     # when the entire missing wedge belongs to one flat area (typically sky).
-    # Propagate a longer fade only from bright, low-texture source and donor.
+    # Propagate a longer fade for smooth surfaces at any luminance, including night sky.
     intensity_s=cv2.cvtColor(s,cv2.COLOR_RGB2GRAY).astype(np.float32)
     intensity_d=cv2.cvtColor(dp,cv2.COLOR_RGB2GRAY).astype(np.float32)
     def local_std(gray):
         mean=cv2.GaussianBlur(gray,(0,0),3)
         return np.sqrt(np.maximum(0,cv2.GaussianBlur(gray*gray,(0,0),3)-mean*mean))
-    smooth=(intensity_s>120)&(intensity_d>110)&(local_std(intensity_s)<5)&(local_std(intensity_d)<7)
+    smooth=(local_std(intensity_s)<5)&(local_std(intensity_d)<7)
     support=cv2.GaussianBlur(weight*smooth,(0,0),9)/np.maximum(denom,1e-5)
     confidence=np.zeros(table.shape[0],np.float32)
     confidence[labels[~mp]]=np.clip((support[~mp]-.55)/.35,0,1)
@@ -277,19 +296,31 @@ def complete(master,donor,plan,out):
     require(before<=38,"donor_boundary_color_or_structure_mismatch")
     # Full-resolution output: exact original TIFF sample values outside mask.
     result=rgb.copy()
+    # Halo avoids seams at processing-strip boundaries, with bounded memory.
+    radius=12
+    max_edge_adjustment=0.
     for y in range(0,h,128):
-        m=missing[y:y+128]
-        # Remap only this strip of the low-resolution correction field.
-        mx=np.tile((np.arange(w,dtype=np.float32)+.5)*pw/w-.5,(m.shape[0],1))
-        my=np.broadcast_to(((np.arange(y,y+m.shape[0],dtype=np.float32)+.5)*ph/h-.5)[:,None],mx.shape).copy()
+        end=min(h,y+128)
+        m=missing[y:end]
+        if not np.any(m):continue
+        lo=max(0,y-radius-2);hi=min(h,end+radius+2)
+        mask_halo=missing[lo:hi]
+        mx=np.tile((np.arange(w,dtype=np.float32)+.5)*pw/w-.5,(hi-lo,1))
+        my=np.broadcast_to(((np.arange(lo,hi,dtype=np.float32)+.5)*ph/h-.5)[:,None],mx.shape).copy()
         adjust=cv2.remap(offsets,mx,my,cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
         local_strip=cv2.remap(local,mx,my,cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE) if local_applied else None
         sx,sy=donor_sampling_maps(mx,my,A,pw,ph,dw,dh,w,h,policy,local_strip)
         samples=cv2.remap(d,sx,sy,cv2.INTER_CUBIC,borderMode=cv2.BORDER_REPLICATE)
-        pix=np.clip(samples.astype(np.float32)+adjust,0,255)/255.
+        display=np.clip(samples.astype(np.float32)+adjust,0,255)
+        display,edge_adjustment=refine_generated_boundary(display8(rgb[lo:hi],kind,white),display,mask_halo,radius)
+        max_edge_adjustment=max(max_edge_adjustment,edge_adjustment)
+        pix=display[y-lo:end-lo]/255.
         if kind=="CAMERA_RAW":pix=np.clip(pix**2.2*white/.96,0,1)
         vals=np.uint16(np.rint(pix*65535))
-        result[y:y+128][m]=vals[m]
+        result[y:end][m]=vals[m]
+    seam_qa["boundary_tone_policy"]="GENERATED_SIDE_EDGE_ANCHOR_V2"
+    seam_qa["boundary_anchor_radius_px"]=radius
+    seam_qa["boundary_max_adjustment_display_levels"]=max_edge_adjustment
     protected_hash=hashlib.sha256();result_hash=hashlib.sha256();remaining=0;changed=0
     for y in range(0,h,128):
         m=missing[y:y+128];a=rgb[y:y+128];b=result[y:y+128]

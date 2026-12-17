@@ -9,7 +9,7 @@ import numpy as np
 import tifffile
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"scripts"))
-from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,prepare_reference,native_grid,fit_grid,donor_sampling_maps,ASPECT_POLICY
+from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,prepare_reference,native_grid,fit_grid,donor_sampling_maps,ASPECT_POLICY,refine_generated_boundary
 rng=np.random.default_rng(42)
 w,h=960,640
 donor=np.full((h,w,3),[125,151,179],np.uint8)
@@ -96,4 +96,19 @@ with tempfile.TemporaryDirectory() as tmp:
     try:complete(master,image,plan,root/"shifted")
     except FillHold:pass
     else:raise AssertionError("shifted donor accepted")
+# A dark sky with a subtle donor tone shift must not retain a polygon outline.
+# Only generated samples may change, and the correction must vanish away from the seam.
+night=np.full((64,96,3),[12,15,20],np.uint8)
+m=np.zeros((64,96),bool);m[:,48:]=True
+generated=np.full((64,96,3),[20,23,28],np.float32)
+before=generated.copy()
+fixed,adjustment=refine_generated_boundary(night,generated,m)
+assert np.array_equal(fixed[~m],before[~m])
+assert np.max(np.abs(fixed[:,48]-night[:,47]))<.01
+assert np.array_equal(fixed[:,70:],before[:,70:])
+assert adjustment==8.
+# Identical donor/source is a no-op, including the first missing column.
+same=night.astype(np.float32)
+fixed,adjustment=refine_generated_boundary(night,same.copy(),m)
+assert np.array_equal(fixed,same) and adjustment==0.
 print("MASKED_CANVAS_FILL_EXACT_PROTECTED_PIXELS_PASS")
