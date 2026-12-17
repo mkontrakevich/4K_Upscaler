@@ -4,6 +4,7 @@ Only public publisher URLs, no tokens, no deployment.
 import hashlib
 import io
 import json
+import re
 import urllib.request
 import urllib.parse
 import zipfile
@@ -18,12 +19,12 @@ def allowed(url):
     p = urllib.parse.urlsplit(url)
     return p.scheme == "https" and (p.hostname in HOSTS or
             (p.hostname or "").endswith(".s3.amazonaws.com") or
-            (p.hostname or "").endswith(".s3.eu-central-1.amazonaws.com")) and not p.username and not p.password
+            bool(re.fullmatch(r"[a-z0-9.-]+\.s3[.-][a-z0-9-]+\.amazonaws\.com", p.hostname or ""))) and not p.username and not p.password
 
 class SafeRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not allowed(newurl):
-            raise ValueError("unexpected redirect host")
+            raise ValueError("unexpected redirect host: "+str(urllib.parse.urlsplit(newurl).hostname))
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 def get(url):
@@ -57,7 +58,16 @@ def audit_xlsx(blob):
         for i,s in enumerate(wb):
             if (s.max_row or 0)>10000 or (s.max_column or 0)>2000:
                 raise ValueError("sheet exceeds audit bound")
-            sheets.append({"sheet_index":i, "rows":s.max_row,"columns":s.max_column})
+            # Count recognized measurement / provenance header tokens only.
+            # Never log original labels or values, including subject IDs.
+            counts = {"known":0,"approximation":0}
+            for row in s.iter_rows(min_row=1,max_row=min(s.max_row or 1,6),values_only=True):
+                for value in row:
+                    if isinstance(value,str):
+                        t=value.strip().lower()
+                        if t.endswith("_k"): counts["known"]+=1
+                        if t.endswith("_r"): counts["approximation"]+=1
+            sheets.append({"sheet_index":i, "rows":s.max_row,"columns":s.max_column,"header_token_counts":counts})
         return sheets
     finally:
         wb.close()
@@ -94,7 +104,11 @@ def main():
             print(json.dumps({"file_index":i,"suffix":suffix,"download_link_available":bool(url)}))
             continue
         blob = get(url)
-        print(json.dumps({"file_index":i,"format":"xlsx","sha256":hashlib.sha256(blob).hexdigest(),
+        digest = hashlib.sha256(blob).hexdigest()
+        expected = info.get("sha256_hash")
+        if expected and digest.lower() != str(expected).lower():
+            raise ValueError("publisher checksum mismatch")
+        print(json.dumps({"file_index":i,"format":"xlsx","sha256":digest,"publisher_hash_match":bool(expected),
                           "bytes":len(blob),"sheets":audit_xlsx(blob)}))
         count += 1
     if not count:
