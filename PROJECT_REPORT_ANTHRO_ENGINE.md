@@ -22,3 +22,10 @@ Inputs are explicit pixel landmarks and a boolean visible mask, not a raw photo.
 Privacy: process reference data only for its intended task; no persistent biometric identity registry; require informed consent and retention/deletion controls for permanent character assets.
 
 Project readiness: initial numerical prototype, approximately 25% of first-stage 2.5D research MVP (not overall product or reconstruction accuracy). CI run 50065830799 completed successfully: Python compilation and six synthetic tests passed (workflow commit 9fdf650c2b075f940995ed7daf6c45ea031901ce).
+
+## Update — scientific calibration infrastructure v0.2
+- Verified CC BY 4.0 dataset landing pages and article 10.1016/j.dib.2022.108334. Source registry, attribution, 12-landmark definitions, known-vs-approximation distinction, geometry and validation protocol: ANTHRO_KNOWLEDGE_BASE.md (b2add1726c24c9b903e5581f31eb5adf3cf7d06a).
+- New distance-geometry and population benchmark module mg_anthro_calibration.py (937c57dcec5d43b5fb00dba4fe6aebd5bc984ff0): classical MDS, residual and degeneracy checks, canonical axes, frontal feature extraction, subject-separated ridge benchmark vs mean baseline, marginal calibration error bounds, aggregate metrics only.
+- Five synthetic calibration tests (cc317852ea19cecd251cb190375a382aa13e591c); expanded CI (a9aaca83095bf77672d590cece7670f6febed162), run 50067698792 in progress at report update.
+- Blocker: raw source workbooks not yet retrieved or parsed. No real-data benchmark or fitted coefficients. Existing height field still uses explicitly marked engineering priors. Dataset B supports sparse midface geometry, not full skull or chin; scale and landmark mapping required before integration. Actual photo perspective and independent validation remain essential.
+- Readiness estimate: 30% of first-stage 2.5D research MVP, not accuracy. Main and production unchanged.
