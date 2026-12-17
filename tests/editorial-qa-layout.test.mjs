@@ -550,3 +550,12 @@ test("environment has one explicit build action, hidden legacy QA and fixed dock
  assert.match(html,/#tech-control-dock :is\(#intake-visual-checks,#intake-qa-actions,#intake-canvas-fill,#intake-approved-rework\)\{display:none!important\}/);
  assert.match(html,/e\("intake-qa-actions"\).hidden=true/);
 });
+
+
+test("status does not participate in action-row geometry",()=>{
+ assert.match(html,/progressSlot.append\(stageLabel\)/);
+ assert.match(html,/grid-template-rows:28px minmax\(0,1fr\) 44px/);
+ assert.match(html,/grid-template-rows:28px minmax\(0,1fr\) 94px/);
+ assert.match(html,/#tech-control-dock \.workspace-rail\{grid-row:3;align-self:end/);
+ assert.match(html,/#tech-control-dock #simple-stage-actions:not\(\[hidden\]\)\{grid-template-rows:44px/);
+});

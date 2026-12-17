@@ -216,6 +216,7 @@ def refine_generated_boundary(source8, generated8, missing, radius=12):
     return generated8,float(np.max(np.abs(correction))) if correction.size else 0.
 
 SEAM_POLICY_V3="GENERATED_SIDE_SEAM_BLEND_V3"
+SEAM_POLICY_SMOOTH="ASPECT_LOCK_SMOOTH_OVERLAP_V4"
 _SEAM_CROSS=np.array([[0,1,0],[1,0,1],[0,1,0]],np.float32)
 
 def compose_generated_boundary_v3(source8, donor8, missing, near=18, far=48):
@@ -368,13 +369,13 @@ def complete(master,donor,plan,out,progress=None):
     # Reject donors with major mismatches near the overlap seam.
     before=float(np.median(np.mean(np.abs(delta[band>0]),axis=1))) if np.any(band) else 255.
     require(before<=38,"donor_boundary_color_or_structure_mismatch")
+    # Historical Aspect Ratio Lock uses smooth overlap correction, not full-resolution edge anchors.
+    offsets=cv2.GaussianBlur(offsets,(0,0),1.25,borderType=cv2.BORDER_REPLICATE)
     # Full-resolution output: exact original TIFF sample values outside mask.
     result=rgb.copy()
-    # Halo avoids seams at processing-strip boundaries, with bounded memory.
-    seam_scale=np.clip(max(w,h)/4000.,.75,2.)
-    near=max(12,round(18*seam_scale));far=max(36,round(48*seam_scale))
-    halo=far+24
-    max_edge_adjustment=0.
+    # Only a one-pixel halo is needed for measured crossing pairs.
+    halo=1
+    max_edge_adjustment=float(np.max(np.abs(offsets)))
     seam_before=[];seam_after=[]
     for y in range(0,h,128):
         end=min(h,y+128)
@@ -388,11 +389,9 @@ def complete(master,donor,plan,out,progress=None):
         local_strip=cv2.remap(local,mx,my,cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE) if local_applied else None
         sx,sy=donor_sampling_maps(mx,my,A,pw,ph,dw,dh,w,h,policy,local_strip)
         samples=cv2.remap(d,sx,sy,cv2.INTER_CUBIC,borderMode=cv2.BORDER_REPLICATE)
-        display=np.clip(samples.astype(np.float32)+adjust,0,255)
+        baseline=samples.astype(np.float32)
+        display=np.clip(baseline+adjust,0,255)
         source_display=display8(rgb[lo:hi],kind,white)
-        baseline=display.copy()
-        display,edge_adjustment=compose_generated_boundary_v3(source_display,display,mask_halo,near,far)
-        max_edge_adjustment=max(max_edge_adjustment,edge_adjustment)
         pix=display[y-lo:end-lo]/255.
         if kind=="CAMERA_RAW":pix=np.clip(pix**2.2*white/.96,0,1)
         vals=np.uint16(np.rint(pix*65535))
@@ -412,7 +411,7 @@ def complete(master,donor,plan,out,progress=None):
     # Reject a systematic residual contour. Texture crossings may carry real
     # gradients, so compare against donor guidance, not flat RGB continuity.
     visible_hold=median_after>8. or (p90_after>24. and median_after>4.)
-    seam_qa.update(boundary_tone_policy=SEAM_POLICY_V3,seam_band_near_px=near,seam_band_far_px=far,
+    seam_qa.update(boundary_tone_policy=SEAM_POLICY_SMOOTH,full_resolution_edge_anchor_applied=False,
         boundary_max_adjustment_display_levels=max_edge_adjustment,boundary_crossings=int(a_errors.size),
         boundary_delta_before=median_before,boundary_delta_after=median_after,
         boundary_delta_p90_after=p90_after,seam_visible_hold=bool(visible_hold))

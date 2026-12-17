@@ -589,6 +589,23 @@ body:has(#intake-canvas-split-viewer:not([hidden])) #tech-dock-messages #intake-
 @media(max-width:800px){#tech-control-dock{height:218px;grid-template-rows:28px 44px minmax(0,1fr);overflow:visible;max-height:none;gap:5px}}
 @media(max-height:380px){#tech-control-dock{position:sticky;bottom:0;left:auto;transform:none;margin:0 auto}}
 
+/* Stable action baseline: status content has its own reserved area. */
+#tech-control-dock{grid-template-rows:28px minmax(0,1fr) 44px;align-content:stretch;gap:6px}
+#tech-control-dock #tech-dock-progress{height:auto;min-height:0;max-height:none;display:grid;grid-template-rows:18px 16px 16px;align-content:start;gap:0;overflow:clip}
+#tech-control-dock #tech-dock-idle,#tech-control-dock #tech-progress-popup{grid-row:1;grid-column:1;min-width:0}
+#tech-control-dock #tech-dock-messages{grid-row:2;grid-column:1;height:16px;min-width:0;overflow:clip}
+#tech-control-dock #tech-dock-progress #simple-stage-name{grid-row:3;grid-column:1;display:block;min-width:0;height:16px;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:16px}
+#tech-control-dock .workspace-rail{grid-row:3;align-self:end;align-items:end;min-height:44px}
+#tech-control-dock #tech-control-panel{align-self:end;min-height:0}
+#tech-control-dock #simple-stage-actions:not([hidden]){grid-template-rows:44px;align-content:end;align-items:stretch;min-height:44px}
+#tech-control-dock #simple-stage-actions :is(#simple-accept,#simple-redo),#tech-control-dock #intake-process,#tech-control-dock .tech-file-label,#tech-control-dock #tech-cloud-open{height:44px;min-height:44px;max-height:44px;margin:0}
+#tech-control-dock .source-entry-panel{align-self:end}
+@media(max-width:800px){
+ #tech-control-dock{grid-template-rows:28px minmax(0,1fr) 94px}
+ #tech-control-dock .workspace-rail{grid-row:3;align-self:end;align-content:end;grid-template-rows:auto;gap:6px}
+ #tech-control-dock .workspace-rail:has(>#tech-control-panel:not([hidden]) #simple-stage-actions:not([hidden])){grid-template-rows:44px 44px}
+ #tech-control-dock[data-environment="true"] .workspace-rail{grid-template-rows:44px!important}
+}
 </style><link rel="stylesheet" href="/editorial-compare.css"></head><body>
 <header><div class="brand">MG <span>4K</span> / TECH MASTER</div><nav><a href="/">MG4K GENERATIVE</a> <a href="/studio">MG4K Studio</a></nav></header>
 <style>.mg4k-embedded body>header{display:none!important}.mg4k-embedded body{padding-top:0}</style><link rel="stylesheet" href="/studio.css">
@@ -1161,6 +1178,8 @@ function arrangeTechWorkspace(){
  const messages=document.createElement("div");messages.id="tech-dock-messages";
  for(const id of ["intake-source-caption","intake-live-preview-caption","live-split-notice","intake-split-notice","intake-canvas-split-notice","intake-canvas-split-status","intake-message","simple-stage-notice"])messages.append(e(id));
  progressSlot.append(messages);
+ const stageLabel=e("simple-stage-name");
+ progressSlot.append(stageLabel);
  document.documentElement.classList.add("tech-docked");
  const measure=()=>{
   const header=document.querySelector("body>header");
@@ -2376,6 +2395,7 @@ function simpleReviewTarget(data){
 function renderSimpleReview(data){
  const panel=e("simple-stage-actions");if(!panel)return;
  const target=simpleReviewTarget(data);
+ if(!target)e("simple-stage-name").textContent="";
  const dock=e("tech-control-dock"),sourcePanel=dock?.querySelector(".source-entry-panel");
  if(dock){
    dock.dataset.job=String(!!data?.job_id);

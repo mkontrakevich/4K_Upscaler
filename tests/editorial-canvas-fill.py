@@ -9,7 +9,7 @@ import numpy as np
 import tifffile
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"scripts"))
-from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,prepare_reference,native_grid,fit_grid,donor_sampling_maps,ASPECT_POLICY,refine_generated_boundary,compose_generated_boundary_v3,boundary_gradient_errors,SEAM_POLICY_V3
+from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,prepare_reference,native_grid,fit_grid,donor_sampling_maps,ASPECT_POLICY,refine_generated_boundary,compose_generated_boundary_v3,boundary_gradient_errors,SEAM_POLICY_V3,SEAM_POLICY_SMOOTH
 rng=np.random.default_rng(42)
 w,h=960,640
 donor=np.full((h,w,3),[125,151,179],np.uint8)
@@ -35,7 +35,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert np.array_equal(result[~missing],rgb[~missing])
     assert np.array_equal(result[missing],donor.astype(np.uint16)[missing]*257)
     assert proof["protected_pixels_unchanged"] is True and proof["geometry_transform"]=="IDENTITY"
-    assert proof["seam_overlap_qa"]["boundary_tone_policy"]==SEAM_POLICY_V3
+    assert proof["seam_overlap_qa"]["boundary_tone_policy"]==SEAM_POLICY_SMOOTH
+    assert proof["seam_overlap_qa"]["full_resolution_edge_anchor_applied"] is False
     assert proof["seam_overlap_qa"]["seam_visible_hold"] is False
     assert proof["seam_overlap_qa"]["visual_review_required"] is True
     assert proof["seam_overlap_qa"]["visual_quality_status"]=="NO_RESIDUAL_WARNING"
