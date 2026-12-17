@@ -36,3 +36,10 @@ Project readiness: initial numerical prototype, approximately 25% of first-stage
 - First audit run 50068572882 failed: both metadata endpoints returned unsupported shape or another ValueError. Added explicit root-folder query and documented public API endpoint with diagnostic keys and reason (92eec3dab705d218e3e8f37b7dcb7f5a4fb246b0). Second run 50068704093 not yet concluded at report writing.
 - Publisher API documentation: https://data.mendeley.com/api/docs/ (public dataset file endpoints list OAuth2; no attempt to bypass authentication).
 - Preserve current 30% MVP estimate until source data and real benchmark are verified. No production changes.
+
+## Source acquisition — verified milestone
+- Run 50068704093 obtained one file metadata record from publisher root-folder endpoint, but rejected an unexpected redirect. Added bounded HTTPS regional S3 support, publisher SHA-256 verification (7367b683755c592c621fe2faccc0730bffdc3d59).
+- Run 50068935033 succeeded: original XLSX 418956 bytes, SHA-256 69601c1b93a60a84ea8c2dc0a84e50cab12f376c8a371dc9c4d77cb38d2b9c6f, matches publisher checksum.
+- Run 50069079934 confirmed 17 worksheets (1 documentation + 8 CT known + 8 ReFace approximations), 66 exact row labels matching PAIRS, 388 expected known subject columns, consistent label hash. No individual data retained in repo or logs.
+- Added real-data benchmark tools/anthro_benchmark.py (4307d93f538cd36fcdcae623cb3b6f3f9d30ddfa) and workflow (44c0612359b95f6b201dae4df9a757e0b5ba2b6c); validates pinned hash, workbook labels and count, excludes approximations, validates complete per-subject distances, checks repeated IDs, runs fixed split and aggregate-only metrics. Run 50069292066 queued at update. Actual scientific result not yet confirmed.
+- Readiness: 35% first-stage research MVP; acquisition blocker resolved, calibration and real-photo transfer validation still open. Production unchanged.
