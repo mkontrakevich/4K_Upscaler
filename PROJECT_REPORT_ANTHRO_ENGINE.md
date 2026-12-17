@@ -55,6 +55,18 @@ Project readiness: initial numerical prototype, approximately 25% of first-stage
 - Implemented mg_anthro_camera.py (0aad1c15d773633155597cd53a0d59117a87b75d), synthetic projection and regression tests (45ff71cfcaa479b96801f19389e88116b703ed2f).
 - Pinhole simulation at relative camera distances 15, 10 and 5 outer-eye spans, yaw 5/10 degrees, pitch 5 degrees, noise standard deviation 0.005/0.01 eye spans; seven predeclared scenarios. No real camera calibration yet.
 - Compare clean ridge model vs camera-augmented training on same subject split; augmentation only on train; exclude two eye anchors fixed by canonicalization. Calibrate per-coordinate marginal intervals separately for each simulated scenario; scenario must be known, not a universal uncertainty guarantee.
-- Benchmark entrypoint 021b3b9a35cbb70f84675b1a0262eac97fa0e28a (run 50077132984); isolated CI 1f703ca574efa1afb643a8a3137f0173ddf96e40 (run 50077163897). Results pending at report update.
+- Benchmark entrypoint 021b3b9a35cbb70f84675b1a0262eac97fa0e28a (run 50077132984); isolated CI 1f703ca574efa1afb643a8a3137f0173ddf96e40 (run 50077163897). Both runs completed successfully; 15 synthetic tests passed; real-data camera benchmark completed (job 154387708693).
 - Same previously evaluated test cohort reused for exploratory robustness comparison. Not an untouched confirmatory holdout. No fitted model release; independent external photo/scan cohort needed.
-- Production and Height Engine unchanged. No readiness increase until results verified.
+- Production and Height Engine unchanged. Readiness updated to ~45% of first-stage research MVP (engineering estimate, not identity accuracy).
+
+### Verified camera results (10 nontrivial landmarks; RMSE in outer-eye spans)
+| Scenario | Clean training | Augmented training |
+|---|---:|---:|
+| Orthographic | 0.03756153 | 0.03693878 |
+| Far perspective | 0.03805366 | 0.03698584 |
+| Close perspective | 0.03996161 | 0.03738178 |
+| Yaw 5 deg | 0.03941515 | 0.03750802 |
+| Yaw 10 + pitch 5 deg | 0.03992798 | 0.03753913 |
+| Landmark noise | 0.03960348 | 0.03778579 |
+| Combined | 0.04517825 | 0.03887472 |
+Mean baseline RMSE 0.04515262. Augmented model improves clean training in all seven predefined scenarios. Combined scenario: 13.95% relative error reduction compared with clean model, 13.90% vs mean baseline. 232/78/78 split unchanged; scenario-conditioned empirical marginal coverage ranges 88.21–91.92%. These are exploratory simulations on CT-derived geometry, not photographs or an independent external cohort. Do not select thresholds on this reused test cohort. No trained coefficients saved, no dense geometry, no production deployment. Next: freeze experimental configuration, implement explicit calibrated-anchor interface and obtain independent consenting paired photos/3D or profile measurements; validate camera normalization and uncertainty before integrating calibrated depth into Height Engine.
