@@ -221,7 +221,15 @@ test("portrait lock routes complete source to non-generative processor and requi
  assert.ok(ui.includes('response.headers.get("x-editorial-master-sha256")!==data.master_sha256'));
  assert.ok(ui.includes('frame.src="/editorial-photo.html?embedded=1"'));
  assert.doesNotMatch(ui,/prepareJob\(|\/api\/jobs[^/]/);
- assert.ok(tech.includes('if(decision==="APPROVED"&&document.documentElement.classList.contains("mg4k-embedded")&&!intakeState?.canvas_fill_available)'));
+ // Approval must not automatically launch paid generation or transfer the TIFF.
+ const decision=tech.slice(tech.indexOf("async function intakeDecision("),tech.indexOf("async function draftAction("));
+ assert.ok(decision.includes('await intakeStatus()'));
+ assert.doesNotMatch(decision,/await\s+(?:launchCanvasFill|intakeHandoff)\s*\(/);
+ const target=tech.slice(tech.indexOf("function simpleReviewTarget("),tech.indexOf("function renderSimpleReview("));
+ assert.match(target,/data\.can_canvas_fill\)return \{kind:"next-canvas"/);
+ assert.match(target,/data\.can_handoff\)return \{kind:"next-handoff"/);
+ const action=tech.slice(tech.indexOf("async function simpleReviewAction("),tech.indexOf("function renderStageRecovery("));
+ assert.ok(action.includes('return target.kind==="next-canvas"?launchCanvasFill():intakeHandoff()'));
  assert.ok(worker.includes('PORTRAIT_TECH_GEOMETRY_HOLD'));
  assert.ok(editorial.includes('technical_geometry_unchanged:a.q.qa_checks?.GEOMETRY_UNCHANGED==="PASS"'));
  });
