@@ -124,3 +124,69 @@ def protect_source_cores(source: Image.Image, candidate: Image.Image, boxes):
     return Image.fromarray(blend), {"version":1,"method":"source_core_bicubic_feather",
         "face_proposals":len(boxes),"source_core_exact":True,
         "human_visual_qa_required":True,"detector_completeness_verified":False}
+
+
+def _face_iou(a, b):
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    intersection = max(0, min(ax+aw, bx+bw)-max(ax, bx)) * max(0, min(ay+ah, by+bh)-max(ay, by))
+    return intersection / max(1, aw*ah+bw*bh-intersection)
+
+
+def check_face_layout(source: Image.Image, candidate: Image.Image, source_boxes, candidate_boxes):
+    """Conservative spatial consistency test. Does not recognize or identify a person."""
+    source_boxes = validate_boxes(source_boxes, source.size)
+    candidate_boxes = validate_boxes(candidate_boxes, candidate.size)
+    if len(source_boxes) != len(candidate_boxes):
+        raise ValueError("IDENTITY_FACE_COUNT_MISMATCH")
+    sx, sy = candidate.width/source.width, candidate.height/source.height
+    remaining = list(candidate_boxes)
+    scores = []
+    for x, y, w, h in source_boxes:
+        expected = (x*sx, y*sy, w*sx, h*sy)
+        ranked = sorted(((_face_iou(expected, b), i) for i, b in enumerate(remaining)), reverse=True)
+        score, index = ranked[0]
+        if score < .65 or (len(ranked) > 1 and ranked[1][0] > .25):
+            raise ValueError("IDENTITY_FACE_LAYOUT_HOLD")
+        remaining.pop(index)
+        scores.append(score)
+    return {"matched_face_proposals":len(scores), "min_box_iou":round(min(scores),4),
+            "layout_check":"position_only_not_biometric", "threshold_experimental":True}
+
+
+def recover_review_candidate(source_path: Path, candidate_path: Path, destination: Path, validation: dict):
+    """Isolated trial: scene QA + face layout + exact-source protected cores.
+    No extra provider request. Unknown coverage is explicit and human review is mandatory.
+    """
+    if (not isinstance(validation, dict) or validation.get("passed") is not True
+            or validation.get("failed_checks") or validation.get("mandatory_failures")
+            or str(validation.get("decision","")).upper().startswith("REJECTED")
+            or validation.get("camera_view_lock", {}).get("passed") is not True):
+        raise ValueError("IDENTITY_SCENE_QA_HOLD")
+    source = load_source(source_path)
+    candidate = load_source(candidate_path)
+    if abs(candidate.height-source.height*candidate.width/source.width) > 1:
+        raise ValueError("IDENTITY_CANVAS_MISMATCH")
+    boxes = detect_face_proposals(source)
+    result_boxes = detect_face_proposals(candidate)
+    layout = check_face_layout(source, candidate, boxes, result_boxes)
+    restored, proof = protect_source_cores(source, candidate, boxes)
+    import hashlib
+    def sha(path):
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_suffix(".partial.png")
+    try:
+        restored.save(temporary, format="PNG")
+        with Image.open(temporary) as decoded:
+            if decoded.mode != "RGB" or decoded.size != restored.size or not np.array_equal(np.asarray(decoded), np.asarray(restored)):
+                raise RuntimeError("IDENTITY_PNG_ROUNDTRIP_MISMATCH")
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return {**proof, **layout, "source_sha256":sha(source_path),
+            "result_sha256":sha(destination), "donor_sha256":sha(candidate_path),
+            "lossless_png_verified":True, "scene_camera_check_passed":True,
+            "face_identity_independently_verified":False,
+            "automatic_acceptance_allowed":False}
