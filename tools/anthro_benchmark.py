@@ -69,6 +69,7 @@ def parse(blob):
     return records
 
 import numpy as np
+from mg_anthro_camera import benchmark_camera
 
 def main():
     records=parse(acquire())
@@ -76,6 +77,7 @@ def main():
     metrics["source_sha256"]=SHA256
     metrics["relative_rmse_improvement"]=1-metrics["rmse"]/metrics["baseline_rmse"]
     print("ANTHRO_REAL_BENCHMARK="+json.dumps(metrics,sort_keys=True,allow_nan=False))
+    print("ANTHRO_CAMERA_BENCHMARK="+json.dumps(benchmark_camera(records),sort_keys=True,allow_nan=False))
 
 if __name__=="__main__":
     main()
