@@ -41,7 +41,7 @@ def files_from(obj):
     if isinstance(obj,list):
         return obj
     if isinstance(obj,dict):
-        for key in ("files","items","data"):
+        for key in ("files","items","data","results"):
             if isinstance(obj.get(key),list):
                 return obj[key]
     raise ValueError("unsupported metadata shape")
@@ -64,18 +64,22 @@ def audit_xlsx(blob):
 
 def main():
     endpoints = [
+        f"https://data.mendeley.com/public-api/datasets/{DATASET}/files?folder_id=root&version=1",
+        f"https://api.data.mendeley.com/datasets/publics/{DATASET}/files?version=1",
         f"https://data.mendeley.com/public-api/datasets/{DATASET}/files?version=1",
         f"https://data.mendeley.com/public-api/datasets/{DATASET}?version=1",
     ]
     files = None
     for i,url in enumerate(endpoints):
         try:
-            files = files_from(json.loads(get(url)))
+            obj = json.loads(get(url))
+            print(json.dumps({"metadata_endpoint":i,"shape":type(obj).__name__,"keys":sorted(obj.keys())[:30] if isinstance(obj,dict) else []}))
+            files = files_from(obj)
             print(json.dumps({"metadata_endpoint":i,"files":len(files)}))
             if files:
                 break
         except Exception as e:
-            print(json.dumps({"metadata_endpoint":i,"error":type(e).__name__,"http_code":getattr(e,"code",None)}))
+            print(json.dumps({"metadata_endpoint":i,"error":type(e).__name__,"http_code":getattr(e,"code",None),"reason":str(e) if type(e) is ValueError else None}))
     if not files:
         raise SystemExit("No public file metadata available")
     count = 0
