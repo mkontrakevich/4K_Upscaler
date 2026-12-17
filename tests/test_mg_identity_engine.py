@@ -3,6 +3,8 @@ import base64
 import io
 import sys
 import unittest
+import tempfile
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mg_identity_engine import (
     face_lock_requested, append_identity_prompt, reference_payload,
     protect_source_cores, validate_boxes, detect_face_proposals,
+    check_face_layout, recover_review_candidate,
 )
 
 
@@ -60,6 +63,39 @@ class IdentityEngineTests(unittest.TestCase):
     def test_blank_image_never_claims_confirmed_face(self):
         with self.assertRaisesRegex(ValueError, "NO_CONFIRMED_FACE"):
             detect_face_proposals(Image.new("RGB", (320,240), "gray"))
+
+    def test_face_layout_rejects_missing_extra_and_moved_faces(self):
+        target = self.source.resize((320,240))
+        expected = [(x*2,y*2,w*2,h*2) for x,y,w,h in self.boxes]
+        self.assertEqual(check_face_layout(self.source,target,self.boxes,expected)["min_box_iou"],1.0)
+        for boxes in [expected[:1], expected+[(1,1,25,25)], [(1,1,25,25),expected[1]]]:
+            with self.assertRaises(ValueError):
+                check_face_layout(self.source,target,self.boxes,boxes)
+
+    def test_recovery_roundtrip_and_explicit_review_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src, donor, dst = [root / n for n in ("source.png","donor.png","review.png")]
+            self.source.save(src)
+            Image.new("RGB",(320,240),(4,8,12)).save(donor)
+            scene = {"passed":True,"camera_view_lock":{"passed":True}}
+            with self.assertRaisesRegex(ValueError,"SCENE_QA_HOLD"):
+                recover_review_candidate(src,donor,dst,{"passed":True})
+            self.assertFalse(dst.exists())
+            expected_boxes = [(x*2,y*2,w*2,h*2) for x,y,w,h in self.boxes]
+            with patch("mg_identity_engine.detect_face_proposals",side_effect=[self.boxes,expected_boxes]):
+                proof = recover_review_candidate(src,donor,dst,scene)
+            self.assertTrue(proof["lossless_png_verified"])
+            self.assertFalse(proof["automatic_acceptance_allowed"])
+            self.assertFalse(proof["face_identity_independently_verified"])
+            self.assertFalse(proof["detector_completeness_verified"])
+            self.assertTrue(dst.exists())
+            with Image.open(dst) as im:
+                expected = np.asarray(self.source.resize(im.size,Image.Resampling.BICUBIC))
+                actual = np.asarray(im)
+                for x,y,w,h in self.boxes:
+                    np.testing.assert_array_equal(actual[y*2:(y+h)*2,x*2:(x+w)*2],
+                                                  expected[y*2:(y+h)*2,x*2:(x+w)*2])
 
 
 if __name__ == "__main__":
