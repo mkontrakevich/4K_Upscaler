@@ -518,6 +518,7 @@ body:has(#intake-tech-details[hidden]) #tech-control-panel:not(:has(#source-uplo
 #tech-control-dock #file:disabled+.tech-file-label{opacity:.5;pointer-events:none}
 #tech-control-dock #tech-dock-messages{display:grid;gap:2px;min-width:0;color:#a9c5d6;font-size:11px;line-height:1.25}
 #tech-control-dock #tech-dock-messages>p{margin:0;overflow-wrap:anywhere}
+#tech-control-dock #tech-dock-messages #simple-stage-notice{margin:0}
 #tech-control-dock #tech-dock-messages>p:empty{display:none!important}
 #tech-control-dock #intake-source-caption,#tech-control-dock #intake-live-preview-caption,#tech-control-dock #live-split-notice,#tech-control-dock #intake-split-notice,#tech-control-dock #intake-canvas-split-notice,#tech-control-dock #intake-canvas-split-status{display:none!important}
 body:has(#intake-source-stage:not([hidden])):not(:has(#intake-live-preview:not([hidden]),#intake-split-viewer:not([hidden]),#intake-image-workspace:not([hidden]))) #tech-dock-messages #intake-source-caption{display:block!important}
@@ -2324,7 +2325,7 @@ function renderSimpleReview(data){
  if(sourcePanel)sourcePanel.dataset.job=data?.job_id||"";
  if(e("tech-diagnostics-link"))e("tech-diagnostics-link").hidden=!data?.job_id||e("intake-tech-details").hidden;
  panel.hidden=!target;panel.dataset.kind=target?.kind||"";
- if(!target)return;
+ if(!target){panel.dataset.identity="";e("simple-stage-notice").textContent="";return;}
  const identity=data.job_id+":"+target.kind+":"+target.label;
  if(panel.dataset.identity!==identity){panel.dataset.identity=identity;e("simple-stage-notice").textContent="";}
  e("simple-stage-name").textContent=target.label;

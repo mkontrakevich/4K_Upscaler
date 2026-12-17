@@ -518,3 +518,10 @@ test("source actions stay visible and cloud browser opens as native dialog outsi
  assert.match(html,/\["intake-source-caption","intake-live-preview-caption","live-split-notice"/);
  assert.doesNotMatch(html,/replaceLink.id="tech-replace-file"/);
 });
+
+
+test("split comparison can update its notice after the notice moves to the dock",()=>{
+ const split=readFileSync("site/editorial-split.js","utf8");
+ assert.ok(split.includes('root.ownerDocument?.getElementById(prefix+"-notice")'));
+ assert.match(html,/if\(!target\)\{panel.dataset.identity="";e\("simple-stage-notice"\).textContent="";return;\}/);
+});

@@ -18,7 +18,8 @@
     const range=find("intake-split-range");
     const handle=find("intake-split-handle");
     const percent=find("intake-split-percent");
-    const notice=find("intake-split-notice");
+    // In TECH MASTER, status text lives in the fixed dock, not in the viewer.
+    const notice=find("intake-split-notice")||root.ownerDocument?.getElementById(prefix+"-notice");
     const zoomLabel=find("intake-split-zoom-label");
     const nativeSource=find("intake-split-source-native");
     const nativeTech=find("intake-split-tech-native");
