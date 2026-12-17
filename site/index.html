@@ -362,7 +362,7 @@ body{overflow-x:hidden}
           <button class="btn ghost" id="scene-show-all" type="button">Все настройки</button>
         </div>
       </div>
-      <label id="portrait-lock-control" style="display:flex;align-items:center;gap:10px;margin:10px 0;font-weight:600"><input id="portrait-lock-toggle" type="checkbox"> PORTRAIT LOCK · лицо без перерисовки</label>
+      <label id="portrait-lock-control" style="display:flex;align-items:center;gap:10px;margin:10px 0;font-weight:600"><input id="portrait-lock-toggle" type="checkbox"> FACE LOCK · сохранить лица без перерисовки (весь кадр)</label>
       <div class="lock-list" id="lock-list"></div>
       <div class="lock-actions">
         <button class="btn ghost" id="reset-locks" type="button">По умолчанию</button>
@@ -1339,9 +1339,8 @@ async function analyzeCurrentSource(force=false){
 
 function portraitLockActive(){
   const item=currentSourceItem();
-  if(!item||!STUDIO_PATH)return false;
-  if(STUDIO_PATH)return /portrait|портрет/i.test(String(sceneAnalysis?.scene_type||""))||(sceneAnalysis?.relevant_locks||[]).some(x=>x.id==="faces_identity"&&Number(x.confidence||0)>=0.65)||manualLockIds.has("faces_identity")&&locks.faces_identity==="hard";
-  if(typeof item.portraitLockOverride==="boolean")return item.portraitLockOverride;
+  if(!item)return false;
+  if(!STUDIO_PATH&&typeof item.portraitLockOverride==="boolean")return item.portraitLockOverride;
   return /portrait|портрет/i.test(String(sceneAnalysis?.scene_type||""))||
     (sceneAnalysis?.relevant_locks||[]).some(x=>x.id==="faces_identity"&&Number(x.confidence||0)>=0.65)||
     manualLockIds.has("faces_identity")&&locks.faces_identity==="hard";
@@ -3152,6 +3151,6 @@ window.addEventListener("pageshow",e=>{if(e.persisted){if(STUDIO_PATH)location.r
 <script src="/editorial-import.js" defer></script>
 <script src="/unified-workflow.js" defer></script>
 <link rel="stylesheet" href="/studio.css">
-<style>#mg4k-shell.unified-tech-active > :not(.topbar):not(.workflow-nav):not(#unified-tech):not(#unified-status){display:none!important} #unified-tech[hidden]{display:none!important} .mg4k-unified .mode-switch,.mg4k-unified #portrait-lock-control{display:none!important} #portrait-lock-control{display:none!important}</style>
+<style>#mg4k-shell.unified-tech-active > :not(.topbar):not(.workflow-nav):not(#unified-tech):not(#unified-status){display:none!important} #unified-tech[hidden]{display:none!important} .mg4k-unified .mode-switch,.mg4k-unified #portrait-lock-control{display:none!important}</style>
 </body>
 </html>
