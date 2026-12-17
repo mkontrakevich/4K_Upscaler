@@ -50,3 +50,11 @@ Project readiness: initial numerical prototype, approximately 25% of first-stage
 - Nose tip MAE 0.03507152930643436 eye spans; subnasale 0.03438943914130637; upper lip 0.02872162272502204; lower lip 0.028322002903252878; mouth corners 0.03122608158380956 and 0.03249412360957636. These are aggregate normalized errors, not identity accuracy or mm measurements.
 - Important: input XY is orthographic projection of reconstructed CT landmark data, not a raw photo. Eye anchors are zero by construction; overall RMSE/coverage include these trivial coordinates. Next benchmark must report nontrivial points separately, robustness to perspective and measurement noise, independent real-image holdout. No fitted weights exported or integrated into Height Engine. No assertion of full facial geometry or identity verification.
 - Research MVP readiness ~40% (engineering estimate). Existing Upscaler and main branch unchanged.
+
+## Camera robustness experiment v0.4
+- Implemented mg_anthro_camera.py (0aad1c15d773633155597cd53a0d59117a87b75d), synthetic projection and regression tests (45ff71cfcaa479b96801f19389e88116b703ed2f).
+- Pinhole simulation at relative camera distances 15, 10 and 5 outer-eye spans, yaw 5/10 degrees, pitch 5 degrees, noise standard deviation 0.005/0.01 eye spans; seven predeclared scenarios. No real camera calibration yet.
+- Compare clean ridge model vs camera-augmented training on same subject split; augmentation only on train; exclude two eye anchors fixed by canonicalization. Calibrate per-coordinate marginal intervals separately for each simulated scenario; scenario must be known, not a universal uncertainty guarantee.
+- Benchmark entrypoint 021b3b9a35cbb70f84675b1a0262eac97fa0e28a (run 50077132984); isolated CI 1f703ca574efa1afb643a8a3137f0173ddf96e40 (run 50077163897). Results pending at report update.
+- Same previously evaluated test cohort reused for exploratory robustness comparison. Not an untouched confirmatory holdout. No fitted model release; independent external photo/scan cohort needed.
+- Production and Height Engine unchanged. No readiness increase until results verified.
