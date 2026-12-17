@@ -54,7 +54,8 @@ def refine_registered_depth(field, anchors, *, registration):
         raise ValueError("one to 32 registered anchors required")
     yy,xx=np.indices(z.shape,dtype=np.float64)
     denom=np.zeros(z.shape); delta=np.zeros(z.shape); spread=np.zeros(z.shape)
-    seen=set(); records=dict(field.anchors)
+    seen=set(); records={name:{**a,"prior_evidence":a.get("evidence"),
+        "evidence":"refined_surface_not_holdout"} for name,a in field.anchors.items()}
     for name,a in anchors.items():
         p=np.asarray(a["xy"],dtype=float)
         if p.shape!=(2,) or not np.isfinite(p).all() or np.any(p!=np.floor(p)):
@@ -82,6 +83,11 @@ def refine_registered_depth(field, anchors, *, registration):
     unc=np.where(m,np.maximum(u,gain*spread/denom),np.nan).astype(np.float32)
     for a in anchors.values():
         x,y=map(int,a["xy"]); out[y,x]=a["z"]
+    for name in field.anchors:
+        a=records[name]; x,y=map(round,a["xy"])
+        a["prior_relative_z"]=a["relative_z"]
+        a["relative_z"]=float(out[y,x])
+        a["uncertainty_scale"]=float(unc[y,x])
     return HeightField(out,unc,m.copy(),records,field.face_width_px,field.origin_xy,
                        version="mg-anthro-registered-0.1")
 
