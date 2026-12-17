@@ -1454,6 +1454,7 @@ async function handleApi(request, env, ctx, url) {
       image_buffer: "private Cloudflare R2, session-scoped",
       billing_mode: billingMode(env),
       billing_enabled: billingEnabled(env),
+      identity_engine_trial_enabled: String(env.MG4K_IDENTITY_ENGINE_TRIAL_ENABLED||"")==="1",
       scene_analysis_enabled: sceneAnalysisEnabled(env),
       scene_analysis_model: sceneAnalysisEnabled(env) ? sceneAnalysisModel(env) : null,
       prompt_assistant_enabled: promptAssistantEnabled(env),
@@ -1660,6 +1661,15 @@ async function handleApi(request, env, ctx, url) {
 
     const mode = String(form.get("mode") || "generative");
     if(!["generative","portrait_lock","text_lock","selective_text_lock"].includes(mode))return json({error:"unsupported_processing_mode"},400);
+    if(!locks||typeof locks!=="object"||Array.isArray(locks))return json({error:"invalid_lock_profile"},400);
+    // Never trust a client-supplied internal trial marker in the generic lock profile.
+    delete locks.identity_engine_trial;
+    const identityTrial=String(form.get("identity_engine_trial")||"")==="1";
+    if(identityTrial){
+      if(String(env.MG4K_IDENTITY_ENGINE_TRIAL_ENABLED||"")!=="1")return json({error:"identity_engine_trial_disabled"},409);
+      if(mode!=="generative"||String(locks.text_signage||"").toLowerCase()==="hard"||request.headers.get("x-editorial-job-id"))return json({error:"identity_engine_trial_incompatible_mode"},409);
+      locks={...locks,camera:"hard",geometry:"hard",faces_identity:"hard",identity_engine_trial:"1"};
+    }
     if(mode==="portrait_lock")locks={...locks,camera:"hard",faces_identity:"hard"};
     if(String(form.get("text_lock_policy")||"")==="strict-v1"&&String(locks.text_signage||"").toLowerCase()==="hard"&&!["text_lock","selective_text_lock"].includes(mode))return json({error:"text_lock_requires_source_mode"},409);
     if(mode==="text_lock"||mode==="selective_text_lock")locks={...locks,camera:"hard",geometry:"hard",text_signage:"hard"};
