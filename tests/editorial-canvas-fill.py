@@ -37,6 +37,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert proof["protected_pixels_unchanged"] is True and proof["geometry_transform"]=="IDENTITY"
     assert proof["seam_overlap_qa"]["boundary_tone_policy"]==SEAM_POLICY_V3
     assert proof["seam_overlap_qa"]["seam_visible_hold"] is False
+    assert proof["seam_overlap_qa"]["visual_review_required"] is True
+    assert proof["seam_overlap_qa"]["visual_quality_status"]=="NO_RESIDUAL_WARNING"
     assert abs(proof["generated_fraction"]-float(missing.mean()))<1e-8
     assert sha(master)==plan["master_sha256"]
     try:preflight(master,{**plan,"background_fraction":.01})

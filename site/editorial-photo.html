@@ -2103,7 +2103,7 @@ function renderTechnicalProgress(data){
   canvasFailed=["HOLD","FAILED"].includes(canvas?.status);
   if(canvas?.can_download===true&&canvas?.decision==="APPROVED"){label="Заполнение утверждено";progress=100;}
   else if(canvasFailed){label=canvas?.can_reuse_donor?"Заполнение остановлено · доступно восстановление без оплаты":"Заполнение остановлено · "+(canvas?.error||"ошибка обработки");progress=null;}
-  else if(canvas?.can_review===true){label="Проверьте заполнение";progress=null;}
+  else if(canvas?.can_review===true){label=canvas.proof?.seam_overlap_qa?.seam_visible_hold?"Окружение готово · проверьте границу заполнения":"Окружение готово · визуальная приёмка";progress=null;}
   else if(canvas?.active===true){label=labels[canvas.stage]||"Заполнение окружения";progress=Number.isFinite(canvas.progress)?Math.max(0,Math.min(99,canvas.progress)):null;}
   else{label=data.canvas_geometry_warning?"Геометрия не подтверждена · заполнение доступно":"Геометрия утверждена · заполните окружение";progress=null;}
  }else if(!pending&&finished&&!data.approval){label=needsReview?"Обработка завершена · не все операции подтверждены":"Обработка завершена · требуется приёмка";}

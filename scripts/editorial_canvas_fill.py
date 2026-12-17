@@ -416,7 +416,11 @@ def complete(master,donor,plan,out,progress=None):
         boundary_max_adjustment_display_levels=max_edge_adjustment,boundary_crossings=int(a_errors.size),
         boundary_delta_before=median_before,boundary_delta_after=median_after,
         boundary_delta_p90_after=p90_after,seam_visible_hold=bool(visible_hold))
-    require(not visible_hold,"CANVAS_SEAM_VISIBLE_HOLD")
+    # Semi-automatic workflow: seam appearance is a human visual decision.
+    # This warning never bypasses mask, alignment, coverage, or exact
+    # protected-pixel read-back checks below. Keep the candidate reviewable.
+    seam_qa["visual_review_required"]=True
+    seam_qa["visual_quality_status"]="REVIEW_REQUIRED" if visible_hold else "NO_RESIDUAL_WARNING"
     protected_hash=hashlib.sha256();result_hash=hashlib.sha256();remaining=0;changed=0
     for y in range(0,h,128):
         m=missing[y:y+128];a=rgb[y:y+128];b=result[y:y+128]
