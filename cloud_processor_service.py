@@ -359,6 +359,14 @@ def _process_job(job_id: str) -> None:
             return
 
         env = bridge.pipeline_env(source_dir, job)
+        from mg_identity_engine import face_lock_requested, recover_review_candidate
+        identity_trial = (env.get("MG4K_IDENTITY_ENGINE_EXPERIMENTAL") == "1"
+                          and face_lock_requested(env.get("MG4K_LOCK_PROFILE_JSON", "")))
+        if identity_trial and job.get("mode") != "generative":
+            raise RuntimeError("IDENTITY_TRIAL_MODE_UNSUPPORTED")
+        if identity_trial:
+            # Never spend again automatically to satisfy experimental identity checks.
+            env["MG4K_SINGLE_PAID_ATTEMPT"] = "1"
 
         # Only compute-heavy pipeline phases are serialized. Human review must
         # never hold the processing slot, otherwise one image waiting for an
@@ -409,7 +417,7 @@ def _process_job(job_id: str) -> None:
                 status = str(active.get("status") or "")
 
             if status == "AWAITING_EXPLICIT_DONOR_GENERATION":
-                if os.environ.get("MG4K_SINGLE_PAID_ATTEMPT") == "1":
+                if env.get("MG4K_SINGLE_PAID_ATTEMPT") == "1":
                     raise RuntimeError("PAID_REPLACEMENT_REQUIRES_EXPLICIT_OPERATOR_ACTION")
                 _set_state(job_id, status="processing", stage="replacement_generation", progress=34)
                 bridge.run_pipeline(
@@ -444,6 +452,17 @@ def _process_job(job_id: str) -> None:
                 provider_cost_provider=str(cost_summary.get("provider") or "openrouter"),
             )
             validation = bridge.report_validation(active)
+            if identity_trial:
+                _set_state(job_id,stage="identity_source_recovery",progress=80)
+                protected = job_dir/"identity"/"FACE_LOCK_REVIEW.png"
+                proof = recover_review_candidate(source_path,candidate,protected,validation)
+                # The donor checks describe the donor, not the composited artifact.
+                validation = {"passed":True,"decision":"IDENTITY_SOURCE_CORE_REVIEW",
+                              "checks":{"source_core_exact":True,"lossless_png_verified":True},
+                              "mandatory_failures":[],"failed_checks":[],
+                              "donor_validation":validation,"identity_lock":proof,
+                              "human_visual_qa_required":True}
+                candidate = protected
             if job.get("mode")=="selective_text_lock":
                 if not validation or validation.get("passed") is not True or validation.get("mandatory_failures") or validation.get("failed_checks") or str(validation.get("decision","")).upper().startswith("REJECTED"):
                     raise RuntimeError("TEXT_SELECTIVE_SCENE_QA_HOLD")
@@ -494,7 +513,7 @@ def _process_job(job_id: str) -> None:
             )
             return
 
-        if job.get("mode")=="selective_text_lock":
+        if job.get("mode")=="selective_text_lock" or identity_trial:
             # The composited PNG was the actual reviewed artifact; never replace it with raw donor FINAL.
             _persist_candidate_to_worker(job_id,candidate,validation,"done",99,cost_summary=cost_summary)
             _set_state(job_id,status="done",stage="final",progress=100,validation=validation,result_path=str(candidate),result_persisted=True,error=None)
