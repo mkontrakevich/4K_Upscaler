@@ -1,0 +1,100 @@
+"""Read-only source audit. Never print subject values or persist raw data.
+Only public publisher URLs, no tokens, no deployment.
+"""
+import hashlib
+import io
+import json
+import urllib.request
+import urllib.parse
+import zipfile
+from pathlib import PurePosixPath
+from openpyxl import load_workbook
+
+DATASET = "cnc2j4h26b"
+MAX = 20 * 1024 * 1024
+HOSTS = {"data.mendeley.com", "api.data.mendeley.com", "api.mendeley.com"}
+
+def allowed(url):
+    p = urllib.parse.urlsplit(url)
+    return p.scheme == "https" and (p.hostname in HOSTS or
+            (p.hostname or "").endswith(".s3.amazonaws.com") or
+            (p.hostname or "").endswith(".s3.eu-central-1.amazonaws.com")) and not p.username and not p.password
+
+class SafeRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not allowed(newurl):
+            raise ValueError("unexpected redirect host")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+def get(url):
+    if not allowed(url):
+        raise ValueError("unexpected source host")
+    req = urllib.request.Request(url, headers={"Accept":"application/json, application/octet-stream, */*",
+                                               "User-Agent":"MG-Anthro-Research/0.3"})
+    with urllib.request.build_opener(SafeRedirect()).open(req, timeout=25) as r:
+        data = r.read(MAX+1)
+        if len(data)>MAX:
+            raise ValueError("source exceeds audit bound")
+        return data
+
+def files_from(obj):
+    if isinstance(obj,list):
+        return obj
+    if isinstance(obj,dict):
+        for key in ("files","items","data"):
+            if isinstance(obj.get(key),list):
+                return obj[key]
+    raise ValueError("unsupported metadata shape")
+
+def audit_xlsx(blob):
+    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        if sum(x.file_size for x in archive.infolist()) > MAX*5:
+            raise ValueError("uncompressed workbook too large")
+    wb = load_workbook(io.BytesIO(blob), read_only=True, data_only=True)
+    try:
+        # Only dimensions and counts; do not print cells or subject labels.
+        sheets = []
+        for i,s in enumerate(wb):
+            if (s.max_row or 0)>10000 or (s.max_column or 0)>2000:
+                raise ValueError("sheet exceeds audit bound")
+            sheets.append({"sheet_index":i, "rows":s.max_row,"columns":s.max_column})
+        return sheets
+    finally:
+        wb.close()
+
+def main():
+    endpoints = [
+        f"https://data.mendeley.com/public-api/datasets/{DATASET}/files?version=1",
+        f"https://data.mendeley.com/public-api/datasets/{DATASET}?version=1",
+    ]
+    files = None
+    for i,url in enumerate(endpoints):
+        try:
+            files = files_from(json.loads(get(url)))
+            print(json.dumps({"metadata_endpoint":i,"files":len(files)}))
+            if files:
+                break
+        except Exception as e:
+            print(json.dumps({"metadata_endpoint":i,"error":type(e).__name__,"http_code":getattr(e,"code",None)}))
+    if not files:
+        raise SystemExit("No public file metadata available")
+    count = 0
+    for i,f in enumerate(files):
+        if not isinstance(f,dict):
+            continue
+        name = f.get("filename") or f.get("name") or ""
+        suffix = PurePosixPath(name).suffix.lower()
+        info = f.get("content_details") or {}
+        url = info.get("download_url") or f.get("download_url")
+        if suffix != ".xlsx" or not isinstance(url,str):
+            print(json.dumps({"file_index":i,"suffix":suffix,"download_link_available":bool(url)}))
+            continue
+        blob = get(url)
+        print(json.dumps({"file_index":i,"format":"xlsx","sha256":hashlib.sha256(blob).hexdigest(),
+                          "bytes":len(blob),"sheets":audit_xlsx(blob)}))
+        count += 1
+    if not count:
+        raise SystemExit("No inspectable XLSX found; review publisher metadata")
+
+if __name__ == "__main__":
+    main()
