@@ -538,6 +538,34 @@ body:has(#intake-canvas-split-viewer:not([hidden])) #tech-dock-messages #intake-
 #dock-yandex .yandex-link-row input{min-width:0;width:100%;font-size:16px}
 #dock-yandex #yandex-status{margin:8px 0 0}
 @media(max-width:800px){#tech-control-dock{height:232px;gap:4px}#tech-control-dock .dock-navigation{grid-template-columns:minmax(0,1fr) auto;gap:4px}#tech-dock-tools{font-size:10px}#tech-control-dock #tech-workflow-nav .workflow-step strong{font-size:9px}#tech-control-dock #dock-yandex{padding:12px}#dock-yandex .yandex-link-row{grid-template-columns:minmax(0,1fr)}}
+/* Final dock layout: intrinsic height, no nested scrolling, horizontal actions. */
+#tech-control-dock{height:auto;max-height:none;overflow:visible;overscroll-behavior:auto;gap:6px;box-sizing:border-box}
+#tech-control-dock .workspace-rail,#tech-control-dock #tech-control-panel,#tech-control-dock #tech-dock-progress,#tech-control-dock #tech-dock-messages{height:auto;max-height:none;overflow:visible;min-height:0;min-width:0}
+#tech-control-dock .workspace-rail{display:grid;grid-template-columns:minmax(0,1fr);align-items:end;gap:8px;scrollbar-width:auto}
+#tech-control-dock .workspace-rail:has(>#tech-control-panel:not([hidden]) #simple-stage-actions:not([hidden])),#tech-control-dock .workspace-rail:has(>#tech-control-panel:not([hidden]) #intake-process:not([hidden])){grid-template-columns:minmax(0,1fr) minmax(0,1.35fr)}
+#tech-control-dock .source-entry-panel{grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:6px}
+#tech-control-dock #tech-control-panel{gap:4px;padding:0}
+#tech-control-dock #simple-stage-actions:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:end;gap:6px}
+#tech-control-dock #simple-stage-actions[data-kind="next-canvas"]:not([hidden]){grid-template-columns:minmax(0,1.65fr) minmax(0,1fr)}
+#tech-control-dock #simple-stage-actions #simple-stage-name{grid-column:1/-1;min-width:0}
+#tech-control-dock #simple-stage-actions #simple-accept,#tech-control-dock #simple-stage-actions #simple-redo{grid-column:auto;width:100%;margin:0;min-width:0}
+#tech-control-dock #simple-stage-actions:has(#simple-redo[hidden]) #simple-accept,#tech-control-dock #simple-stage-actions:has(#simple-accept[hidden]) #simple-redo{grid-column:1/-1}
+#tech-control-dock #simple-stage-actions [hidden],#tech-control-dock #tech-control-panel[hidden]{display:none!important}
+#tech-control-dock .raw-process-actions{padding:0;border:0;margin:0}
+#tech-control-dock .raw-process-actions #intake-process:not([hidden]){width:100%;margin:0}
+#tech-control-dock .btn,#tech-control-dock .tech-file-label,#tech-control-dock #tech-cloud-open{box-sizing:border-box;min-height:44px;white-space:normal;overflow-wrap:normal;word-break:normal;line-height:1.2}
+#tech-control-dock #tech-dock-tools{align-self:start}
+#tech-control-dock #tech-dock-messages{gap:2px}
+#tech-control-dock #tech-dock-messages>p{margin:0}
+@media(max-width:800px){
+ #tech-control-dock{height:auto;max-height:none;overflow:visible;gap:5px}
+ #tech-control-dock .workspace-rail:has(>#tech-control-panel:not([hidden]) #simple-stage-actions:not([hidden])),#tech-control-dock .workspace-rail:has(>#tech-control-panel:not([hidden]) #intake-process:not([hidden])){grid-template-columns:minmax(0,1fr)}
+ #tech-control-dock #simple-stage-actions[data-kind="next-canvas"]:not([hidden]){grid-template-columns:minmax(0,1.65fr) minmax(0,1fr)}
+ #tech-control-dock .btn,#tech-control-dock .tech-file-label,#tech-control-dock #tech-cloud-open{font-size:12px;padding:7px 5px}
+}
+/* An unusually short landscape viewport uses the document scroll, not a dock scroll. */
+@media(max-height:380px){.tech-docked #tech-control-dock{position:sticky;bottom:0;left:auto;transform:none;margin:0 auto;width:calc(100% - 12px)}.tech-docked main{padding-bottom:18px}}
+
 </style><link rel="stylesheet" href="/editorial-compare.css"></head><body>
 <header><div class="brand">MG <span>4K</span> / TECH MASTER</div><nav><a href="/">MG4K GENERATIVE</a> <a href="/studio">MG4K Studio</a></nav></header>
 <style>.mg4k-embedded body>header{display:none!important}.mg4k-embedded body{padding-top:0}</style><link rel="stylesheet" href="/studio.css">

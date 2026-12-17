@@ -525,3 +525,15 @@ test("split comparison can update its notice after the notice moves to the dock"
  assert.ok(split.includes('root.ownerDocument?.getElementById(prefix+"-notice")'));
  assert.match(html,/if\(!target\)\{panel.dataset.identity="";e\("simple-stage-notice"\).textContent="";return;\}/);
 });
+
+
+test("operational dock has intrinsic height and horizontal actions without nested scrolling",()=>{
+ const css=between("/* Final dock layout:","</style><link rel=\"stylesheet\" href=\"/editorial-compare.css\">");
+ assert.match(css,/#tech-control-dock\{height:auto;max-height:none;overflow:visible/);
+ assert.match(css,/#tech-control-dock \.workspace-rail,#tech-control-dock #tech-control-panel,#tech-control-dock #tech-dock-progress,#tech-control-dock #tech-dock-messages\{height:auto;max-height:none;overflow:visible/);
+ assert.match(css,/#simple-stage-actions:not\(\[hidden\]\)\{display:grid;grid-template-columns:minmax\(0,1fr\) minmax\(0,1fr\)/);
+ assert.match(css,/grid-template-columns:minmax\(0,1fr\) minmax\(0,1\.35fr\)/);
+ assert.match(css,/\[data-kind="next-canvas"\]:not\(\[hidden\]\)\{grid-template-columns:minmax\(0,1\.65fr\) minmax\(0,1fr\)/);
+ assert.match(css,/:has\(#simple-redo\[hidden\]\) #simple-accept/);
+ assert.doesNotMatch(css,/overflow(?:-y)?:auto/);
+});
