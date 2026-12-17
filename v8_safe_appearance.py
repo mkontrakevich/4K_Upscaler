@@ -1031,7 +1031,7 @@ def generation_request_prompt(reference: Path) -> tuple[str, dict[str, Any]]:
     return prompt, aspect
 
 
-def generate_image(key: str, reference: Path, trace_name: str, seed: int) -> tuple[Image.Image, dict[str, Any]]:
+def generate_image(key: str, reference: Path, trace_name: str, seed: int, *, original_source: Path | None = None) -> tuple[Image.Image, dict[str, Any]]:
     request_prompt, aspect = generation_request_prompt(reference)
     input_references = [{"type": "image_url", "image_url": {"url": image_data(reference)}}]
     from mg_identity_engine import (
@@ -1041,7 +1041,9 @@ def generate_image(key: str, reference: Path, trace_name: str, seed: int) -> tup
     if face_lock_requested(os.environ.get("MG4K_LOCK_PROFILE_JSON", "")):
         request_prompt = append_identity_prompt(request_prompt)
         if os.environ.get("MG4K_IDENTITY_ENGINE_EXPERIMENTAL") == "1":
-            source_for_identity = load_source(reference)
+            if original_source is None:
+                raise RuntimeError("IDENTITY_ORIGINAL_SOURCE_REQUIRED")
+            source_for_identity = load_source(original_source)
             boxes = detect_face_proposals(source_for_identity)
             face_refs, locations = reference_payload(source_for_identity, boxes)
             input_references.extend(face_refs)
@@ -3466,7 +3468,7 @@ def _process_impl(
         else:
             logging.info("GENERATION | Calling %s (%s). Legacy Seedream RAWs are blocked.", CFG.get("generator_display_name", "Configured OpenRouter image model"), CFG["model"])
         seed = random.SystemRandom().randint(1, 2_147_483_646) if force_generation else int(CFG["seed_base"]) + int(sha256[:8], 16) % 1_000_000
-        donor, usage = generate_image(active_key, reference_path, f"{sha256[:10]}_appearance_donor", seed)
+        donor, usage = generate_image(active_key, reference_path, f"{sha256[:10]}_appearance_donor", seed, original_source=source_path)
         whole_scene_gate, whole_scene_audit = whole_scene_quality_gate(reference, donor)
         attempt_label = f"ATTEMPT_{seed}"
         whole_scene_audit_path = out_path(AUDIT_FOLDER, source_path, sha256, f"WHOLE_SCENE_TECHNICAL_AUDIT_{attempt_label}")
