@@ -1011,7 +1011,7 @@ test("canvas completion requires approved masked master, explicit single paid co
  const digest=await crypto.subtle.digest("SHA-256",bytes);
  const donorSHA=[...new Uint8Array(digest)].map(v=>v.toString(16).padStart(2,"0")).join("");
  await h.r2.put(runRoot+"donor.input",bytes,{sha256:digest,httpMetadata:{contentType:"image/jpeg"},customMetadata:{sha256:donorSHA,object_mask_sha256:"e".repeat(64)}});
- await h.r2.put(runRoot+"object-mask-receipt.json",JSON.stringify({policy:"OBJECT_AWARE_CANVAS_FILL_V1",seam_policy:"OBJECT_AWARE_SEAM_V2",seed_collar:true,mask_sha256:"e".repeat(64),edit_fraction:.25}));
+ await h.r2.put(runRoot+"object-mask-receipt.json",JSON.stringify({policy:"OBJECT_AWARE_CANVAS_FILL_V1",seam_policy:"SURFACE_LAYER_COMPOSITE_V3",seed_collar:true,layer_sha256:"f".repeat(64),layer_count:1,mask_sha256:"e".repeat(64),edit_fraction:.25}));
  await h.r2.put(runRoot+"object-manifest.json",JSON.stringify({policy:"OBJECT_AWARE_CANVAS_FILL_V1"}));
  delete h.env.OPENROUTER_API_KEY;
  const held=await (await h.call("/api/editorial/job/status?job="+job.job_id)).json();
@@ -1035,8 +1035,8 @@ test("canvas completion requires approved masked master, explicit single paid co
  const preview=new Uint8Array(2048);preview.set([255,216,255,9]);
  const outputSHA=await putAsset("filled16.tif",filled,"image/tiff"),previewSHA=await putAsset("preview.jpg",preview,"image/jpeg");
  const proof={policy:"MASKED_CANVAS_FILL_V1",status:"AWAITING_HUMAN_QA",master_sha256:sha,original_source_sha256:job.source_sha256,
-  width:q.width,height:q.height,bit_depth:16,protected_pixels_unchanged:true,protected_sha256:"b".repeat(64),geometry_transform:"IDENTITY",generation_scope:"OBJECT_AWARE_CANVAS",object_policy:"OBJECT_AWARE_CANVAS_FILL_V1",seam_policy:"OBJECT_AWARE_SEAM_V2",seam_overlap_qa:{seed_collar:true},object_mask_sha256:"e".repeat(64),base_coverage:true,base_fraction:.2,edited_fraction:.25,HDR_applied:false,generated_fraction:.25,donor_sha256:donorSHA,output_sha256:outputSHA,output_bytes:filled.length,preview_sha256:previewSHA,preview_bytes:preview.length,alignment:{alignment_p90_fraction:0},generated_signal_native_dimensions:[640,480]};
- await h.r2.put(out+"object-mask-receipt.json",JSON.stringify({policy:"OBJECT_AWARE_CANVAS_FILL_V1",seam_policy:"OBJECT_AWARE_SEAM_V2",seed_collar:true,mask_sha256:"e".repeat(64),edit_fraction:.25}));
+  width:q.width,height:q.height,bit_depth:16,protected_pixels_unchanged:true,protected_sha256:"b".repeat(64),geometry_transform:"IDENTITY",generation_scope:"OBJECT_AWARE_CANVAS",object_policy:"OBJECT_AWARE_CANVAS_FILL_V1",seam_policy:"SURFACE_LAYER_COMPOSITE_V3",layer_sha256:"f".repeat(64),layer_count:1,seam_overlap_qa:{seed_collar:true,tone_field:"SURFACE_LAYER_MATCH",surface_checks:[]},object_mask_sha256:"e".repeat(64),base_coverage:true,base_fraction:.2,edited_fraction:.25,HDR_applied:false,generated_fraction:.25,donor_sha256:donorSHA,output_sha256:outputSHA,output_bytes:filled.length,preview_sha256:previewSHA,preview_bytes:preview.length,alignment:{alignment_p90_fraction:0},generated_signal_native_dimensions:[640,480]};
+ await h.r2.put(out+"object-mask-receipt.json",JSON.stringify({policy:"OBJECT_AWARE_CANVAS_FILL_V1",seam_policy:"SURFACE_LAYER_COMPOSITE_V3",seed_collar:true,layer_sha256:"f".repeat(64),layer_count:1,mask_sha256:"e".repeat(64),edit_fraction:.25}));
  await h.r2.put(out+"proof.json",JSON.stringify(proof));
  await h.r2.put(out+"state.json",JSON.stringify({status:"AWAITING_HUMAN_QA"}));
  assert.equal((await h.call(handoff,"POST")).status,409);

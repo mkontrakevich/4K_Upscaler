@@ -9,7 +9,7 @@ import numpy as np
 import tifffile
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"scripts"))
-from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,prepare_reference,native_grid,fit_grid,donor_sampling_maps,ASPECT_POLICY,refine_generated_boundary,compose_generated_boundary_v3,boundary_gradient_errors,SEAM_POLICY_V3,SEAM_POLICY_SMOOTH,connected_object_mask,prepare_object_mask,OBJECT_POLICY,SEAM_OBJECT_V2,seed_transition,continuous_tone_field,repair_seed_trace
+from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,prepare_reference,native_grid,fit_grid,donor_sampling_maps,ASPECT_POLICY,refine_generated_boundary,compose_generated_boundary_v3,boundary_gradient_errors,SEAM_POLICY_V3,SEAM_POLICY_SMOOTH,connected_object_mask,prepare_object_mask,OBJECT_POLICY,SEAM_OBJECT_V2,SEAM_LAYER_V3,seed_transition,continuous_tone_field,repair_seed_trace,layered_tone_field,surface_overlap_qa
 rng=np.random.default_rng(42)
 w,h=960,640
 donor=np.full((h,w,3),[125,151,179],np.uint8)
@@ -48,20 +48,20 @@ with tempfile.TemporaryDirectory() as tmp:
     scale,px,py=fit_grid(w,h,gw,gh)
     points=[[float(((x+.5)*scale+px)/gw),float(((y+.5)*scale+py)/gh)] for x,y in [(350,10),(580,10),(580,130),(350,130)]]
     manifest={"policy":OBJECT_POLICY,"master_sha256":plan["master_sha256"],"confidence":.95,"objects":[{"label":"crossing surface","confidence":.95,"polygon":points}]}
-    receipt=prepare_object_mask(master,{**plan,"seam_policy":SEAM_OBJECT_V2},manifest,objdir)
+    receipt=prepare_object_mask(master,{**plan,"seam_policy":SEAM_LAYER_V3},manifest,objdir)
     edit=cv2.imread(str(objdir/"object-mask.png"),cv2.IMREAD_GRAYSCALE)>0
     core,collar,feather=seed_transition(missing)
     assert np.all(edit[collar]) and np.any(edit&~missing) and np.all(edit[core])
     modified=donor.copy()
     modified[70:100,430:500]=np.uint8(np.clip(modified[70:100,430:500].astype(np.int16)+8,0,255))
     object_donor=root/"object-donor.png";assert cv2.imwrite(str(object_donor),modified[:,:,::-1])
-    object_proof=complete(master,object_donor,{**plan,"object_policy":OBJECT_POLICY,"seam_policy":SEAM_OBJECT_V2,"object_mask_receipt":receipt,"object_mask_path":str(objdir/"object-mask.png")},root/"object-result")
+    object_proof=complete(master,object_donor,{**plan,"object_policy":OBJECT_POLICY,"seam_policy":SEAM_LAYER_V3,"object_mask_receipt":receipt,"object_mask_path":str(objdir/"object-mask.png")},root/"object-result")
     object_result=tifffile.imread(root/"object-result/filled16.tif")
     assert object_proof["generation_scope"]=="OBJECT_AWARE_CANVAS" and object_proof["base_coverage"]
     assert np.array_equal(object_result[~edit],rgb[~edit])
     assert np.any(object_result[edit&~missing]!=rgb[edit&~missing])
     assert object_proof["object_mask_sha256"]==receipt["mask_sha256"]
-    assert object_proof["seam_policy"]==SEAM_OBJECT_V2 and object_proof["seam_overlap_qa"]["seed_collar"]
+    assert object_proof["seam_policy"]==SEAM_LAYER_V3 and object_proof["seam_overlap_qa"]["seed_collar"]
     assert sha(master)==plan["master_sha256"]
     try:preflight(master,{**plan,"background_fraction":.01})
     except FillHold:pass
@@ -194,3 +194,23 @@ field=continuous_tone_field(sky,donor,valid)
 assert np.max(np.abs(field+18))<.01
 assert np.max(np.abs(np.diff(field,axis=1)))<.01
 print("OBJECT_AWARE_SEAM_V2_CORE_TONE_TRACE_PASS")
+
+# Hotel-style fixture: dark sky and bright wall require opposite corrections.
+hh,ww=160,240
+src=np.empty((hh,ww,3),np.float32);src[:80]=[16,22,30];src[80:]=[180,160,140]
+don=src.copy();don[:80]+=20;don[80:]-=25
+layers=np.ones((hh,ww),np.uint8);layers[80:]=2
+seed=np.zeros((hh,ww),bool);seed[:,:45]=True
+layers[seed]=0
+valid=~seed
+field,ids,reports=layered_tone_field(src,don,valid,layers,seed,["sky","wall"])
+fixed=np.clip(don+field,0,255)
+assert np.max(np.abs(fixed[12:65,:]-src[12:65,:]))<2
+assert np.max(np.abs(fixed[95:148,:]-src[95:148,:]))<2
+assert ids[30,10]==1 and ids[120,10]==2
+assert all(x["status"]=="FIT" for x in reports)
+checks=surface_overlap_qa(src,fixed,valid,valid,layers,["sky","wall"])
+assert len(checks)==2 and not any(x["warning"] for x in checks)
+bad=fixed.copy();bad[12:65,70:135]+=20
+assert any(x["warning"] for x in surface_overlap_qa(src,bad,valid,valid,layers,["sky","wall"]))
+print("SURFACE_LAYER_COMPOSITE_V3_OPPOSITE_TONES_PASS")

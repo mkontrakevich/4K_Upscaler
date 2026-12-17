@@ -90,7 +90,7 @@ def prepare_reference(master,plan,out):
     ref=display8(ref16,kind,white)
     del ref16
     m=cv2.warpAffine(missing.astype(np.uint8),transform,(gw,gh),flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=1)>0
-    if plan.get("seam_policy")==SEAM_OBJECT_V2:
+    if plan.get("seam_policy") in COLLAR_POLICIES:
         core,_,_=seed_transition(missing)
         m=cv2.warpAffine(core.astype(np.uint8),transform,(gw,gh),flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=1)>0
     ref[m]=128
@@ -100,6 +100,8 @@ def prepare_reference(master,plan,out):
 
 OBJECT_POLICY="OBJECT_AWARE_CANVAS_FILL_V1"
 SEAM_OBJECT_V2="OBJECT_AWARE_SEAM_V2"
+SEAM_LAYER_V3="SURFACE_LAYER_COMPOSITE_V3"
+COLLAR_POLICIES=(SEAM_OBJECT_V2,SEAM_LAYER_V3)
 
 def seed_transition(base):
     """The original geometric boundary is not a protected object edge.
@@ -134,6 +136,96 @@ def continuous_tone_field(source,donor,valid):
         result=result*(1-strength[:,:,None])+(anchor+estimate)*strength[:,:,None]
     return np.clip(cv2.resize(result,(w,h),interpolation=cv2.INTER_LINEAR),-64.,64.).astype(np.float32)
 
+def extend_surface_ids(layers,seed):
+    """Continue IDs into the missing canvas only; never label protected
+    disconnected areas. The editable union remains independently verified."""
+    result=layers.copy()
+    if not np.any(layers):return result
+    _,near=cv2.distanceTransformWithLabels((layers==0).astype(np.uint8),cv2.DIST_L2,5,labelType=cv2.DIST_LABEL_PIXEL)
+    table=np.zeros(int(near.max())+1,np.uint8)
+    table[near[layers>0]]=layers[layers>0]
+    result[seed]=table[near[seed]]
+    return result
+
+def guided_field(field,guide,radius=7):
+    """Edge-aware smoothing of the *correction*, not of image content.
+    On a homogeneous surface this removes coarse polygon outlines; real
+    high-contrast boundaries are retained."""
+    I=cv2.cvtColor(guide.astype(np.float32),cv2.COLOR_RGB2GRAY)/255.
+    def mean(x):return cv2.boxFilter(x,-1,(2*radius+1,2*radius+1),normalize=True,borderType=cv2.BORDER_REPLICATE)
+    m=mean(I);var=np.maximum(mean(I*I)-m*m,0)
+    mp=mean(field);cov=mean(I[:,:,None]*field)-m[:,:,None]*mp
+    a=cov/(var[:,:,None]+.0025)
+    b=mp-a*m[:,:,None]
+    return (mean(a)*I[:,:,None]+mean(b)).astype(np.float32)
+
+def layered_tone_field(source,donor,valid,layers,seed,labels):
+    """Each connected surface is calibrated using only its own overlap.
+    Full-surface anchors avoid a fade to the wrong exposure at canvas edges.
+    A smooth fallback is used only where there is no reliable surface sample."""
+    h,w=valid.shape
+    require(layers.shape==valid.shape,"CANVAS_SURFACE_LAYER_GRID")
+    ids=extend_surface_ids(layers,seed)
+    field=continuous_tone_field(source,donor,valid)
+    # Fit low-frequency regional variations on a small grid. Hard assignment
+    # is softened using actual image luminance, not polygon distance alone.
+    size=(max(1,round(w*min(1.,420/max(w,h)))),max(1,round(h*min(1.,420/max(w,h)))))
+    src=source.astype(np.float32);dn=donor.astype(np.float32)
+    delta=src-dn
+    lum=cv2.cvtColor(src,cv2.COLOR_RGB2GRAY)
+    dlum=cv2.cvtColor(dn,cv2.COLOR_RGB2GRAY)
+    def grad(g):return cv2.magnitude(cv2.Sobel(g,cv2.CV_32F,1,0),cv2.Sobel(g,cv2.CV_32F,0,1))
+    reliability=1./(1.+(grad(lum)+grad(dlum))/32.)
+    # Do not use clipped source highlights or near-black donor clipping
+    # as reliable photometric measurements.
+    reliability*=((np.max(src,axis=2)<251)&(np.max(dn,axis=2)<251))
+    report=[]
+    for index,name in enumerate(labels,1):
+        region=ids==index
+        samples=valid&(layers==index)&(reliability>.25)
+        n=int(np.count_nonzero(samples))
+        if n<24:
+            report.append({"id":index,"label":name,"samples":n,"status":"FALLBACK"})
+            continue
+        anchor=np.clip(np.median(delta[samples],axis=0),-64.,64.).astype(np.float32)
+        weights=reliability*samples
+        den=cv2.resize(weights,size,interpolation=cv2.INTER_AREA)
+        num=cv2.resize(np.clip(delta-anchor,-32,32)*weights[:,:,None],size,interpolation=cv2.INTER_AREA)
+        sigma=max(2.,min(size)*.035)
+        den=cv2.GaussianBlur(den,(0,0),sigma)
+        num=cv2.GaussianBlur(num,(0,0),sigma)
+        local=num/np.maximum(den[:,:,None],1e-5)
+        local*=den[:,:,None]/(den[:,:,None]+.03)
+        correction=anchor+cv2.resize(local,(w,h),interpolation=cv2.INTER_LINEAR)
+        field[region]=correction[region]
+        report.append({"id":index,"label":name,"samples":n,"status":"FIT","anchor_rgb":[float(x) for x in anchor]})
+    return np.clip(guided_field(field,donor),-64.,64.),ids,report
+
+def surface_overlap_qa(source,output,valid,edited,layers,labels):
+    """Independent comparison with accepted master on existing smooth
+    material, not the donor (which can itself carry a seam). Report each
+    surface, including localized high-residual patches."""
+    s=source.astype(np.float32);o=output.astype(np.float32)
+    lum=cv2.cvtColor(s,cv2.COLOR_RGB2GRAY)
+    mean=cv2.GaussianBlur(lum,(0,0),2)
+    std=np.sqrt(np.maximum(0,cv2.GaussianBlur(lum*lum,(0,0),2)-mean*mean))
+    err=np.mean(np.abs(o-s),axis=2)
+    rows=[]
+    for index,name in enumerate(labels,1):
+        m=valid&edited&(layers==index)&(std<5)&(np.max(s,axis=2)<250)
+        count=int(m.sum())
+        if count<24:continue
+        tile=[]
+        # Retain bad local areas instead of hiding them in a frame median.
+        for y in range(0,m.shape[0],32):
+            for x in range(0,m.shape[1],32):
+                a=m[y:y+32,x:x+32]
+                if a.sum()>=24:tile.append(float(np.median(err[y:y+32,x:x+32][a])))
+        med=float(np.median(err[m]));p90=float(np.quantile(err[m],.9))
+        worst=max(tile,default=med)
+        rows.append({"id":index,"label":name,"samples":count,"median_rgb":med,"p90_rgb":p90,"worst_tile_median_rgb":worst,"warning":bool(med>6 or worst>14)})
+    return rows
+
 def repair_seed_trace(display,seed,radius):
     """Suppress a narrow obsolete-contour imprint only with two-sided
     agreement. Natural edges crossing the contour must not be blurred."""
@@ -161,7 +253,7 @@ def repair_seed_trace(display,seed,radius):
         display[y,x]+=strength[:,None]*(expected-display[y,x]);count+=int(np.count_nonzero(strength>.25))
     return display,count
 
-def connected_object_mask(base,manifest,grid):
+def connected_object_mask(base,manifest,grid,layer_map=None):
     """Rasterize semantic object contours, retaining only components adjoining seed.
     Contours are normalized native reference coordinates, not bounding boxes."""
     h,w=base.shape;gw,gh=grid
@@ -170,6 +262,8 @@ def connected_object_mask(base,manifest,grid):
     items=manifest.get("objects")
     require(isinstance(items,list) and len(items)<=40,"CANVAS_OBJECT_SCHEMA")
     union=base.copy();labels=[]
+    # Smaller foreground objects take priority over broad overlapping surfaces.
+    layer_sizes=np.full(base.shape,np.iinfo(np.int32).max,np.int32) if layer_map is not None else None
     # Adjacency tolerance is for quantization only; it is not the edit mask.
     radius=max(2,round(max(w,h)*.0015))
     near=cv2.dilate(base.astype(np.uint8),cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(2*radius+1,2*radius+1)))>0
@@ -185,8 +279,13 @@ def connected_object_mask(base,manifest,grid):
         n,components,stats,_=cv2.connectedComponentsWithStats(m.astype(np.uint8),connectivity=8)
         ids=np.unique(components[m&near]);ids=ids[ids!=0]
         if not ids.size:continue
-        union|=np.isin(components,ids)
+        selected=np.isin(components,ids)
+        union|=selected
         labels.append(item["label"][:100])
+        if layer_map is not None:
+            area=int(np.count_nonzero(selected))
+            take=selected&(layer_sizes>area)
+            layer_map[take]=len(labels);layer_sizes[take]=area
     require(float(union.mean())<=.90,"CANVAS_OBJECT_PROTECTED_CONTEXT_INSUFFICIENT")
     require(not items or labels,"CANVAS_OBJECT_CONTACT_NOT_CONFIRMED")
     require(items or manifest.get("no_crossing_objects") is True,"CANVAS_OBJECT_ANALYSIS_INCOMPLETE")
@@ -196,9 +295,19 @@ def prepare_object_mask(master,plan,manifest,folder):
     require(sha(master)==plan["master_sha256"] and manifest.get("master_sha256")==plan["master_sha256"],"CANVAS_OBJECT_MASTER_MISMATCH")
     rgb=tifffile.imread(master);base=mask_from_proof(rgb,plan);del rgb
     h,w=base.shape;_,(gw,gh)=native_grid(w,h)
-    edit,labels=connected_object_mask(base,manifest,(gw,gh))
     seam=plan.get("seam_policy")
-    if seam==SEAM_OBJECT_V2:
+    layers=np.zeros(base.shape,np.uint8) if seam==SEAM_LAYER_V3 else None
+    edit,labels=connected_object_mask(base,manifest,(gw,gh),layers)
+    layer_receipt={}
+    if seam==SEAM_LAYER_V3:
+        # Keep a compact, separately verified surface map. IDs correspond to
+        # labels, not to the geometric seed; it is not an edit permission mask.
+        lp=cv2.resize(layers,(max(1,round(w*min(1.,1600/max(w,h)))),max(1,round(h*min(1.,1600/max(w,h))))),interpolation=cv2.INTER_NEAREST)
+        path=folder/"surface-layers.png"
+        require(cv2.imwrite(str(path),lp),"CANVAS_SURFACE_LAYER_ENCODE")
+        layer_receipt={"layer_sha256":sha(path),"layer_count":len(labels)}
+        del layers
+    if seam in COLLAR_POLICIES:
         _,collar,feather=seed_transition(base)
         edit|=collar
         require(float(edit.mean())<=.90,"CANVAS_OBJECT_PROTECTED_CONTEXT_INSUFFICIENT")
@@ -209,7 +318,7 @@ def prepare_object_mask(master,plan,manifest,folder):
     native=cv2.warpAffine(edit.astype(np.uint8)*255,T,(gw,gh),flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=255)
     ref=folder/"object-mask-reference.png"
     require(cv2.imwrite(str(ref),native),"CANVAS_OBJECT_REFERENCE_ENCODE")
-    return {"policy":OBJECT_POLICY,**({"seam_policy":SEAM_OBJECT_V2,"seed_collar":True,"feather_px":feather} if seam==SEAM_OBJECT_V2 else {}),"mask_sha256":sha(target),"reference_sha256":sha(ref),"reference_bytes":ref.stat().st_size,"base_fraction":float(base.mean()),"edit_fraction":float(edit.mean()),"labels":labels,"width":w,"height":h}
+    return {"policy":OBJECT_POLICY,**({"seam_policy":seam,"seed_collar":True,"feather_px":feather} if seam in COLLAR_POLICIES else {}),**layer_receipt,"mask_sha256":sha(target),"reference_sha256":sha(ref),"reference_bytes":ref.stat().st_size,"base_fraction":float(base.mean()),"edit_fraction":float(edit.mean()),"labels":labels,"width":w,"height":h}
 
 def verify_alignment(source,donor,missing):
     # Compare real architectural texture only, not the gray boundary or invented fill.
@@ -416,11 +525,13 @@ def complete(master,donor,plan,out,progress=None):
         require(mask is not None and mask.shape==(h,w) and np.all((mask==0)|(mask==255)),"CANVAS_OBJECT_MASK_INVALID")
         missing=mask>0;del mask
         require(np.all(missing[base]) and abs(float(missing.mean())-receipt["edit_fraction"])<1e-8 and float(missing.mean())<=.90,"CANVAS_OBJECT_MASK_COVERAGE")
-    object_v2=bool(receipt and plan.get("seam_policy")==SEAM_OBJECT_V2)
+    seam_policy=plan.get("seam_policy")
+    object_v2=bool(receipt and seam_policy in COLLAR_POLICIES)
+    layered=bool(receipt and seam_policy==SEAM_LAYER_V3)
     core=base
     if object_v2:
         core,collar,feather=seed_transition(base)
-        require(receipt.get("seam_policy")==SEAM_OBJECT_V2 and receipt.get("seed_collar") is True and np.all(missing[collar]),"CANVAS_SEED_COLLAR_MISSING")
+        require(receipt.get("seam_policy")==seam_policy and receipt.get("seed_collar") is True and np.all(missing[collar]),"CANVAS_SEED_COLLAR_MISSING")
         del collar
     donor_hash=sha(donor)
     d=cv2.imread(str(donor),cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
@@ -443,6 +554,11 @@ def complete(master,donor,plan,out,progress=None):
             del positive
         require(isinstance(white,(int,float)) and 0<white<=1,"RAW_display_reference_invalid")
     s=proxy(display8(rgb,kind,white));ph,pw=s.shape[:2]
+    if layered:
+        layer_path=mask_path.parent/"surface-layers.png"
+        require(layer_path.is_file() and sha(layer_path)==receipt.get("layer_sha256"),"CANVAS_SURFACE_LAYER_INTEGRITY")
+        layer_map=cv2.imread(str(layer_path),cv2.IMREAD_GRAYSCALE)
+        require(layer_map is not None and layer_map.shape==(ph,pw) and len(receipt["labels"])==receipt.get("layer_count") and int(layer_map.max())<=len(receipt["labels"]),"CANVAS_SURFACE_LAYER_GRID")
     policy=plan.get("donor_grid_policy","LEGACY_STRETCH")
     require(policy in (ASPECT_POLICY,"LEGACY_STRETCH"),"canvas_donor_grid_policy_unknown")
     gx,gy=np.meshgrid(np.arange(pw,dtype=np.float32),np.arange(ph,dtype=np.float32))
@@ -506,7 +622,10 @@ def complete(master,donor,plan,out,progress=None):
     if object_v2:
         safe=cv2.resize((~core).astype(np.uint8),(pw,ph),interpolation=cv2.INTER_AREA)>0
         safe=cv2.erode(safe.astype(np.uint8),np.ones((7,7),np.uint8))>0
-        offsets=continuous_tone_field(s,dp,safe)
+        if layered:
+            seed_proxy=cv2.resize(base.astype(np.uint8),(pw,ph),interpolation=cv2.INTER_NEAREST)>0
+            offsets,layer_ids,surface_report=layered_tone_field(s,dp,safe,layer_map,seed_proxy,receipt["labels"])
+        else:offsets=continuous_tone_field(s,dp,safe)
     # Full-resolution output: exact original TIFF sample values outside mask.
     result=rgb.copy()
     # Only a one-pixel halo is needed for measured crossing pairs.
@@ -563,7 +682,7 @@ def complete(master,donor,plan,out,progress=None):
     # Reject a systematic residual contour. Texture crossings may carry real
     # gradients, so compare against donor guidance, not flat RGB continuity.
     visible_hold=median_after>8. or (p90_after>24. and median_after>4.)
-    seam_qa.update(boundary_tone_policy=SEAM_OBJECT_V2 if object_v2 else SEAM_POLICY_SMOOTH,full_resolution_edge_anchor_applied=False,
+    seam_qa.update(boundary_tone_policy=seam_policy if object_v2 else SEAM_POLICY_SMOOTH,full_resolution_edge_anchor_applied=False,
         **({"seed_collar":True,"feather_px":feather,"obsolete_contour_repair_samples":repaired_pixels,"tone_field":"CONTINUOUS_ALL_OVERLAP"} if object_v2 else {}),
         boundary_max_adjustment_display_levels=max_edge_adjustment,boundary_crossings=int(a_errors.size),
         boundary_delta_before=median_before,boundary_delta_after=median_after,
@@ -593,6 +712,14 @@ def complete(master,donor,plan,out,progress=None):
     require(check.digest()==protected_hash.digest(),"TIFF_readback_protected_pixels_changed")
     del actual,rgb
     view=display8(result,kind,white)
+    if layered:
+        surface_checks=surface_overlap_qa(s,proxy(view),safe,mp,layer_map,receipt["labels"])
+        surface_warning=any(x["warning"] for x in surface_checks)
+        seam_qa.update(tone_field="SURFACE_LAYER_MATCH",surface_fits=surface_report,surface_checks=surface_checks,
+            surface_warning=surface_warning,layer_sha256=receipt["layer_sha256"])
+        if surface_warning:
+            seam_qa["seam_visible_hold"]=True
+            seam_qa["visual_quality_status"]="REVIEW_REQUIRED"
     require(cv2.imwrite(str(out/"preview.jpg"),view[:,:,::-1],[cv2.IMWRITE_JPEG_QUALITY,94]),"preview_encode_failed")
     proof={"schema":1,"policy":POLICY,"status":"AWAITING_HUMAN_QA","master_sha256":plan["master_sha256"],
         "donor_sha256":donor_hash,"normalized_donor_sha256":sha(normalized),"original_source_sha256":plan["original_source_sha256"],
@@ -600,7 +727,8 @@ def complete(master,donor,plan,out,progress=None):
         "protected_pixels_unchanged":True,"protected_sha256":protected_hash.hexdigest(),
         "geometry_transform":"IDENTITY","HDR_applied":False,"generation_scope":"OBJECT_AWARE_CANVAS" if receipt else "MISSING_CANVAS_ONLY",
         **({"object_policy":OBJECT_POLICY,"object_mask_sha256":receipt["mask_sha256"],"base_fraction":float(base.mean()),"edited_fraction":float(missing.mean()),"object_labels":receipt["labels"],"base_coverage":True} if receipt else {}),
-        **({"seam_policy":SEAM_OBJECT_V2} if object_v2 else {}),
+        **({"seam_policy":seam_policy} if object_v2 else {}),
+        **({"layer_sha256":receipt["layer_sha256"],"layer_count":receipt["layer_count"]} if layered else {}),
         "alignment":alignment,"seam_overlap_qa":seam_qa,"boundary_overlap_median_rgb_difference":before,
         "resolution_policy":ASPECT_POLICY,"donor_grid_policy":policy,"reference_grid_fit":list(fit_grid(w,h,gw,gh)),"expected_provider_grid":list(native_grid(w,h)[1]),"generated_signal_native_dimensions":[dw,dh],"generated_signal_resampled":(dw,dh)!=(w,h),
         "output_sha256":sha(target),"output_bytes":target.stat().st_size,
