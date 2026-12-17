@@ -308,3 +308,16 @@ for sc,geo in (({"type":"PORTRAIT"},g),({"type":"UNKNOWN","reason":"SEMANTIC_UNC
     out,p=apply_photo(night,"RASTER",scene=sc,geometry_evidence=geo,valid_mask=mask)
     assert p["status"]=="HOLD" and np.array_equal(out,night),p
 print("LOW_KEY_ARCHITECTURE_BOUNDED_READABILITY_PASS")
+
+# Very dark linear RAW, with measured structure and no semantic label.
+raw=np.tile(np.rint(np.linspace(.0003,.012,760)**1.0*65535).astype(np.uint16),(520,1))
+raw=np.repeat(raw[:,:,None],3,axis=2)
+geo={"scene":{"intent":"UNKNOWN","confidence":.69},"vertical_track_count":10,"horizontal_line_count":46}
+# Narrower distribution of recorded shadows, with a bright architectural region.
+raw[:450]=np.uint16(65);raw[450:]=np.uint16(800)
+fixed,proof=apply_photo(raw,"CAMERA_RAW",geometry_evidence=geo)
+assert proof["status"]=="APPLIED",proof
+assert 0.5<proof["exposure_ev"]<=1.5 and proof["gain_rgb"]==[1,1,1],proof
+assert proof["clipped_pixel_fraction"]<=.001 and np.median(fixed)>np.median(raw)
+unchanged,proof=apply_photo(raw,"CAMERA_RAW",scene={"type":"PORTRAIT"},geometry_evidence=geo)
+assert proof["status"]=="HOLD" and np.array_equal(unchanged,raw)

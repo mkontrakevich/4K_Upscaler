@@ -483,6 +483,7 @@ body:has(#intake-tech-details[hidden]) #tech-control-panel:not(:has(#source-uplo
 #tech-control-dock #tech-workflow-nav{grid-template-columns:repeat(6,minmax(0,1fr))}
 #tech-control-dock #tech-workflow-nav .workflow-step strong{font-size:clamp(9px,2.4vw,12px);text-transform:none}
 #tech-control-dock #tech-workflow-nav .workflow-step[data-stage-state="skipped"]:after{width:100%;background:#687d88}
+#tech-control-dock #tech-workflow-nav .workflow-step[data-stage-state="review"]:after{width:100%;background:#d5a35b}
 #tech-control-dock #simple-stage-actions:has(#simple-redo[hidden]) #simple-accept,
 #tech-control-dock #simple-stage-actions:has(#simple-accept[hidden]) #simple-redo{grid-column:1/-1}
 #tech-control-dock #simple-stage-actions[data-kind="next-canvas"]~#intake-canvas-fill #intake-canvas-start{display:none!important}
@@ -1350,6 +1351,8 @@ function updateRawStages(data){
  const canvas=data.canvas_fill,approved=data.approval?.decision==="APPROVED";
  const activeStage=data.stage||"";
  const checkpoints=data.stage_previews||[];
+ const photoCheckpoint=checkpoints.find(p=>p.stage==="photometry");
+ const photoUnchanged=data.technical_master_ready?data.source_verification?.exposure_correction==="HOLD"&&data.source_verification?.color_correction==="HOLD":photoCheckpoint?.operation_status==="HOLD";
  const reached=id=>checkpoints.some(p=>p.stage===id);
  const canvasDone=canvas?.decision==="APPROVED"&&canvas.can_download===true;
  const completed=data.mg4k_imported?6:canvasDone||(approved&&!data.canvas_fill_available&&!canvas)?5:
@@ -1359,7 +1362,8 @@ function updateRawStages(data){
    data.source_preview_ready||reached("optics")||data.parent_job_id?1:0;
  for(const node of document.querySelectorAll("[data-raw-stage]")){
    const n=Number(node.dataset.rawStage);
-   node.dataset.stageState=n===5&&approved&&!data.canvas_fill_available&&!canvas?"skipped":n<=completed?"completed":n===completed+1?"current":"pending";
+   node.dataset.stageState=n===3&&photoUnchanged&&completed>=3?"review":n===5&&approved&&!data.canvas_fill_available&&!canvas?"skipped":n<=completed?"completed":n===completed+1?"current":"pending";
+   node.title=n===3&&photoUnchanged?"Свет и цвет сохранены без коррекции; требуется оценка.":"";
  }
  const previewText=data.source_preview_ready?
    (intakeStagePreviewFor===data.job_id?"Оригинал доступен; анализ запускается только кнопкой.":"Загружаю превью оригинала…"):
@@ -2334,7 +2338,7 @@ function simpleReviewTarget(data){
  if(data.technical_master_ready&&intakePreviewReady&&intakeSplitFor===data.job_id+data.technical_qa?.master_sha256&&!e("intake-split-viewer").hidden&&(data.can_approve||data.can_operator_approve||data.can_rework_accepted_master||data.can_rework||data.can_canvas_fill||data.can_handoff)){
    if(data.approval?.decision==="APPROVED"&&data.can_canvas_fill)return {kind:"next-canvas",label:"Технический мастер принят",accept:true,redo:data.can_rework_accepted_master===true};
    if(data.approval?.decision==="APPROVED"&&data.can_handoff)return {kind:"next-handoff",label:"Технический мастер принят",accept:true,redo:data.can_rework_accepted_master===true};
-   return {kind:"master",label:"Технический мастер",accept:data.can_approve===true||data.can_operator_approve===true,redo:data.can_rework_accepted_master===true||data.can_rework===true};
+   return {kind:"master",label:data.source_verification?.exposure_correction==="HOLD"&&data.source_verification?.color_correction==="HOLD"?"Геометрия готова · свет и цвет без коррекции":"Геометрия и технический мастер · приёмка",accept:data.can_approve===true||data.can_operator_approve===true,redo:data.can_rework_accepted_master===true||data.can_rework===true};
  }
  if(data.can_resume_processing&&(!stage||stage.accepted))return {kind:"resume",label:"Обработка прервана по времени · приёмки сохранены",accept:true,redo:false};
  if(stage&&(!data.technical_master_ready||data.geometry_hold)&&liveSplitReadyKey&&liveSplitReadyKey===liveStageKey&&!e("intake-live-preview").hidden){
@@ -2342,7 +2346,7 @@ function simpleReviewTarget(data){
      if(data.can_retry_failed&&!data.technical_master_ready)return {kind:"retry",label:"Этап принят · обработка остановлена. Повтор создаст новую версию.",accept:false,redo:true};
      return null;
    }
-   return {kind:"stage",label:stageNames[stage.stage]||"Текущий результат",accept:true,redo:!!(data.can_rework_stage||data.can_retry_failed)};
+   return {kind:"stage",label:stage.stage==="photometry"&&stage.operation_status==="HOLD"?"Свет и цвет · коррекция не выполнена":stageNames[stage.stage]||"Текущий результат",accept:true,redo:!!(data.can_rework_stage||data.can_retry_failed)};
  }
  if(data.can_retry_failed)return {kind:"retry",label:"Повторная обработка",accept:false,redo:true};
  return null;

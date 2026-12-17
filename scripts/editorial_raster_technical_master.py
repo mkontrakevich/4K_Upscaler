@@ -366,7 +366,12 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         # arrays can exceed the container memory limit on camera RAWs.
         # Histogram + lookup table preserves the same global display curve
         # while limiting temporaries to a small row strip.
-        if raw:
+        if raw and stage_display_white is not None:
+            # One source-bound display reference for all stages. Canvas
+            # padding and exposure changes must never renormalize brightness.
+            linear=np.arange(65536,dtype=np.float32)/65535.
+            lut=np.uint8(np.rint(np.power(np.clip(linear/stage_display_white*.96,0,1),1/2.2)*255))
+        elif raw:
             hist=np.zeros(65536,dtype=np.int64)
             for y in range(0,pixels.shape[0],128):
                 stripe=pixels[y:y+128]
@@ -450,6 +455,7 @@ def prepare(source: Path, out: Path, job_id: str, expected_sha: str, correction_
         "auto_geometry_correction": auto_geometry,
         "auto_vertical_perspective_correction": auto_perspective,
         "auto_photometric_correction": auto_photometry,
+        "raw_display_white": stage_display_white if source_kind=="CAMERA_RAW" else None,
         "technical_status": "TECHNICAL_QA_PASS",
         "HDR_applied": False,
         "virtual_exposures": False,

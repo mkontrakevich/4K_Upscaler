@@ -287,7 +287,7 @@ async function verifiedTech(env,job) {
          ph.status!=="APPLIED"||
          !["APPLIED","HOLD"].includes(ph.exposure_status)||
          !["APPLIED","HOLD"].includes(ph.color_status)||
-         !Number.isFinite(ph.exposure_ev)||ph.exposure_ev<0||ph.exposure_ev>.50||
+         !Number.isFinite(ph.exposure_ev)||ph.exposure_ev<0||ph.exposure_ev>(sourceKind==="CAMERA_RAW"&&ph.evidence?.dark_raw_headroom?.policy==="DARK_RAW_GLOBAL_GAIN_V1"&&ph.evidence.dark_raw_headroom.vertical_tracks>=8&&ph.evidence.dark_raw_headroom.horizontal_lines>=20&&ph.evidence?.lighting_profile==="LOW_KEY_ARCHITECTURE_CANDIDATE"&&ph.evidence?.scene_basis==="MEASURED_ARCHITECTURE_HYPOTHESIS"&&ph.gain_rgb?.every(x=>x===1)&&ph.evidence?.display_luminance_percentiles?.p50>.003&&ph.evidence.display_luminance_percentiles.p50<=.035&&ph.evidence.display_luminance_percentiles.p95>.065&&ph.evidence.display_luminance_percentiles.p95<.22&&ph.evidence.display_luminance_percentiles.p99<.35&&ph.evidence.source_saturated_fraction<.001&&ph.evidence.display_luminance_percentiles.p95-ph.evidence.display_luminance_percentiles.p50>.05?1.5:.50)||
          !Array.isArray(ph.gain_rgb)||ph.gain_rgb.length!==3||ph.gain_rgb.some(x=>!Number.isFinite(x)||x<.97||x>1.03)||
          (ph.exposure_status==="APPLIED")!==(ph.exposure_ev>0)||
          (ph.color_status==="APPLIED")!==ph.gain_rgb.some(x=>x!==1)||

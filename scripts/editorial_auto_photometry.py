@@ -99,7 +99,18 @@ def apply(rgb16, source_kind: str, scene=None, valid_mask=None, geometry_evidenc
         # Keep the existing wire protocol's architectural scene category.
         kind="ANGLE"
     p50,p95,p99=(percentiles[k] for k in ("p50","p95","p99"))
-    night=bool(trusted and .015<p50<=.10 and .12<p95<.40 and p99<.85 and saturated<.002 and p95-p50>.08)
+    # A very dark linear RAW with independent structural tracks supports
+    # a bounded exposure candidate even if scene classification is uncertain.
+    # This never authorizes geometry or white balance.
+    dark_raw=bool(source_kind=="CAMERA_RAW" and scene is None and
+        (g.get("vertical_track_count") or 0)>=8 and (g.get("horizontal_line_count") or 0)>=20 and
+        .003<p50<=.035 and .065<p95<.22 and p99<.35 and saturated<.001 and p95-p50>.05)
+    if dark_raw and not trusted:
+        trusted=True;kind="ANGLE";basis="MEASURED_ARCHITECTURE_HYPOTHESIS"
+    night=bool(dark_raw or (trusted and .015<p50<=.10 and .12<p95<.40 and p99<.85 and saturated<.002 and p95-p50>.08))
+    if dark_raw:
+        result["evidence"]["dark_raw_headroom"]={"policy":"DARK_RAW_GLOBAL_GAIN_V1",
+            "vertical_tracks":int(g["vertical_track_count"]),"horizontal_lines":int(g["horizontal_line_count"])}
     result["evidence"].update(scene_basis=basis, scene_type=kind,
         lighting_profile="LOW_KEY_ARCHITECTURE_CANDIDATE" if night else "GENERAL_OR_UNCERTAIN",
         tonal_zones={"shadow_fraction":round(float(np.mean(display<.10)),7),
@@ -117,7 +128,7 @@ def apply(rgb16, source_kind: str, scene=None, valid_mask=None, geometry_evidenc
         # Keep the night low-key: no black lift, no local tone mapping,
         # no new detail and no global neutralization of mixed lighting.
         # Choose the largest safe gain by testing recorded signal headroom.
-        for candidate in (.50,.40,.30,.20,.15):
+        for candidate in ((1.5,1.25,1.,.75,.50,.40,.30,.20,.15) if dark_raw else (.50,.40,.30,.20,.15)):
             predicted=float(np.mean(np.any(linear*(2.0**candidate)>1,axis=1)&~np.any(sample>=1,axis=1)))
             if predicted<=.0005:
                 ev=candidate

@@ -27,7 +27,8 @@ export function canvasPlan(q,job){
    original_source_sha256:job.source_sha256,source_kind:q.source_kind,width:q.width,height:q.height,
    background_fraction:c.background_fraction,homography:ap.homography,
    mask_sha256:SHA.test(c.valid_mask_sha256||"")?c.valid_mask_sha256:null,
-   preview_sha256:q.preview_sha256,preview_bytes:q.preview_bytes};
+   preview_sha256:q.preview_sha256,preview_bytes:q.preview_bytes,
+   ...(q.source_kind==="CAMERA_RAW"&&Number.isFinite(q.raw_display_white)&&q.raw_display_white>0&&q.raw_display_white<=1?{raw_display_white:q.raw_display_white}:{})};
 }
 export function canvasOutputVerified(proof,plan){
  return proof?.policy===POLICY&&proof.status==="AWAITING_HUMAN_QA"&&

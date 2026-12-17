@@ -75,9 +75,13 @@ def prepare_reference(master,plan,out):
     missing=mask_from_proof(rgb,plan)
     kind=plan["source_kind"];white=None
     if kind=="CAMERA_RAW":
-        positive=rgb[np.any(rgb>0,axis=2)]
-        white=max(float(np.percentile(positive,99.5))/65535,1/65535) if positive.size else 1.
-        del positive
+        white=plan.get("raw_display_white")
+        if white is None:
+            # Compatibility for older masters whose preview used its own histogram.
+            positive=rgb[np.any(rgb>0,axis=2)]
+            white=max(float(np.percentile(positive,99.5))/65535,1/65535) if positive.size else 1.
+            del positive
+        require(isinstance(white,(int,float)) and 0<white<=1,"RAW_display_reference_invalid")
     ratio,(gw,gh)=native_grid(plan["width"],plan["height"])
     scale,px,py=fit_grid(rgb.shape[1],rgb.shape[0],gw,gh)
     transform=np.array([[scale,0.,px+(scale-1)/2],[0.,scale,py+(scale-1)/2]],np.float64)
@@ -296,9 +300,13 @@ def complete(master,donor,plan,out):
     kind=plan["source_kind"];white=None
     if kind=="CAMERA_RAW":
         # Exactly reproduce the existing technical preview display mapping.
-        positive=rgb[np.any(rgb>0,axis=2)]
-        white=max(float(np.percentile(positive,99.5))/65535,1/65535) if positive.size else 1.
-        del positive
+        white=plan.get("raw_display_white")
+        if white is None:
+            # Compatibility for older masters whose preview used its own histogram.
+            positive=rgb[np.any(rgb>0,axis=2)]
+            white=max(float(np.percentile(positive,99.5))/65535,1/65535) if positive.size else 1.
+            del positive
+        require(isinstance(white,(int,float)) and 0<white<=1,"RAW_display_reference_invalid")
     s=proxy(display8(rgb,kind,white));ph,pw=s.shape[:2]
     policy=plan.get("donor_grid_policy","LEGACY_STRETCH")
     require(policy in (ASPECT_POLICY,"LEGACY_STRETCH"),"canvas_donor_grid_policy_unknown")
