@@ -9,7 +9,7 @@ import numpy as np
 import tifffile
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"scripts"))
-from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,prepare_reference,native_grid,fit_grid,donor_sampling_maps,ASPECT_POLICY,refine_generated_boundary
+from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,prepare_reference,native_grid,fit_grid,donor_sampling_maps,ASPECT_POLICY,refine_generated_boundary,compose_generated_boundary_v3,boundary_gradient_errors,SEAM_POLICY_V3
 rng=np.random.default_rng(42)
 w,h=960,640
 donor=np.full((h,w,3),[125,151,179],np.uint8)
@@ -35,6 +35,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert np.array_equal(result[~missing],rgb[~missing])
     assert np.array_equal(result[missing],donor.astype(np.uint16)[missing]*257)
     assert proof["protected_pixels_unchanged"] is True and proof["geometry_transform"]=="IDENTITY"
+    assert proof["seam_overlap_qa"]["boundary_tone_policy"]==SEAM_POLICY_V3
+    assert proof["seam_overlap_qa"]["seam_visible_hold"] is False
     assert abs(proof["generated_fraction"]-float(missing.mean()))<1e-8
     assert sha(master)==plan["master_sha256"]
     try:preflight(master,{**plan,"background_fraction":.01})
@@ -111,4 +113,22 @@ assert adjustment==8.
 same=night.astype(np.float32)
 fixed,adjustment=refine_generated_boundary(night,same.copy(),m)
 assert np.array_equal(fixed,same) and adjustment==0.
+# Gradient-domain seam regressions: dark sky, flat bright wall, and a
+# high-contrast railing crossing the polygon boundary. No paid generation.
+for name,source in [
+    ("dark-sky",np.full((128,160,3),[12,15,20],np.uint8)),
+    ("flat-wall",np.full((128,160,3),[170,180,185],np.uint8)),
+    ("railing",np.repeat(np.where((np.indices((128,160))[0]//12)%2==0,30,200).astype(np.uint8)[:,:,None],3,axis=2))
+]:
+    m=np.zeros(source.shape[:2],bool);m[:,72:]=True
+    donor=source.astype(np.float32)+8.
+    fixed,amount=compose_generated_boundary_v3(source,donor.copy(),m)
+    assert np.array_equal(fixed[~m],donor[~m]),name
+    assert np.array_equal(fixed[:,72],source[:,72]),name
+    assert np.array_equal(fixed[:,125:],donor[:,125:]),name
+    before,after=boundary_gradient_errors(source,donor,fixed,m,0,len(m))
+    assert np.median(np.concatenate(before))==8.,name
+    assert np.max(np.concatenate(after))<.01,name
+    unchanged,amount=compose_generated_boundary_v3(source,source.astype(np.float32),m)
+    assert amount==0. and np.array_equal(unchanged,source),name
 print("MASKED_CANVAS_FILL_EXACT_PROTECTED_PIXELS_PASS")

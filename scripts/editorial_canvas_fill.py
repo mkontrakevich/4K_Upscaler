@@ -211,6 +211,70 @@ def refine_generated_boundary(source8, generated8, missing, radius=12):
     generated8[ring]=np.clip(generated8[ring]+correction,0.,255.)
     return generated8,float(np.max(np.abs(correction))) if correction.size else 0.
 
+SEAM_POLICY_V3="GENERATED_SIDE_SEAM_BLEND_V3"
+_SEAM_CROSS=np.array([[0,1,0],[1,0,1],[0,1,0]],np.float32)
+
+def compose_generated_boundary_v3(source8, donor8, missing, near=18, far=48):
+    """Screened gradient-domain correction on missing pixels only.
+    Solve for an additive donor residual, with measured source Dirichlet
+    boundary, donor gradients as guidance, and zero residual at the far band.
+    The master is not used as a blending layer and never resampled.
+    """
+    if not np.any(missing) or np.all(missing):
+        return donor8,0.
+    valid=~missing
+    dist,labels=cv2.distanceTransformWithLabels(missing.astype(np.uint8),cv2.DIST_L2,5,labelType=cv2.DIST_LABEL_PIXEL)
+    delta=source8.astype(np.float32)-donor8
+    # Match the actual adjacent source samples. Bound the correction so a
+    # geometrically wrong or dramatically different donor cannot be hidden.
+    np.clip(delta,-32.,32.,out=delta)
+    delta[missing]=0.
+    count=cv2.filter2D(valid.astype(np.float32),-1,_SEAM_CROSS,borderType=cv2.BORDER_CONSTANT)
+    anchors=missing&(count>0)
+    anchor_values=cv2.filter2D(delta,-1,_SEAM_CROSS,borderType=cv2.BORDER_CONSTANT)/np.maximum(count[:,:,None],1.)
+    # Smooth low-frequency continuation of measured color residual.
+    table=np.zeros((int(labels.max())+1,3),np.float32)
+    table[labels[valid]]=delta[valid]
+    taper=np.clip(1.-(dist-1.)/max(1.,far-1.),0.,1.)
+    taper=taper*taper*(3.-2.*taper)
+    target=table[labels]*taper[:,:,None]
+    target[valid]=0.
+    target[anchors]=anchor_values[anchors]
+    correction=target.copy()
+    # Discrete screened Poisson solve in the near band, with fixed measured
+    # interface and fixed smooth far-band continuation. Jacobi is local and
+    # bounded; the processing halo covers its entire dependency radius.
+    active=missing&(~anchors)&(dist<=near)
+    for _ in range(20):
+        neighbors=cv2.filter2D(correction,-1,_SEAM_CROSS,borderType=cv2.BORDER_REPLICATE)
+        update=(neighbors+.35*target)/4.35
+        correction[active]=update[active]
+    band=missing&(dist<=far)
+    donor8[band]=np.clip(donor8[band]+correction[band],0.,255.)
+    return donor8,float(np.max(np.abs(correction[band]))) if np.any(band) else 0.
+
+def boundary_gradient_errors(source8, donor8, composed8, missing, start, end):
+    """Residual of donor-guided gradient across real/generated neighbors.
+    Count each crossing once, assigning it to the missing pixel in the core.
+    """
+    before=[];after=[]
+    for axis in (0,1):
+        a,b=(np.s_[:-1,:],np.s_[1:,:]) if axis==0 else (np.s_[:,:-1],np.s_[:,1:])
+        m1,m2=missing[a],missing[b]
+        rows=np.arange(m1.shape[0])[:,None]
+        for direction in (0,1):
+            if direction==0:
+                x,y=a,b;cross=m1&(~m2);owner=rows
+            else:
+                x,y=b,a;cross=m2&(~m1);owner=rows+(1 if axis==0 else 0)
+            cross=cross&(owner>=start)&(owner<end)
+            if not np.any(cross):continue
+            expected=donor8[x][cross]-donor8[y][cross]
+            source=source8[y][cross].astype(np.float32)
+            before.append(np.mean(np.abs(donor8[x][cross]-source-expected),axis=1))
+            after.append(np.mean(np.abs(composed8[x][cross]-source-expected),axis=1))
+    return before,after
+
 def complete(master,donor,plan,out):
     out.mkdir(parents=True,exist_ok=True)
     require(sha(master)==plan["master_sha256"],"parent_master_sha_mismatch")
@@ -297,13 +361,16 @@ def complete(master,donor,plan,out):
     # Full-resolution output: exact original TIFF sample values outside mask.
     result=rgb.copy()
     # Halo avoids seams at processing-strip boundaries, with bounded memory.
-    radius=12
+    seam_scale=np.clip(max(w,h)/4000.,.75,2.)
+    near=max(12,round(18*seam_scale));far=max(36,round(48*seam_scale))
+    halo=far+24
     max_edge_adjustment=0.
+    seam_before=[];seam_after=[]
     for y in range(0,h,128):
         end=min(h,y+128)
         m=missing[y:end]
         if not np.any(m):continue
-        lo=max(0,y-radius-2);hi=min(h,end+radius+2)
+        lo=max(0,y-halo);hi=min(h,end+halo)
         mask_halo=missing[lo:hi]
         mx=np.tile((np.arange(w,dtype=np.float32)+.5)*pw/w-.5,(hi-lo,1))
         my=np.broadcast_to(((np.arange(lo,hi,dtype=np.float32)+.5)*ph/h-.5)[:,None],mx.shape).copy()
@@ -312,15 +379,32 @@ def complete(master,donor,plan,out):
         sx,sy=donor_sampling_maps(mx,my,A,pw,ph,dw,dh,w,h,policy,local_strip)
         samples=cv2.remap(d,sx,sy,cv2.INTER_CUBIC,borderMode=cv2.BORDER_REPLICATE)
         display=np.clip(samples.astype(np.float32)+adjust,0,255)
-        display,edge_adjustment=refine_generated_boundary(display8(rgb[lo:hi],kind,white),display,mask_halo,radius)
+        source_display=display8(rgb[lo:hi],kind,white)
+        baseline=display.copy()
+        display,edge_adjustment=compose_generated_boundary_v3(source_display,display,mask_halo,near,far)
         max_edge_adjustment=max(max_edge_adjustment,edge_adjustment)
         pix=display[y-lo:end-lo]/255.
         if kind=="CAMERA_RAW":pix=np.clip(pix**2.2*white/.96,0,1)
         vals=np.uint16(np.rint(pix*65535))
         result[y:end][m]=vals[m]
-    seam_qa["boundary_tone_policy"]="GENERATED_SIDE_EDGE_ANCHOR_V2"
-    seam_qa["boundary_anchor_radius_px"]=radius
-    seam_qa["boundary_max_adjustment_display_levels"]=max_edge_adjustment
+        # Evaluate the quantized output that is actually stored, rather than
+        # only the floating-point compositor. Halo pairs are counted once.
+        display[y-lo:end-lo]=display8(result[y:end],kind,white).astype(np.float32)
+        eb,ea=boundary_gradient_errors(source_display,baseline,display,mask_halo,y-lo,end-lo)
+        seam_before.extend(eb);seam_after.extend(ea)
+    b_errors=np.concatenate(seam_before) if seam_before else np.zeros(0,np.float32)
+    a_errors=np.concatenate(seam_after) if seam_after else np.zeros(0,np.float32)
+    require(a_errors.size>0,"CANVAS_SEAM_QA_EVIDENCE_MISSING")
+    median_before=float(np.median(b_errors));median_after=float(np.median(a_errors))
+    p90_after=float(np.quantile(a_errors,.90))
+    # Reject a systematic residual contour. Texture crossings may carry real
+    # gradients, so compare against donor guidance, not flat RGB continuity.
+    visible_hold=median_after>8. or (p90_after>24. and median_after>4.)
+    seam_qa.update(boundary_tone_policy=SEAM_POLICY_V3,seam_band_near_px=near,seam_band_far_px=far,
+        boundary_max_adjustment_display_levels=max_edge_adjustment,boundary_crossings=int(a_errors.size),
+        boundary_delta_before=median_before,boundary_delta_after=median_after,
+        boundary_delta_p90_after=p90_after,seam_visible_hold=bool(visible_hold))
+    require(not visible_hold,"CANVAS_SEAM_VISIBLE_HOLD")
     protected_hash=hashlib.sha256();result_hash=hashlib.sha256();remaining=0;changed=0
     for y in range(0,h,128):
         m=missing[y:y+128];a=rgb[y:y+128];b=result[y:y+128]
