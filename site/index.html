@@ -293,7 +293,7 @@ body{overflow-x:hidden}
   <nav class="workflow-nav" aria-label="MG 4K pipeline">
     <a class="workflow-step ready" href="/editorial-photo.html"><b>1</b><span><strong>SOURCE</strong><small>исходник / RAW</small></span></a>
     <a class="workflow-step ready" href="/editorial-photo.html"><b>2</b><span><strong>TECH MASTER</strong><small>геометрия · оптика · NO HDR · QA</small></span></a>
-    <a class="workflow-step active" href="/"><b>3</b><span><strong>MG4K</strong><small>AI SOURCE PROFILE · DONOR</small></span></a>
+    <a class="workflow-step active" href="/?mode=generative"><b>3</b><span><strong>MG4K</strong><small>AI SOURCE PROFILE · DONOR</small></span></a>
     <a class="workflow-step" href="#analysis-panel"><b>4</b><span><strong>ИНСПЕКЦИЯ</strong><small>SPLIT · DIFF · BLINK</small></span></a>
     <a class="workflow-step" href="#actions-panel"><b>5</b><span><strong>FINAL</strong><small>human approval · RESULT</small></span></a>
   </nav>
@@ -649,7 +649,7 @@ let promptMode="sync";
 let currentPrompt="";
 const BILLING_SESSION_KEY="mg4k.billingSession.v1";
 const billing={config:null,gatewayConfig:null,sessionToken:localStorage.getItem(BILLING_SESSION_KEY)||"",account:null,lastRefresh:0,pendingReservationId:null,receiptEmail:sessionStorage.getItem("mg4k.billingReceiptEmail")||""};
-const STUDIO_PATH=/^\/studio\/?$/.test(location.pathname)||new URLSearchParams(location.search).get("unified")==="1";
+const STUDIO_PATH=/^\/studio\/?$/.test(location.pathname)||new URLSearchParams(location.search).get("unified")==="1"||(location.pathname==="/"&&new URLSearchParams(location.search).get("mode")!=="generative"&&!new URLSearchParams(location.search).has("editorial_import"));
 const HISTORY_KEY=STUDIO_PATH?"mg4k.studio.history.v1":"mg4k.sessionHistory.v1";
 const HISTORY_TTL_MS=10*60*1000;
 
@@ -2509,7 +2509,7 @@ async function billingRequestLogin(){
   billing.receiptEmail=email;sessionStorage.setItem("mg4k.billingReceiptEmail",email);
   $("billing-login-button").disabled=true;
   try{
-    const data=await billingApi("/api/auth/request-link",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({email,return_url:location.origin+location.pathname})});
+    const data=await billingApi("/api/auth/request-link",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({email,return_url:location.origin+location.pathname+(STUDIO_PATH?"":location.search)})});
     if(data.sandbox&&data.sandbox_verify_token){
       const verified=await billingApi("/api/auth/verify",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token:data.sandbox_verify_token})});
       billing.sessionToken=verified.session_token;localStorage.setItem(BILLING_SESSION_KEY,billing.sessionToken);
