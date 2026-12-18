@@ -30,18 +30,22 @@ if(root){
   status.textContent=context?"Выберите локальный исходник и Gaussian JSON текущей версии.":"";
  }
  function paint(c,frame){
-  if(!frame)return;const {meta,rgba,unknownMask,projectedProtection}=frame;const data=new Uint8ClampedArray(rgba),mode=overlays.value;
+  if(!frame)return;const {meta,rgba,unknownMask,projectedProtection,projectedUncertainty}=frame;const data=new Uint8ClampedArray(rgba),mode=overlays.value;
   for(let i=0;i<unknownMask.length;i++){
-   const unknown=mode!=="none"&&unknownMask[i],protect=mode==="both"&&projectedProtection?.[i];
-   if(unknown||protect){const k=i*4;const rgb=unknown?[240,160,20]:[30,230,200];for(let j=0;j<3;j++)data[k+j]=Math.round(data[k+j]*.3+rgb[j]*.7);data[k+3]=255;}
+   const unknown=(mode==="both"||mode==="unknown")&&unknownMask[i],
+    protect=(mode==="both"||mode==="protection")&&projectedProtection?.[i],
+    uncertain=(mode==="both"||mode==="uncertainty")&&projectedUncertainty?.[i];
+   if(unknown||protect||uncertain){const k=i*4;const rgb=unknown?[240,160,20]:uncertain&&protect?[248,180,255]:uncertain?[220,90,242]:[30,230,200];for(let j=0;j<3;j++)data[k+j]=Math.round(data[k+j]*.3+rgb[j]*.7);data[k+3]=255;}
   }
   c.width=meta.width;c.height=meta.height;c.getContext("2d").putImageData(new ImageData(data,meta.width,meta.height),0,0);c.hidden=false;
  }
  function repaint(){paint(canvases[0],baseline);paint(canvases[1],latest);}
  function renderSoon(){if(!worker||!baseline)return;if(busy){pending=true;return;}busy=true;receipt.disabled=true;worker.postMessage({type:"render",session,id:++id,pose:pose()});}
  function start(){
-  if(!context)return;const source=file("spatial-source"),scene=file("spatial-scene"),mask=file("spatial-mask"),manifest=file("spatial-mask-meta");
-  if(!source||!scene||!!mask!==!!manifest){status.textContent="Выберите источник, сцену и, при необходимости, оба файла маски.";return;}
+  if(!context)return;const source=file("spatial-source"),scene=file("spatial-scene"),mask=file("spatial-mask"),manifest=file("spatial-mask-meta"),uncertainty=file("spatial-uncertainty"),masterReceipt=file("spatial-master-receipt");
+  if(!source||!scene||!!mask!==!!manifest||!!uncertainty!==!!masterReceipt||uncertainty&&!mask){
+   status.textContent="Выберите источник, сцену и полный комплект маски. Для TIFF: foreground, манифест, uncertainty и receipt текущей ревизии.";return;
+  }
   stop();load.disabled=true;busy=true;status.textContent="Проверка SHA и 3D-растеризация локально…";
   const active=session;
   worker=new Worker(new URL("./review-worker.mjs",import.meta.url),{type:"module"});
@@ -53,11 +57,14 @@ if(root){
    latest=d;repaint();receipt.disabled=false;
    const kind=binding?.kind==="TECH_MASTER"?"TIFF текущей версии"+(binding.masterApproved?" · утверждён отдельно":" · не утверждён"):"Оригинал · оптика не подтверждена";
    status.textContent=kind+" · REVIEW ONLY · не передаётся в MG4K";
-   q("#spatial-meta").textContent="Неизвестные/рисковые пиксели: "+(d.meta.unseenFraction*100).toFixed(2)+"% · все пиксели пространственного результата не подтверждены";
+   const uncertaintyCount=d.projectedUncertainty?.reduce((a,v)=>a+(v===255),0);
+   q("#spatial-meta").textContent="Геометрический риск: "+(d.meta.unseenFraction*100).toFixed(2)+"%"+
+    (uncertaintyCount!==undefined?" · "+(d.uncertaintyKind==="DIRECT_CONTOUR"?"Неопределённость контуров":"Риск переноса / заполнения")+": "+(uncertaintyCount*100/(d.meta.width*d.meta.height)).toFixed(2)+"%":" · карта неопределённости не загружена")+
+    " · все пиксели пространственного результата не подтверждены";
    if(pending){pending=false;renderSoon();}
   };
   worker.onerror=()=>{if(active===session){stop();status.textContent="HOLD: локальный 3D renderer недоступен";}};
-  worker.postMessage({type:"load",session:active,id:++id,context,source,scene,mask,manifest});
+  worker.postMessage({type:"load",session:active,id:++id,context,source,scene,mask,manifest,uncertainty,masterReceipt});
  }
  load.addEventListener("click",start);
  for(const input of root.querySelectorAll("input[type=file]"))input.addEventListener("change",()=>{stop();status.textContent="Файлы изменены. Требуется повторная проверка SHA."});

@@ -3,11 +3,18 @@ const sha=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 export function spatialContext(data){
  if(!data||typeof data.job_id!=="string"||!data.job_id||!sha(data.source_sha256))return null;
  const revision=Number(data.revision_num||1);if(!Number.isInteger(revision)||revision<1)return null;
- const masterSha=data.technical_master_ready===true&&sha(data.technical_qa?.master_sha256)?data.technical_qa.master_sha256:null;
- return {jobId:data.job_id,revision,sourceSha:data.source_sha256,masterSha,
+ const q=data.technical_qa;
+ const masterSha=data.technical_master_ready===true&&sha(q?.master_sha256)?q.master_sha256:null;
+ // These fields are published read-only from verifiedTech. Local copies are
+ // lineage checks, never independent server attestations.
+ const masterGrid=masterSha&&q.job_id===data.job_id&&q.source_sha256===data.source_sha256&&
+  q.master_bit_depth===16&&q.technical_status==="TECHNICAL_QA_PASS"&&q.HDR_applied===false&&q.generative_processing===false&&
+  [q.width,q.height,q.master_bytes].every(n=>Number.isSafeInteger(n)&&n>0)&&q.width*q.height<=50_000_000&&q.master_bytes<=MAX_SOURCE_BYTES
+  ?{width:q.width,height:q.height,bytes:q.master_bytes}:null;
+ return {jobId:data.job_id,revision,sourceSha:data.source_sha256,masterSha,masterGrid,
   masterApproved:!!masterSha&&data.approval?.decision==="APPROVED"};
 }
-export const contextKey=c=>c?JSON.stringify([c.jobId,c.revision,c.sourceSha,c.masterSha,c.masterApproved]):"";
+export const contextKey=c=>c?JSON.stringify([c.jobId,c.revision,c.sourceSha,c.masterSha,c.masterGrid,c.masterApproved]):"";
 export const MAX_SOURCE_BYTES=128*1024*1024,MAX_SCENE_BYTES=96*1024*1024;
 export async function fileSha256(file,max){
  if(!file||!Number.isInteger(file.size)||file.size<1||file.size>max)throw Error("FILE_SIZE_HOLD");
@@ -39,26 +46,65 @@ export function validateProtection(manifest,bytes,actualSha,sourceSha,sourceSize
    manifest.coordinateSpace!=="exif-oriented-source-pixels"||manifest.foreground!==255||!sha(manifest.transportSha)||
    !Array.isArray(sourceSize)||sourceSize.length!==2||sourceSize[0]!==manifest.width||sourceSize[1]!==manifest.height||
    manifest.sourceSha!==sourceSha||!sha(actualSha)||manifest.maskSha!==actualSha||
-   ![manifest.width,manifest.height].every(x=>Number.isInteger(x)&&x>0)||manifest.width*manifest.height!==bytes.length||
-   bytes.length>50_000_000||!(bytes instanceof Uint8Array)||!bytes.every(x=>x===0||x===255))throw Error("PROTECTION_LINEAGE_HOLD");
+   ![manifest.width,manifest.height].every(x=>Number.isInteger(x)&&x>0)||!(bytes instanceof Uint8Array)||manifest.width*manifest.height!==bytes.length||
+   bytes.length>50_000_000||!bytes.every(x=>x===0||x===255))throw Error("PROTECTION_LINEAGE_HOLD");
  return {sourceSha,width:manifest.width,height:manifest.height,pixels:bytes};
 }
+// TIFF mask bundles are revision-bound and include an independent risk map.
+// Both producers emit local diagnostic receipts; neither is an approval.
+export function validateMasterProtection(receipt,context,manifest,protection,uncertainty,uncertaintySha,sourceBytes){
+ const g=context?.masterGrid,w=protection?.width,h=protection?.height;
+ const direct=receipt?.schema==="mg4k-master-direct-mask-v1";
+ const replay=receipt?.schema==="mg4k-master-mask-replay-v1";
+ if(!g||sourceBytes!==g.bytes||w!==g.width||h!==g.height||!direct&&!replay||
+  receipt.status!=="REVIEW_ONLY_UNVERIFIED"||receipt.handoffEligible!==false||
+  receipt.jobId!==context.jobId||receipt.revision!==context.revision||
+  receipt.masterSha!==context.masterSha||protection.sourceSha!==context.masterSha||
+  (direct?receipt.jobSourceSha:receipt.sourceSha)!==context.sourceSha||
+  receipt.width!==w||receipt.height!==h||(direct?receipt.maskSha:receipt.masterMaskSha)!==manifest.maskSha||
+  !sha(uncertaintySha)||receipt.uncertaintySha!==uncertaintySha||
+  !(uncertainty instanceof Uint8Array)||uncertainty.length!==w*h||
+  (direct&&(receipt.method!=="DIRECT_GUIDED_MASTER_GRID"||receipt.fullRasterExactReplay!==false||
+   !sha(receipt.guideSha)||receipt.transportSha!==manifest.transportSha))||
+  (replay&&(receipt.fullRasterExactReplay!==true||!sha(receipt.sourceMaskSha)||!sha(receipt.validSha))))
+  throw Error("MASTER_MASK_RECEIPT_LINEAGE_HOLD");
+ let foreground=0,risk=0,overlap=0;
+ for(let i=0;i<uncertainty.length;i++){
+  const u=uncertainty[i],m=protection.pixels[i];
+  if(u!==0&&u!==255)throw Error("MASTER_MASK_UNCERTAINTY_BINARY_HOLD");
+  foreground+=m===255;risk+=u===255;overlap+=m===255&&u===255;
+ }
+ if(foreground!==receipt.foregroundPixels||risk!==receipt.uncertainPixels||
+  (direct&&overlap!==0)||(replay&&overlap!==receipt.protectedUncertaintyOverlap))
+  throw Error("MASTER_MASK_RECEIPT_COUNTS_HOLD");
+ return {map:{sourceSha:context.masterSha,width:w,height:h,pixels:uncertainty},
+  kind:direct?"DIRECT_CONTOUR":"TECH_REPLAY_MIXED_OR_PADDING"};
+}
+
 export const initialPose=()=>({yaw:0,pitch:0,roll:0,pivot:[0,0,0],translation:[0,0,0],shift:[0,0],focalScale:1});
 
 // A replayable local QA receipt. It documents the rendered pose, not technical
 // approval. Hashes refer to the raw four/eight-bit buffers before display tint.
 export async function makeSpatialReceipt(context,binding,frame){
  const m=frame?.meta;
- if(!context||binding?.status!=="REVIEW_ONLY_UNVERIFIED"||!sha(frame?.sceneSha)||
+ if(!context||frame?.reviewContextKey!==contextKey(context)||binding?.status!=="REVIEW_ONLY_UNVERIFIED"||!sha(frame?.sceneSha)||
    m?.status!=="REVIEW_ONLY"||m.sourceSha!==(binding.kind==="TECH_MASTER"?context.masterSha:context.sourceSha)||
    !["ORIGINAL","TECH_MASTER"].includes(binding.kind)||!sha(m.sourceSha)||
-   (frame.protectionSha!==null&&!sha(frame.protectionSha)))throw Error("SPATIAL_RECEIPT_LINEAGE_HOLD");
+   (frame.protectionSha!==null&&!sha(frame.protectionSha))||
+   (frame.uncertaintySha!==null&&!sha(frame.uncertaintySha))||
+   (frame.masterMaskReceiptSha!==null&&!sha(frame.masterMaskReceiptSha))||
+   (!!frame.uncertaintySha!==!!frame.masterMaskReceiptSha)||
+   (frame.uncertaintySha&&(binding.kind!=="TECH_MASTER"||!frame.protectionSha||
+      !["DIRECT_CONTOUR","TECH_REPLAY_MIXED_OR_PADDING"].includes(frame.uncertaintyKind)))||
+   (binding.kind==="TECH_MASTER"&&frame.protectionSha&&!frame.uncertaintySha))throw Error("SPATIAL_RECEIPT_LINEAGE_HOLD");
  const n=m.width*m.height;
  if(![m.width,m.height].every(v=>Number.isInteger(v)&&v>0&&v<=1024)||
    !(frame.rgba instanceof Uint8ClampedArray)||frame.rgba.length!==4*n||
    !(frame.unknownMask instanceof Uint8Array)||frame.unknownMask.length!==n||
    !(frame.unverifiedMask instanceof Uint8Array)||frame.unverifiedMask.length!==n||!frame.unverifiedMask.every(v=>v===255)||
    !frame.unknownMask.every(v=>v===0||v===255)||
+   (!!frame.projectedUncertainty!==(frame.uncertaintySha!==null))||
+   (frame.projectedUncertainty&&(!(frame.projectedUncertainty instanceof Uint8Array)||frame.projectedUncertainty.length!==n||!frame.projectedUncertainty.every(v=>v===0||v===255)))||
    (!!frame.projectedProtection!==(frame.protectionSha!==null))||
    (frame.projectedProtection&&(!(frame.projectedProtection instanceof Uint8Array)||frame.projectedProtection.length!==n||!frame.projectedProtection.every(v=>v===0||v===255))))
    throw Error("SPATIAL_RECEIPT_BUFFER_HOLD");
@@ -68,16 +114,23 @@ export async function makeSpatialReceipt(context,binding,frame){
    !vec(m.pose?.center,3)||!Array.isArray(m.pose?.rotation)||m.pose.rotation.length!==3||!m.pose.rotation.every(row=>vec(row,3))||
    ![m.intrinsics?.fx,m.intrinsics?.fy,m.intrinsics?.cx,m.intrinsics?.cy].every(Number.isFinite))
    throw Error("SPATIAL_RECEIPT_POSE_HOLD");
- let unknown=0,protection=0,overlap=0;
- for(let i=0;i<n;i++){const u=frame.unknownMask[i]===255,q=frame.projectedProtection?.[i]===255;unknown+=u;protection+=q;overlap+=u&&q;}
+ let unknown=0,protection=0,overlap=0,contour=0,contourProtection=0,contourUnknown=0;
+ for(let i=0;i<n;i++){
+  const u=frame.unknownMask[i]===255,q=frame.projectedProtection?.[i]===255,t=frame.projectedUncertainty?.[i]===255;
+  unknown+=u;protection+=q;overlap+=u&&q;contour+=t;contourProtection+=t&&q;contourUnknown+=t&&u;
+ }
  const digest=b=>fileSha256(new Blob([b]),4*1024*1024);
- const [rgbaSha,unknownSha,unverifiedSha,projectedSha]=await Promise.all([
-  digest(frame.rgba),digest(frame.unknownMask),digest(frame.unverifiedMask),frame.projectedProtection?digest(frame.projectedProtection):null]);
- return {schema:"mg4k-spatial-review-receipt-v1",status:"REVIEW_ONLY_UNVERIFIED",handoffEligible:false,metricScaleVerified:false,opticsVerified:false,
+ const [rgbaSha,unknownSha,unverifiedSha,projectedSha,projectedUncertaintySha]=await Promise.all([
+  digest(frame.rgba),digest(frame.unknownMask),digest(frame.unverifiedMask),frame.projectedProtection?digest(frame.projectedProtection):null,frame.projectedUncertainty?digest(frame.projectedUncertainty):null]);
+ return {schema:"mg4k-spatial-review-receipt-v2",status:"REVIEW_ONLY_UNVERIFIED",handoffEligible:false,metricScaleVerified:false,opticsVerified:false,
   jobId:context.jobId,revision:context.revision,jobSourceSha:context.sourceSha,contextMasterSha:context.masterSha,
   sceneSourceKind:binding.kind,sceneSourceSha:m.sourceSha,sceneSha:frame.sceneSha,sourceProtectionSha:frame.protectionSha,
+  sourceUncertaintySha:frame.uncertaintySha,masterMaskReceiptSha:frame.masterMaskReceiptSha,
+  uncertaintyKind:frame.uncertaintyKind,contextMasterApproved:binding.masterApproved===true,
   width:m.width,height:m.height,requestedPose:p,cameraPose:m.pose,intrinsics:m.intrinsics,
-  pixelCounts:{total:n,unknown,unverified:n,projectedProtection:frame.projectedProtection?protection:null,protectionRiskOverlap:frame.projectedProtection?overlap:null},
-  bufferSha:{rgba:rgbaSha,unknown:unknownSha,unverified:unverifiedSha,projectedProtection:projectedSha},
+  pixelCounts:{total:n,unknown,unverified:n,projectedProtection:frame.projectedProtection?protection:null,protectionRiskOverlap:frame.projectedProtection?overlap:null,
+   projectedUncertainty:frame.projectedUncertainty?contour:null,uncertaintyProtectionOverlap:frame.projectedUncertainty?contourProtection:null,
+   uncertaintyUnknownOverlap:frame.projectedUncertainty?contourUnknown:null},
+  bufferSha:{rgba:rgbaSha,unknown:unknownSha,unverified:unverifiedSha,projectedProtection:projectedSha,projectedUncertainty:projectedUncertaintySha},
   limitation:"Local diagnostic receipt; no attestation of model output, protected contour completeness, hidden geometry, technical approval or billing."};
 }

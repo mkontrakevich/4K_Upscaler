@@ -1,7 +1,7 @@
 import {cameraPose, projectGaussian} from './gaussian_camera.mjs';
 // CPU reference rasterizer, front-to-back alpha composition of projected 3D covariance.
 // Output is a diagnostic only; alpha is coverage, NOT a proof of known geometry.
-export function renderGaussianScene(scene,{yaw=0,pitch=0,roll=0,pivot=[0,0,0],translation=[0,0,0],focalScale=1,shift=[0,0],width=scene.width,height=scene.height,sourceProtection=null}={}) {
+export function renderGaussianScene(scene,{yaw=0,pitch=0,roll=0,pivot=[0,0,0],translation=[0,0,0],focalScale=1,shift=[0,0],width=scene.width,height=scene.height,sourceProtection=null,sourceUncertainty=null}={}) {
   const sha=/^[a-f0-9]{64}$/;
   if(scene.schema!=='mg4k-gaussian-visible-v1'||!sha.test(scene.sourceSha)||scene.status!=='REVIEW_ONLY'||!Array.isArray(scene.splats)||scene.splats.length>262144)throw Error('INVALID_SCENE');
   if(![scene.width,scene.height,width,height].every(x=>Number.isInteger(x)&&x>0&&x<=1024)||!Number.isFinite(focalScale)||focalScale<.25||focalScale>4||!Array.isArray(shift)||shift.length!==2||!shift.every(Number.isFinite))throw Error('INVALID_RENDER');
@@ -9,36 +9,39 @@ export function renderGaussianScene(scene,{yaw=0,pitch=0,roll=0,pivot=[0,0,0],tr
   const k={fx:scene.intrinsics.fx*sx*focalScale,fy:scene.intrinsics.fy*sy*focalScale,cx:(scene.intrinsics.cx+.5)*sx-.5+shift[0],cy:(scene.intrinsics.cy+.5)*sy-.5+shift[1]};
   // A diagnostic protection map samples the *same* source raster and travels
   // with visible 3D splats, not a homography on the old 2D mask.
-  let protectionGrid=null;
-  if(sourceProtection){
-    const {sourceSha,width:mw,height:mh,pixels}=sourceProtection;
+  function poolNative(map,label){
+    if(!map)return null;
+    const {sourceSha,width:mw,height:mh,pixels}=map;
     if(sourceSha!==scene.sourceSha||!Number.isInteger(mw)||!Number.isInteger(mh)||mw<1||mh<1||mw*mh>50_000_000||
-       !(pixels instanceof Uint8Array)||pixels.length!==mw*mh)throw Error('PROTECTION_SOURCE_MISMATCH');
-    if(scene.sourceSize&&(!Array.isArray(scene.sourceSize)||scene.sourceSize.length!==2||scene.sourceSize[0]!==mw||scene.sourceSize[1]!==mh))throw Error('PROTECTION_NATIVE_SIZE_MISMATCH');
-    if(Math.abs(mw/mh-scene.width/scene.height)>Math.max(.02,2/scene.height))throw Error('PROTECTION_ASPECT_MISMATCH');
-    protectionGrid=new Uint8Array(scene.width*scene.height);
+       !(pixels instanceof Uint8Array)||pixels.length!==mw*mh)throw Error(label+'_SOURCE_MISMATCH');
+    if(scene.sourceSize&&(!Array.isArray(scene.sourceSize)||scene.sourceSize.length!==2||scene.sourceSize[0]!==mw||scene.sourceSize[1]!==mh))throw Error(label+'_NATIVE_SIZE_MISMATCH');
+    if(Math.abs(mw/mh-scene.width/scene.height)>Math.max(.02,2/scene.height))throw Error(label+'_ASPECT_MISMATCH');
+    const grid=new Uint8Array(scene.width*scene.height);
     // Conservative pooling ensures even sub-grid strokes mark the sampled
     // cell. Such a preview cannot constitute a pixel-exact approval.
     for(let y=0;y<mh;y++)for(let x=0;x<mw;x++){
-      const v=pixels[y*mw+x];if(v!==0&&v!==255)throw Error('PROTECTION_NOT_BINARY');
-      if(v)protectionGrid[Math.floor(y*scene.height/mh)*scene.width+Math.floor(x*scene.width/mw)]=1;
+      const v=pixels[y*mw+x];if(v!==0&&v!==255)throw Error(label+'_NOT_BINARY');
+      if(v)grid[Math.floor(y*scene.height/mh)*scene.width+Math.floor(x*scene.width/mw)]=1;
     }
+    return grid;
   }
+  const protectionGrid=poolNative(sourceProtection,'PROTECTION'),uncertaintyGrid=poolNative(sourceUncertainty,'UNCERTAINTY');
   const items=[];
   for(const g of scene.splats){
     if(!Array.isArray(g.rgb)||g.rgb.length!==3||!g.rgb.every(x=>Number.isInteger(x)&&x>=0&&x<=255)||!Number.isFinite(g.opacity)||g.opacity<=0||g.opacity>1||typeof g.depthEdge!=='boolean')throw Error('INVALID_SPLAT_COLOR');
-    let protectedSample=false;
-    if(protectionGrid){
+    let protectedSample=false, uncertainSample=false;
+    if(protectionGrid||uncertaintyGrid){
       const xy=g.sourcePixel;
       if(!Array.isArray(xy)||xy.length!==2||!xy.every(Number.isInteger)||xy[0]<0||xy[0]>=scene.width||xy[1]<0||xy[1]>=scene.height)throw Error('PROTECTION_SPLAT_SOURCE_MISSING');
-      protectedSample=!!protectionGrid[xy[1]*scene.width+xy[0]];
+      const idx=xy[1]*scene.width+xy[0];
+      protectedSample=!!protectionGrid?.[idx];uncertainSample=!!uncertaintyGrid?.[idx];
     }
-    const p=projectGaussian(g,pose,k,{minVariance:.04}); if(p)items.push({g,protectedSample,...p});
+    const p=projectGaussian(g,pose,k,{minVariance:.04}); if(p)items.push({g,protectedSample,uncertainSample,...p});
   }
   items.sort((a,b)=>a.depth-b.depth);
-  const n=width*height,alpha=new Float32Array(n),color=new Float32Array(n*3),risk=new Float32Array(n),protectedWeight=protectionGrid?new Float32Array(n):null;
+  const n=width*height,alpha=new Float32Array(n),color=new Float32Array(n*3),risk=new Float32Array(n),protectedWeight=protectionGrid?new Float32Array(n):null,uncertainWeight=uncertaintyGrid?new Float32Array(n):null;
   let work=0;
-  for(const {g,protectedSample,pixel:[x,y],covariance:c} of items){
+  for(const {g,protectedSample,uncertainSample,pixel:[x,y],covariance:c} of items){
     const a=c[0][0],b=c[0][1],d=c[1][1],det=a*d-b*b;
     if(!Number.isFinite(det)||det<=0)throw Error('INVALID_PROJECTED_COVARIANCE');
     const xmin=Math.max(0,Math.ceil(x-3*Math.sqrt(a))),xmax=Math.min(width-1,Math.floor(x+3*Math.sqrt(a)));
@@ -51,16 +54,20 @@ export function renderGaussianScene(scene,{yaw=0,pitch=0,roll=0,pivot=[0,0,0],tr
       for(let j=0;j<3;j++)color[idx*3+j]+=g.rgb[j]*weight;
       if(g.depthEdge)risk[idx]+=weight;
       if(protectedSample)protectedWeight[idx]+=weight;
+      if(uncertainSample)uncertainWeight[idx]+=weight;
     }
   }
   const rgba=new Uint8ClampedArray(n*4),unknownMask=new Uint8Array(n),unverifiedMask=new Uint8Array(n).fill(255);
-  const projectedProtection=protectionGrid?new Uint8Array(n):null;
+  const projectedProtection=protectionGrid?new Uint8Array(n):null,projectedUncertainty=uncertaintyGrid?new Uint8Array(n):null;
   let unknown=0;
   for(let i=0;i<n;i++){
     const a=alpha[i];for(let j=0;j<3;j++)rgba[i*4+j]=a>0?color[i*3+j]/a:0;rgba[i*4+3]=255*a;
     // Low coverage and depth-edge contributions may hide disocclusion; never inpaint.
     if(a<.85||risk[i]>.05){unknownMask[i]=255;unknown++;}
     if(projectedProtection&&protectedWeight[i]>.001)projectedProtection[i]=255;
+    // Visible contributions only. Never collapse contour uncertainty into
+    // geometric disocclusion or clear unknown/unverified pixels based on it.
+    if(projectedUncertainty&&uncertainWeight[i]>.001)projectedUncertainty[i]=255;
   }
-  return {width,height,rgba,unknownMask,unverifiedMask,unseenFraction:unknown/n,projectedProtection,protectionStatus:projectedProtection?"REVIEW_ONLY_UNVERIFIED":null,status:'REVIEW_ONLY',sourceSha:scene.sourceSha,pose,intrinsics:k};
+  return {width,height,rgba,unknownMask,unverifiedMask,unseenFraction:unknown/n,projectedProtection,projectedUncertainty,protectionStatus:projectedProtection?"REVIEW_ONLY_UNVERIFIED":null,status:'REVIEW_ONLY',sourceSha:scene.sourceSha,pose,intrinsics:k};
 }

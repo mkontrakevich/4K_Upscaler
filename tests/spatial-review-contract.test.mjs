@@ -41,6 +41,8 @@ test('TECH UI uses a local-only worker and cannot approve/submit from settings',
  const html=readFileSync(new URL('../site/editorial-photo.html',import.meta.url),'utf8'),panel=readFileSync(new URL('../site/spatial/review-panel.mjs',import.meta.url),'utf8'),worker=readFileSync(new URL('../site/spatial/review-worker.mjs',import.meta.url),'utf8');
  assert.match(html,/photo\.after\(e\("spatial-review"\)\)/);assert.match(html,/mg4k-spatial-context/);
  assert.match(html,/type="module" src="\/spatial\/review-panel\.mjs"/);
+ assert.match(html,/technical_qa:q\?\{master_sha256:q.master_sha256,master_bytes:q.master_bytes,job_id:q.job_id,source_sha256:q.source_sha256/);
+ assert.match(html,/master_bit_depth:q.master_bit_depth,width:q.width,height:q.height,technical_status:q.technical_status/);
  assert.doesNotMatch(panel+worker,/\bfetch\s*\(|XMLHttpRequest|sendBeacon|\/job\//);
  assert.match(panel,/worker\?\.terminate\(\)/);assert.match(panel,/active!==session/);
 });
@@ -82,5 +84,63 @@ test('actual review-worker load/render protocol transfers local masks and reject
   const bad=await request({...payload,id:4,session:2,scene:new Blob([JSON.stringify({...scene(sourceSha),sourceSize:[4,4]})])});
   assert.equal(bad.type,'error');assert.equal(bad.error,'PROTECTION_LINEAGE_HOLD');
   assert.equal((await request({type:'render',id:5,session:2,pose:initialPose()})).error,'SCENE_NOT_LOADED');
+ }finally{await worker.terminate();}
+});
+
+test('actual worker requires complete revision-bound TIFF bundle, projects independent uncertainty, rejects stale or tampered proof',async()=>{
+ const {Worker}=await import('node:worker_threads');
+ const url=new URL('../site/spatial/review-worker.mjs',import.meta.url).href;
+ const boot=`import {parentPort} from 'node:worker_threads';globalThis.self={postMessage:(data,transfer)=>parentPort.postMessage(data,transfer)};await import(${JSON.stringify(url)});parentPort.on('message',data=>globalThis.self.onmessage({data}));`;
+ const worker=new Worker(new URL('data:text/javascript,'+encodeURIComponent(boot)),{type:'module'});
+ let id=0,session=0;
+ const ask=data=>new Promise((resolve,reject)=>{
+  const timeout=setTimeout(()=>reject(Error('worker timeout')),10000);
+  worker.once('message',r=>{clearTimeout(timeout);resolve(r)});worker.postMessage({...data,id:++id});
+ });
+ const json=v=>new Blob([JSON.stringify(v)]);
+ try{
+  const source=new Blob(['synthetic master bytes']);const masterSha=await fileSha256(source,1024);
+  const mask=new Blob([Uint8Array.of(0,255,0,255)]),maskSha=await fileSha256(mask,4);
+  const uncertainty=new Blob([Uint8Array.of(255,0,0,0)]),uncertaintySha=await fileSha256(uncertainty,4);
+  const q={job_id:'one',source_sha256:a,master_sha256:masterSha,master_bit_depth:16,technical_status:'TECHNICAL_QA_PASS',HDR_applied:false,generative_processing:false,width:2,height:2,master_bytes:source.size};
+  const ctx=spatialContext({...data,revision_num:3,technical_qa:q});
+  const manifest={schema:'mg4k-source-protection-v1',status:'REVIEW_ONLY_UNVERIFIED',coordinateSpace:'exif-oriented-source-pixels',foreground:255,transportSha:b,sourceSha:masterSha,maskSha,width:2,height:2};
+  const proof={schema:'mg4k-master-direct-mask-v1',status:'REVIEW_ONLY_UNVERIFIED',handoffEligible:false,jobId:'one',revision:3,jobSourceSha:a,masterSha,width:2,height:2,maskSha,uncertaintySha,guideSha:a,transportSha:b,foregroundPixels:2,uncertainPixels:1,fullRasterExactReplay:false,method:'DIRECT_GUIDED_MASTER_GRID'};
+  const proofFile=json(proof),payload={type:'load',context:ctx,source,scene:json({...scene(masterSha),sourceSize:[2,2]}),mask,manifest:json(manifest),uncertainty,masterReceipt:proofFile};
+  const load=(changes={})=>ask({...payload,...changes,session:++session});
+  const loaded=await load();assert.equal(loaded.type,'loaded');assert.equal(loaded.binding.kind,'TECH_MASTER');assert.ok(loaded.binding.masterApproved);
+  assert.equal(loaded.uncertaintyKind,'DIRECT_CONTOUR');assert.equal(loaded.uncertaintySha,uncertaintySha);
+  assert.equal(loaded.masterMaskReceiptSha,await fileSha256(proofFile,16384));
+  assert.ok(loaded.projectedUncertainty.some(v=>v===255));assert.ok(loaded.unverifiedMask.every(v=>v===255));
+  const rendered=await ask({type:'render',session,pose:{...initialPose(),shift:[1,0]}});
+  assert.equal(rendered.type,'rendered');assert.notDeepEqual(rendered.projectedUncertainty,loaded.projectedUncertainty);
+  const receipt=await makeSpatialReceipt(ctx,loaded.binding,rendered);
+  assert.equal(receipt.schema,'mg4k-spatial-review-receipt-v2');assert.equal(receipt.handoffEligible,false);
+  assert.equal(receipt.sourceUncertaintySha,uncertaintySha);assert.equal(receipt.masterMaskReceiptSha,loaded.masterMaskReceiptSha);
+  assert.ok(receipt.bufferSha.projectedUncertainty);assert.equal(receipt.contextMasterApproved,true);
+  await assert.rejects(makeSpatialReceipt({...ctx,revision:4},loaded.binding,rendered),/LINEAGE_HOLD/);
+  await assert.rejects(makeSpatialReceipt(ctx,loaded.binding,{...rendered,projectedUncertainty:null}),/BUFFER_HOLD/);
+  for(const [changes,error] of [
+   [{masterReceipt:null},'MASTER_MASK_BUNDLE_REQUIRED'],
+   [{uncertainty:null},'MASTER_MASK_BUNDLE_REQUIRED'],
+   [{context:{...ctx,revision:4}},'MASTER_MASK_RECEIPT_LINEAGE_HOLD'],
+   [{context:{...ctx,masterGrid:null}},'MASTER_MASK_RECEIPT_LINEAGE_HOLD'],
+   [{context:{...ctx,masterGrid:{...ctx.masterGrid,bytes:source.size+1}}},'MASTER_MASK_RECEIPT_LINEAGE_HOLD'],
+   [{uncertainty:new Blob([Uint8Array.of(0,0,255,0)])},'MASTER_MASK_RECEIPT_LINEAGE_HOLD'],
+   [{masterReceipt:json({...proof,jobId:'other'})},'MASTER_MASK_RECEIPT_LINEAGE_HOLD'],
+   [{masterReceipt:json({...proof,jobSourceSha:b})},'MASTER_MASK_RECEIPT_LINEAGE_HOLD'],
+   [{masterReceipt:json({...proof,handoffEligible:true})},'MASTER_MASK_RECEIPT_LINEAGE_HOLD'],
+   [{masterReceipt:json({...proof,uncertainPixels:3})},'MASTER_MASK_RECEIPT_COUNTS_HOLD']
+  ]){
+   assert.equal((await load(changes)).error,error);
+   assert.equal((await ask({type:'render',session,pose:initialPose()})).error,'SCENE_NOT_LOADED');
+  }
+  const badBits=new Blob([Uint8Array.of(1,0,0,0)]);
+  assert.equal((await load({uncertainty:badBits,masterReceipt:json({...proof,uncertaintySha:await fileSha256(badBits,4)})})).error,'MASTER_MASK_UNCERTAINTY_BINARY_HOLD');
+  const overlap=new Blob([Uint8Array.of(0,255,0,0)]),overlapSha=await fileSha256(overlap,4);
+  assert.equal((await load({uncertainty:overlap,masterReceipt:json({...proof,uncertaintySha:overlapSha})})).error,'MASTER_MASK_RECEIPT_COUNTS_HOLD');
+  const replay={schema:'mg4k-master-mask-replay-v1',status:'REVIEW_ONLY_UNVERIFIED',handoffEligible:false,jobId:'one',revision:3,sourceSha:a,masterSha,sourceMaskSha:a,masterMaskSha:maskSha,uncertaintySha:overlapSha,validSha:b,width:2,height:2,fullRasterExactReplay:true,foregroundPixels:2,uncertainPixels:1,protectedUncertaintyOverlap:1};
+  const replayed=await load({uncertainty:overlap,masterReceipt:json(replay)});assert.equal(replayed.type,'loaded');assert.equal(replayed.uncertaintyKind,'TECH_REPLAY_MIXED_OR_PADDING');
+  assert.equal((await load({context:spatialContext({...data,revision_num:3,source_sha256:masterSha,technical_master_ready:false})})).error,'MASTER_MASK_ON_ORIGINAL_HOLD');
  }finally{await worker.terminate();}
 });

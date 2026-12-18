@@ -18,3 +18,19 @@ test('source-bound protection splats follow pose, never become approved pixels',
  assert.equal(b.protectionStatus,'REVIEW_ONLY_UNVERIFIED');
  assert.throws(()=>renderGaussianScene(sc,{sourceProtection:{...sourceProtection,sourceSha:'b'.repeat(64)}}),/PROTECTION_SOURCE_MISMATCH/);
 });
+test('separate native uncertainty follows depth, cannot remove geometric risk, and is occluded',()=>{
+ const near={...s(0,1,[255,0,0]),sourcePixel:[15,10]},far={...s(-.4,2,[0,0,255]),sourcePixel:[11,10]};
+ const sc={...scene([far,near]),sourceSize:[62,42]},a=new Uint8Array(62*42),b=new Uint8Array(a.length);
+ // Single native pixels, deliberately smaller than a preview cell.
+ a[20*62+30]=255;b[20*62+22]=255;
+ const map=pixels=>({sourceSha:sc.sourceSha,width:62,height:42,pixels});
+ const first=renderGaussianScene(sc,{sourceProtection:map(a),sourceUncertainty:map(b)});
+ assert.equal(first.projectedProtection[10*31+15],255);assert.equal(first.projectedUncertainty[10*31+11],255);
+ const shifted=renderGaussianScene(sc,{translation:[.4,0,0],sourceProtection:map(a),sourceUncertainty:map(b)});
+ assert.equal(shifted.projectedProtection[10*31+7],255);assert.equal(shifted.projectedUncertainty[10*31+7],0);
+ const bare=renderGaussianScene(sc,{translation:[.4,0,0]});
+ assert.deepEqual(shifted.rgba,bare.rgba);assert.deepEqual(shifted.unknownMask,bare.unknownMask);
+ assert.ok(shifted.unverifiedMask.every(v=>v===255));
+ b[0]=1;assert.throws(()=>renderGaussianScene(sc,{sourceUncertainty:map(b)}),/UNCERTAINTY_NOT_BINARY/);
+ assert.throws(()=>renderGaussianScene(sc,{sourceUncertainty:{...map(b),sourceSha:'b'.repeat(64)}}),/UNCERTAINTY_SOURCE_MISMATCH/);
+});

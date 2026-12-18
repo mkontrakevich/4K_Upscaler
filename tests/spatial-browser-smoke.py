@@ -30,9 +30,29 @@ def fixture(directory):
     meta=directory/"synthetic-mask.json";meta.write_text(json.dumps(dict(schema="mg4k-source-protection-v1",coordinateSpace="exif-oriented-source-pixels",status="REVIEW_ONLY_UNVERIFIED",sourceSha=source_sha,maskSha=sha(mask.read_bytes()),transportSha="a"*64,foreground=255,width=w,height=h)))
     return source,scene,mask,meta
 
-def run(files,browser_executable,private_screenshot=None,real=False):
+def master_fixture(directory):
+    # Synthetic RGB16 TIFF, real native grid, deliberately not a reconstruction.
+    import numpy as np,tifffile
+    source,scene,mask,meta=fixture(directory)
+    with Image.open(source) as image:rgb=np.asarray(image,dtype=np.uint16)*257
+    master=directory/"synthetic-master.tif";tifffile.imwrite(master,rgb,photometric="rgb")
+    master_sha=sha(master.read_bytes());w,h=rgb.shape[1],rgb.shape[0]
+    scene_data=json.loads(scene.read_text());scene_data["sourceSha"]=master_sha;scene.write_text(json.dumps(scene_data))
+    manifest=json.loads(meta.read_text());manifest["sourceSha"]=master_sha;meta.write_text(json.dumps(manifest))
+    uncertainty=directory/"synthetic.uncertain.bin";uncertainty.write_bytes(bytes(255 if 12<=x<16 and 4<=y<12 else 0 for y in range(h) for x in range(w)))
+    context=directory/"synthetic.context.json";job="11111111-2222-4333-8444-555555555555";original_sha=sha(source.read_bytes())
+    context.write_text(json.dumps(dict(job_id=job,revision_num=1,source_sha256=original_sha,technical_master_ready=True,technical_qa=dict(job_id=job,source_sha256=original_sha,master_sha256=master_sha,master_bit_depth=16,technical_status="TECHNICAL_QA_PASS",HDR_applied=False,generative_processing=False,width=w,height=h,master_bytes=master.stat().st_size))))
+    proof=directory/"synthetic.direct.json";proof.write_text(json.dumps(dict(schema="mg4k-master-direct-mask-v1",status="REVIEW_ONLY_UNVERIFIED",handoffEligible=False,jobId=job,revision=1,jobSourceSha=original_sha,masterSha=master_sha,width=w,height=h,maskSha=sha(mask.read_bytes()),uncertaintySha=sha(uncertainty.read_bytes()),guideSha="a"*64,transportSha=manifest["transportSha"],foregroundPixels=32,uncertainPixels=32,fullRasterExactReplay=False,method="DIRECT_GUIDED_MASTER_GRID")))
+    return (master,scene,mask,meta),(context,uncertainty,proof)
+
+def run(files,browser_executable,private_screenshot=None,real=False,master_bundle=None):
     source,scene,mask,meta=map(Path,files)
     source_sha=sha(source.read_bytes());scene_data=json.loads(scene.read_text())
+    master_context,uncertainty,proof=map(Path,master_bundle) if master_bundle else (None,None,None)
+    ctx=json.loads(master_context.read_text()) if master_context else None
+    job_id=ctx["job_id"] if ctx else "local-browser-fixture"
+    revision=ctx["revision_num"] if ctx else 1
+    original_sha=ctx["source_sha256"] if ctx else source_sha
     server=http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(QuietServer,directory=str(ROOT/"site")))
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     base=f"http://127.0.0.1:{server.server_port}"
@@ -47,8 +67,9 @@ def run(files,browser_executable,private_screenshot=None,real=False):
             panel=page.locator("#spatial-review")
             expect(panel).to_be_hidden()
             expect(page.locator("#spatial-controls input")).to_have_count(10)
-            def set_job(job,revision=1,source_hash=source_sha,**extras):
-                data=dict(job_id=job,revision_num=revision,source_sha256=source_hash,**extras)
+            def set_job(job=job_id,revision=revision,source_hash=original_sha,**extras):
+                data=dict(ctx or {})
+                data.update(job_id=job,revision_num=revision,source_sha256=source_hash,**extras)
                 # Same event and contract as the real intake state. Test-only
                 # fixture, not a server job or an approved technical master.
                 page.evaluate("(d)=>window.dispatchEvent(new CustomEvent('mg4k-spatial-context',{detail:d}))", data)
@@ -56,14 +77,16 @@ def run(files,browser_executable,private_screenshot=None,real=False):
                 expect(panel).to_be_visible()
                 panel.locator("summary").click()
                 expect(page.locator("#spatial-source")).to_be_visible()
-            def select_files(manifest=meta,src=source):
-                for id,path in [("spatial-source",src),("spatial-scene",scene),("spatial-mask",mask),("spatial-mask-meta",manifest)]:
+            def select_files(manifest=meta,src=source,receipt_path=proof,risk_path=uncertainty):
+                entries=[("spatial-source",src),("spatial-scene",scene),("spatial-mask",mask),("spatial-mask-meta",manifest)]
+                if ctx:entries.extend([("spatial-uncertainty",risk_path),("spatial-master-receipt",receipt_path)])
+                for id,path in entries:
                     page.locator("#"+id).set_input_files(str(path))
             def gates():
                 return page.evaluate("()=>['intake-approve','intake-handoff'].map(id=>{const e=document.getElementById(id);return [e.disabled,e.hidden]})")
             def frame(id="spatial-camera"):
                 return page.locator("#"+id).evaluate("(c)=>c.toDataURL()")
-            set_job("local-browser-fixture")
+            set_job()
             open_panel();initial_gates=gates()
             select_files();start=len(blocked);page.locator("#spatial-load").click()
             expect(page.locator("#spatial-status")).to_contain_text("REVIEW ONLY",timeout=60000)
@@ -78,7 +101,13 @@ def run(files,browser_executable,private_screenshot=None,real=False):
                 assert result["status"]=="REVIEW_ONLY_UNVERIFIED" and not result["handoffEligible"]
                 assert result["sceneSha"]==sha(scene.read_bytes()) and result["sourceProtectionSha"]==sha(mask.read_bytes()) and result["sceneSourceSha"]==source_sha
                 assert result["pixelCounts"]["unverified"]==result["pixelCounts"]["total"]
-                assert result["jobId"]=="local-browser-fixture" and result["revision"]==1
+                assert result["jobId"]==job_id and result["revision"]==revision
+                if ctx:
+                    assert result["sceneSourceKind"]=="TECH_MASTER" and not result["contextMasterApproved"]
+                    assert result["sourceUncertaintySha"]==sha(uncertainty.read_bytes())
+                    assert result["masterMaskReceiptSha"]==sha(proof.read_bytes())
+                    assert result["uncertaintyKind"]=="DIRECT_CONTOUR"
+                    assert result["bufferSha"]["projectedUncertainty"]
                 return result
             identity_receipt=receipt()
             # Actual canvas changes, not merely labels or slider values.
@@ -95,29 +124,58 @@ def run(files,browser_executable,private_screenshot=None,real=False):
             assert pose_receipt["requestedPose"]==dict(yaw=8,pitch=-3,roll=4,pivot=[0,0,2],translation=[.05,.05,.05],shift=[3,2],focalScale=1.12)
             assert pose_receipt["bufferSha"]["rgba"]!=identity_receipt["bufferSha"]["rgba"]
             assert pose_receipt["bufferSha"]["projectedProtection"]!=identity_receipt["bufferSha"]["projectedProtection"]
+            if ctx:
+                assert pose_receipt["bufferSha"]["projectedUncertainty"]!=identity_receipt["bufferSha"]["projectedUncertainty"]
+                page.locator("#spatial-overlay").select_option("uncertainty")
+                risk_frame=frame()
+                page.locator("#spatial-overlay").select_option("none");assert frame()!=risk_frame
+                page.locator("#spatial-overlay").select_option("both")
             assert gates()==initial_gates
             if private_screenshot:panel.screenshot(path=str(private_screenshot))
+            # The fixed dock is intentionally preserved. Controls must remain
+            # reachable at desktop and mobile using normal document scrolling.
+            for viewport in ({"width":1440,"height":1080},{"width":390,"height":844}):
+                page.set_viewport_size(viewport)
+                for field in ("yaw","focal"):
+                    slider=page.locator(f'[data-pose="{field}"]')
+                    slider.evaluate("(el)=>el.scrollIntoView({block:'center'})")
+                    # Scroll to the center of the *usable* document viewport,
+                    # not to the center of the fixed action dock.
+                    slider.evaluate("""(el)=>{const rect=el.getBoundingClientRect(),dock=document.getElementById('tech-control-dock').getBoundingClientRect();window.scrollBy(0,(rect.top+rect.bottom)/2-dock.top/2)}""")
+                    page.wait_for_function("""(field)=>{const e=document.querySelector('[data-pose="'+field+'"]'),r=e.getBoundingClientRect(),dock=document.getElementById('tech-control-dock').getBoundingClientRect();const hit=document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2);return r.top>=0&&r.bottom<=dock.top&&hit===e}""",arg=field)
+            page.set_viewport_size({"width":1440,"height":1080})
             previous=frame();page.locator("#spatial-overlay").select_option("none");page.wait_for_function("(old)=>document.getElementById('spatial-camera').toDataURL()!==old",arg=previous)
             page.locator("#spatial-overlay").select_option("both")
             page.locator("#spatial-reset").click()
             page.wait_for_function("(old)=>document.getElementById('spatial-camera').toDataURL()===old",arg=first,timeout=60000)
             # Revision invalidation clears local File objects and both frames.
-            set_job("local-browser-fixture",2)
+            set_job(job_id,revision+1)
             expect(page.locator("#spatial-camera")).to_be_hidden();expect(page.locator("#spatial-identity")).to_be_hidden()
             assert page.locator("#spatial-source").evaluate("(e)=>e.files.length")==0
             expect(page.locator("#spatial-receipt")).to_be_disabled()
             open_panel();select_files()
+            if ctx:
+                page.locator("#spatial-load").click()
+                expect(page.locator("#spatial-status")).to_contain_text("MASTER_MASK_RECEIPT_LINEAGE_HOLD",timeout=60000)
+                expect(page.locator("#spatial-camera")).to_be_hidden()
             # A different source SHA (new context) must never be treated as
             # the previous image because it has the same width/height.
-            set_job("other-local-fixture",source_hash="b"*64);open_panel();select_files();page.locator("#spatial-load").click()
+            set_job("other-local-fixture",source_hash="b"*64,technical_master_ready=False);open_panel();select_files();page.locator("#spatial-load").click()
             expect(page.locator("#spatial-status")).to_contain_text("HOLD",timeout=60000)
             expect(page.locator("#spatial-camera")).to_be_hidden()
-            set_job("local-browser-fixture",3);open_panel()
+            set_job(job_id,revision if ctx else 3);open_panel()
             badmeta=dict(json.loads(meta.read_text()));badmeta["width"]+=1
-            page.locator("#spatial-source").set_input_files(str(source));page.locator("#spatial-scene").set_input_files(str(scene));page.locator("#spatial-mask").set_input_files(str(mask))
+            select_files()
             page.locator("#spatial-mask-meta").set_input_files({"name":"bad.json","mimeType":"application/json","buffer":json.dumps(badmeta).encode()})
             page.locator("#spatial-load").click();expect(page.locator("#spatial-status")).to_contain_text("PROTECTION_LINEAGE_HOLD",timeout=60000)
             expect(page.locator("#spatial-camera")).to_be_hidden()
+            # Mutated uncertainty with unchanged receipt must fail before rendering.
+            if ctx:
+                select_files()
+                badrisk=bytearray(uncertainty.read_bytes());badrisk[0]=255-badrisk[0]
+                page.locator("#spatial-uncertainty").set_input_files({"name":"bad.bin","mimeType":"application/octet-stream","buffer":bytes(badrisk)})
+                page.locator("#spatial-load").click();expect(page.locator("#spatial-status")).to_contain_text("MASTER_MASK_RECEIPT_LINEAGE_HOLD",timeout=60000)
+                expect(page.locator("#spatial-camera")).to_be_hidden()
             # Replay valid then close; no stale canvas after context removal.
             select_files();page.locator("#spatial-load").click();expect(page.locator("#spatial-status")).to_contain_text("REVIEW ONLY",timeout=60000)
             panel.locator("summary").click()
@@ -127,13 +185,19 @@ def run(files,browser_executable,private_screenshot=None,real=False):
             assert gates()==initial_gates
             assert not blocked[start:],f"Unexpected nonlocal/API requests after load: {blocked[start:]}"
             assert not errors,errors
-            print(json.dumps({"result":"PASS","fixture":"private-real" if real else "synthetic","width":scene_data["width"],"height":scene_data["height"],"source_sha":source_sha,"controls":10,"camera_changed":True,"identity_unchanged":True,"stale_revision_cleared":True,"invalid_source_and_native_mask_rejected":True,"approval_handoff_unchanged":True,"network_requests_after_load":len(blocked[start:]),"page_errors":len(errors),"receipt_identity_counts":identity_receipt["pixelCounts"],"receipt_pose_counts":pose_receipt["pixelCounts"],"receipt_scene_sha":pose_receipt["sceneSha"],"receipt_pose_sha":pose_receipt["bufferSha"]["rgba"]},ensure_ascii=False))
+            print(json.dumps({"result":"PASS","fixture":"private-real" if real else "synthetic","master_bundle":bool(ctx),"width":scene_data["width"],"height":scene_data["height"],"source_sha":source_sha,"controls":10,"camera_changed":True,"identity_unchanged":True,"stale_revision_cleared":True,"invalid_source_and_native_mask_rejected":True,"approval_handoff_unchanged":True,"desktop_mobile_controls_hit_test":True,"network_requests_after_load":len(blocked[start:]),"page_errors":len(errors),"receipt_identity_counts":identity_receipt["pixelCounts"],"receipt_pose_counts":pose_receipt["pixelCounts"],"receipt_scene_sha":pose_receipt["sceneSha"],"receipt_pose_sha":pose_receipt["bufferSha"]["rgba"]},ensure_ascii=False))
             browser.close()
     finally:server.shutdown();server.server_close();thread.join(timeout=3)
 
 if __name__=="__main__":
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument("--browser-executable");p.add_argument("--source");p.add_argument("--scene");p.add_argument("--mask");p.add_argument("--meta");p.add_argument("--private-screenshot")
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument("--browser-executable");p.add_argument("--source");p.add_argument("--scene");p.add_argument("--mask");p.add_argument("--meta");p.add_argument("--private-screenshot");p.add_argument("--master-context");p.add_argument("--uncertainty");p.add_argument("--master-receipt")
     a=p.parse_args();files=[a.source,a.scene,a.mask,a.meta]
     if any(files) and not all(files):p.error("all four local files required")
+    bundle=[a.master_context,a.uncertainty,a.master_receipt]
+    if any(bundle) and (not all(bundle) or not all(files)):p.error("all three master artifacts plus four source files required")
     with tempfile.TemporaryDirectory() as td:
-        run(files if all(files) else fixture(Path(td)),a.browser_executable,a.private_screenshot,all(files))
+        if all(files):run(files,a.browser_executable,a.private_screenshot,True,bundle if all(bundle) else None)
+        else:
+            folder=Path(td);run(fixture(folder),a.browser_executable)
+            master_dir=folder/"master";master_dir.mkdir()
+            mf,mb=master_fixture(master_dir);run(mf,a.browser_executable,master_bundle=mb)
