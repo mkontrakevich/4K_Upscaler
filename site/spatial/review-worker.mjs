@@ -21,11 +21,11 @@ self.onmessage=async({data:d})=>{
     protection=validateProtection(JSON.parse(await d.manifest.text()),new Uint8Array(await d.mask.arrayBuffer()),protectionSha,sourceSha,candidate.sourceSize);
    }else protectionSha=null;
    scene=candidate;
-   const r=render(initialPose());
-   emit("loaded",d.id,r,{binding,sceneSha,protectionSha,splatCount:scene.splats.length});
+   const requestedPose=initialPose(),r=render(requestedPose);
+   emit("loaded",d.id,r,{binding,sceneSha,protectionSha,requestedPose,splatCount:scene.splats.length});
   }else if(d.type==="render"){
    if(d.session!==session||!scene)throw Error("SCENE_NOT_LOADED");
-   emit("rendered",d.id,render(d.pose),{sceneSha,protectionSha});
+   emit("rendered",d.id,render(d.pose),{sceneSha,protectionSha,requestedPose:d.pose});
   }
  }catch(e){self.postMessage({type:"error",id:d.id,session:d.session,error:String(e?.message||e).slice(0,160)});}
 };

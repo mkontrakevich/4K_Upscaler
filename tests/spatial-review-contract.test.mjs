@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {spatialContext,contextKey,validateSceneSource,validateProtection,fileSha256,initialPose} from '../site/spatial/review-contract.mjs';
+import {spatialContext,contextKey,validateSceneSource,validateProtection,fileSha256,initialPose,makeSpatialReceipt} from '../site/spatial/review-contract.mjs';
 import {renderGaussianScene} from '../src/gaussian_renderer.mjs';
 const a='a'.repeat(64),b='b'.repeat(64);
 const data={job_id:'one',revision_num:1,source_sha256:a,technical_master_ready:true,technical_qa:{master_sha256:b},approval:{decision:'APPROVED'}};
@@ -69,6 +69,15 @@ test('actual review-worker load/render protocol transfers local masks and reject
   assert.ok(loaded.projectedProtection.some(x=>x===255));assert.ok(loaded.unverifiedMask.every(x=>x===255));
   const rendered=await request({type:'render',id:2,session:1,pose:{...initialPose(),translation:[.1,0,0]}});
   assert.equal(rendered.type,'rendered');assert.equal(rendered.sceneSha,loaded.sceneSha);assert.notDeepEqual(rendered.rgba,loaded.rgba);
+  const receipt=await makeSpatialReceipt(context,loaded.binding,rendered);
+  assert.equal(receipt.status,'REVIEW_ONLY_UNVERIFIED');assert.equal(receipt.handoffEligible,false);
+  assert.equal(receipt.sceneSourceSha,sourceSha);assert.equal(receipt.sourceProtectionSha,maskSha);
+  assert.equal(receipt.pixelCounts.unverified,4);assert.deepEqual(receipt.requestedPose.translation,[.1,0,0]);
+  assert.match(receipt.bufferSha.rgba,/^[a-f0-9]{64}$/);
+  await assert.rejects(makeSpatialReceipt({...context,sourceSha:b},loaded.binding,rendered),/LINEAGE_HOLD/);
+  await assert.rejects(makeSpatialReceipt(context,loaded.binding,{...rendered,unverifiedMask:new Uint8Array(4)}),/BUFFER_HOLD/);
+  await assert.rejects(makeSpatialReceipt(context,loaded.binding,{...rendered,requestedPose:null}),/POSE_HOLD/);
+
   assert.equal((await request({type:'render',id:3,session:0,pose:initialPose()})).error,'SCENE_NOT_LOADED');
   const bad=await request({...payload,id:4,session:2,scene:new Blob([JSON.stringify({...scene(sourceSha),sourceSize:[4,4]})])});
   assert.equal(bad.type,'error');assert.equal(bad.error,'PROTECTION_LINEAGE_HOLD');

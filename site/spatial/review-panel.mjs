@@ -1,11 +1,11 @@
-import {spatialContext,contextKey,initialPose} from "./review-contract.mjs";
+import {spatialContext,contextKey,makeSpatialReceipt} from "./review-contract.mjs";
 const root=document.getElementById("spatial-review");
 if(root){
  const q=x=>root.querySelector(x);
  const file=id=>q("#"+id).files[0]||null;
  const controls=q("#spatial-controls"),status=q("#spatial-status"),load=q("#spatial-load");
  const canvases=[q("#spatial-identity"),q("#spatial-camera")];
- const overlays=q("#spatial-overlay");let context=null,key="",worker=null,session=0,id=0,busy=false,pending=false,baseline=null,latest=null,binding=null;
+ const overlays=q("#spatial-overlay"),receipt=q("#spatial-receipt");let context=null,key="",worker=null,session=0,id=0,busy=false,pending=false,baseline=null,latest=null,binding=null;
  const fields=[
  ["yaw","Yaw · °",-20,20,.5,0],["pitch","Pitch · °",-20,20,.5,0],["roll","Roll · °",-15,15,.5,0],
  ["pivot","Orbit · относительная глубина",0,4,.1,0],
@@ -19,7 +19,7 @@ if(root){
   input.addEventListener("input",()=>{out.value=input.value;renderSoon()});
  }
  const pose=()=>{const v=n=>Number(inputs[n].input.value);return {yaw:v("yaw"),pitch:v("pitch"),roll:v("roll"),pivot:[0,0,v("pivot")],translation:[v("tx"),v("ty"),v("tz")],shift:[v("sx"),v("sy")],focalScale:v("focal")}};
- function disable(value){for(const {input} of Object.values(inputs))input.disabled=value;q("#spatial-reset").disabled=value;overlays.disabled=value;}
+ function disable(value){for(const {input} of Object.values(inputs))input.disabled=value;q("#spatial-reset").disabled=value;overlays.disabled=value;receipt.disabled=value;}
  function resetControls(){for(const {input,out,value} of Object.values(inputs)){input.value=value;out.value=value;}}
  function clearFrames(){for(const c of canvases){c.width=1;c.height=1;c.hidden=true;}q("#spatial-meta").textContent="";}
  function stop(){session++;worker?.terminate();worker=null;busy=false;pending=false;baseline=null;latest=null;binding=null;disable(true);load.disabled=!context;clearFrames();resetControls();}
@@ -38,7 +38,7 @@ if(root){
   c.width=meta.width;c.height=meta.height;c.getContext("2d").putImageData(new ImageData(data,meta.width,meta.height),0,0);c.hidden=false;
  }
  function repaint(){paint(canvases[0],baseline);paint(canvases[1],latest);}
- function renderSoon(){if(!worker||!baseline)return;if(busy){pending=true;return;}busy=true;worker.postMessage({type:"render",session,id:++id,pose:pose()});}
+ function renderSoon(){if(!worker||!baseline)return;if(busy){pending=true;return;}busy=true;receipt.disabled=true;worker.postMessage({type:"render",session,id:++id,pose:pose()});}
  function start(){
   if(!context)return;const source=file("spatial-source"),scene=file("spatial-scene"),mask=file("spatial-mask"),manifest=file("spatial-mask-meta");
   if(!source||!scene||!!mask!==!!manifest){status.textContent="Выберите источник, сцену и, при необходимости, оба файла маски.";return;}
@@ -50,7 +50,7 @@ if(root){
    busy=false;
    if(d.type==="error"){stop();status.textContent="HOLD: "+d.error;return;}
    if(d.type==="loaded"){baseline=d;binding=d.binding;disable(false);load.disabled=false;}
-   latest=d;repaint();
+   latest=d;repaint();receipt.disabled=false;
    const kind=binding?.kind==="TECH_MASTER"?"TIFF текущей версии"+(binding.masterApproved?" · утверждён отдельно":" · не утверждён"):"Оригинал · оптика не подтверждена";
    status.textContent=kind+" · REVIEW ONLY · не передаётся в MG4K";
    q("#spatial-meta").textContent="Неизвестные/рисковые пиксели: "+(d.meta.unseenFraction*100).toFixed(2)+"% · все пиксели пространственного результата не подтверждены";
@@ -63,6 +63,19 @@ if(root){
  for(const input of root.querySelectorAll("input[type=file]"))input.addEventListener("change",()=>{stop();status.textContent="Файлы изменены. Требуется повторная проверка SHA."});
  overlays.addEventListener("change",repaint);
  q("#spatial-reset").addEventListener("click",()=>{resetControls();renderSoon()});
+ receipt.addEventListener("click",async()=>{
+  if(!latest||!context||busy||pending)return;
+  const active=session,frame=latest,ctx=context,bind=binding;
+  receipt.disabled=true;
+  try{
+   const proof=await makeSpatialReceipt(ctx,bind,frame);
+   if(active!==session||frame!==latest||busy||pending)return;
+   const url=URL.createObjectURL(new Blob([JSON.stringify(proof,null,2)],{type:"application/json"}));
+   const link=document.createElement("a");link.href=url;link.download="mg4k-spatial-review-receipt.json";
+   document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }catch(e){if(active===session)status.textContent="HOLD: "+String(e.message||e);}
+  finally{if(active===session&&frame===latest&&!busy&&!pending)receipt.disabled=false;}
+ });
  root.addEventListener("toggle",()=>{if(!root.open&&worker){stop();status.textContent="Предпросмотр остановлен. Для продолжения загрузите сцену.";}});
  window.addEventListener("mg4k-spatial-context",event=>setContext(event.detail));
  setContext(window.MG4KSpatialContext||null);

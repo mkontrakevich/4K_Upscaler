@@ -59,6 +59,7 @@ on:
       - 'spatial/**'
       - 'site/spatial/**'
       - 'tests/spatial-review-contract.test.mjs'
+      - 'tests/spatial-browser-smoke.py'
       - 'tests/gaussian-camera.test.mjs'
       - 'tests/gaussian-renderer.test.mjs'
       - 'tests/spatial-reconstruct.py'
@@ -167,6 +168,15 @@ jobs:
           python tests/editorial-auto-tech-master-v2.py
           python tests/editorial-plumb-line.py
           python tests/editorial-canvas-fill.py
+      - name: Local-only browser Spatial Studio smoke (synthetic)
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.62.0
+          if command -v google-chrome >/dev/null; then
+            python tests/spatial-browser-smoke.py --browser-executable "$(command -v google-chrome)"
+          else
+            python -m playwright install chromium
+            python tests/spatial-browser-smoke.py
+          fi
       - name: Validate geometry module
         run: |
           python -m py_compile editorial_geometry.py editorial_lens_profile.py

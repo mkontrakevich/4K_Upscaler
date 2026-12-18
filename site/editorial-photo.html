@@ -716,7 +716,7 @@ body:has(#intake-canvas-split-viewer:not([hidden])) #tech-dock-messages #intake-
           <label>Бинарная маска (необязательно)<input id="spatial-mask" type="file" accept=".bin"></label>
           <label>Манифест source-protection-v1 (необязательно)<input id="spatial-mask-meta" type="file" accept=".json,application/json"></label>
         </div>
-        <div class="flex"><button id="spatial-load" class="btn" type="button" disabled>Проверить и открыть сцену</button><button id="spatial-reset" class="btn mutebtn" type="button" disabled>Сброс камеры</button></div>
+        <div class="flex"><button id="spatial-load" class="btn" type="button" disabled>Проверить и открыть сцену</button><button id="spatial-reset" class="btn mutebtn" type="button" disabled>Сброс камеры</button><button id="spatial-receipt" class="btn mutebtn" type="button" disabled>Скачать QA-отчёт позы (JSON)</button></div>
         <p id="spatial-status" role="status" aria-live="polite"></p>
         <label>Показать маски <select id="spatial-overlay" disabled><option value="both">Риск (янтарный) + защита (бирюзовый)</option><option value="unknown">Только риск</option><option value="none">Без наложения</option></select></label>
         <div class="spatial-frames">
