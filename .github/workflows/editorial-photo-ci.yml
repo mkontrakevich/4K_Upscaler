@@ -57,6 +57,8 @@ on:
       - 'tests/text-mask-transport.test.mjs'
       - 'tests/text-mask-transport.py'
       - 'spatial/**'
+      - 'site/spatial/**'
+      - 'tests/spatial-review-contract.test.mjs'
       - 'tests/gaussian-camera.test.mjs'
       - 'tests/gaussian-renderer.test.mjs'
       - 'tests/spatial-reconstruct.py'
@@ -82,7 +84,9 @@ jobs:
           python-version: '3.13'
       - name: Validate JS modules
         run: |
-          node --test tests/gaussian-camera.test.mjs tests/gaussian-renderer.test.mjs tests/studio-primary-route.test.mjs tests/text-mask-transport.test.mjs
+          node --test tests/gaussian-camera.test.mjs tests/gaussian-renderer.test.mjs tests/studio-primary-route.test.mjs tests/text-mask-transport.test.mjs tests/spatial-review-contract.test.mjs
+          node --check site/spatial/review-panel.mjs
+          node --check site/spatial/review-worker.mjs
           python -m py_compile spatial/reconstruct.py
           node --check src/worker.js
           node --check src/editorial_photo.js
