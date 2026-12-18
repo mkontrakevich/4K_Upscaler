@@ -26,12 +26,15 @@ test('invalid model and missing or displaced source sample fail closed',()=>{
  const t=scene();t.splats[0].mean[0]+=1;assert.throws(()=>validateSceneSource(t,a,c),/SAMPLE_HOLD/);
 });
 test('mask hashes, polarity and source binding checked; projected pixels remain unverified',async()=>{
- const pixels=Uint8Array.of(0,255,0,255),hash=await fileSha256(new Blob([pixels]),4),manifest={sourceSha:a,maskSha:hash,width:2,height:2};
- const p=validateProtection(manifest,pixels,hash,a); assert.equal(p.pixels[1],255);
- assert.throws(()=>validateProtection(manifest,pixels,hash,b),/LINEAGE_HOLD/);
- assert.throws(()=>validateProtection(manifest,pixels,b,a),/LINEAGE_HOLD/);
- assert.throws(()=>validateProtection(manifest,Uint8Array.of(0,1,0,1),hash,a),/LINEAGE_HOLD/);
- const r=renderGaussianScene(scene(),{...initialPose(),sourceProtection:p});
+ const pixels=Uint8Array.of(0,255,0,255),hash=await fileSha256(new Blob([pixels]),4),manifest={schema:'mg4k-source-protection-v1',status:'REVIEW_ONLY_UNVERIFIED',coordinateSpace:'exif-oriented-source-pixels',foreground:255,transportSha:b,sourceSha:a,maskSha:hash,width:2,height:2};
+ const p=validateProtection(manifest,pixels,hash,a,[2,2]); assert.equal(p.pixels[1],255);
+ assert.throws(()=>validateProtection(manifest,pixels,hash,b,[2,2]),/LINEAGE_HOLD/);
+ assert.throws(()=>validateProtection(manifest,pixels,b,a,[2,2]),/LINEAGE_HOLD/);
+ assert.throws(()=>validateProtection(manifest,Uint8Array.of(0,1,0,1),hash,a,[2,2]),/LINEAGE_HOLD/);
+ assert.throws(()=>validateProtection(manifest,pixels,hash,a,[4,4]),/LINEAGE_HOLD/);
+ assert.throws(()=>validateProtection({...manifest,foreground:0},pixels,hash,a,[2,2]),/LINEAGE_HOLD/);
+ const r=renderGaussianScene({...scene(),sourceSize:[2,2]},{...initialPose(),sourceProtection:p});
+ assert.throws(()=>renderGaussianScene({...scene(),sourceSize:[4,4]},{sourceProtection:p}),/NATIVE_SIZE_MISMATCH/);
  assert.ok(r.projectedProtection.some(x=>x===255));assert.ok(r.unverifiedMask.every(x=>x===255));assert.equal(r.status,'REVIEW_ONLY');
 });
 test('TECH UI uses a local-only worker and cannot approve/submit from settings',()=>{
@@ -40,4 +43,35 @@ test('TECH UI uses a local-only worker and cannot approve/submit from settings',
  assert.match(html,/type="module" src="\/spatial\/review-panel\.mjs"/);
  assert.doesNotMatch(panel+worker,/\bfetch\s*\(|XMLHttpRequest|sendBeacon|\/job\//);
  assert.match(panel,/worker\?\.terminate\(\)/);assert.match(panel,/active!==session/);
+});
+
+test('actual review-worker load/render protocol transfers local masks and rejects stale geometry',async()=>{
+ const {Worker}=await import('node:worker_threads');
+ const workerUrl=new URL('../site/spatial/review-worker.mjs',import.meta.url).href;
+ const bootstrap=`import {parentPort} from 'node:worker_threads';
+ globalThis.self={postMessage:(data,transfer)=>parentPort.postMessage(data,transfer)};
+ await import(${JSON.stringify(workerUrl)});
+ parentPort.on('message',data=>globalThis.self.onmessage({data}));`;
+ const worker=new Worker(new URL('data:text/javascript,'+encodeURIComponent(bootstrap)),{type:'module'});
+ const request=(data)=>new Promise((resolve,reject)=>{
+  const timeout=setTimeout(()=>reject(Error('worker timeout')),10000);
+  worker.once('message',result=>{clearTimeout(timeout);resolve(result)});
+  worker.postMessage(data);
+ });
+ try{
+  const source=new Blob(['synthetic source bytes — no photo']);
+  const sourceSha=await fileSha256(source,1024),pixels=Uint8Array.of(0,255,0,255),mask=new Blob([pixels]),maskSha=await fileSha256(mask,4);
+  const manifest={schema:'mg4k-source-protection-v1',status:'REVIEW_ONLY_UNVERIFIED',coordinateSpace:'exif-oriented-source-pixels',foreground:255,transportSha:b,sourceSha,maskSha,width:2,height:2};
+  const context=spatialContext({...data,source_sha256:sourceSha});
+  const payload={type:'load',id:1,session:1,context,source,scene:new Blob([JSON.stringify({...scene(sourceSha),sourceSize:[2,2]})]),mask,manifest:new Blob([JSON.stringify(manifest)])};
+  const loaded=await request(payload);
+  assert.equal(loaded.type,'loaded');assert.equal(loaded.protectionSha,maskSha);assert.equal(loaded.binding.status,'REVIEW_ONLY_UNVERIFIED');
+  assert.ok(loaded.projectedProtection.some(x=>x===255));assert.ok(loaded.unverifiedMask.every(x=>x===255));
+  const rendered=await request({type:'render',id:2,session:1,pose:{...initialPose(),translation:[.1,0,0]}});
+  assert.equal(rendered.type,'rendered');assert.equal(rendered.sceneSha,loaded.sceneSha);assert.notDeepEqual(rendered.rgba,loaded.rgba);
+  assert.equal((await request({type:'render',id:3,session:0,pose:initialPose()})).error,'SCENE_NOT_LOADED');
+  const bad=await request({...payload,id:4,session:2,scene:new Blob([JSON.stringify({...scene(sourceSha),sourceSize:[4,4]})])});
+  assert.equal(bad.type,'error');assert.equal(bad.error,'PROTECTION_LINEAGE_HOLD');
+  assert.equal((await request({type:'render',id:5,session:2,pose:initialPose()})).error,'SCENE_NOT_LOADED');
+ }finally{await worker.terminate();}
 });

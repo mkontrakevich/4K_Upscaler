@@ -176,6 +176,15 @@ def decode_text_masks(encoded: str, regions: list) -> list:
         raise ValueError("TEXT_MASK_INVALID: "+str(exc)) from exc
 
 
+def text_mask_rect(box, size):
+    """Canonical integer ROI mapping shared by local diagnostic and processor."""
+    import math
+    x0,y0,x1,y1=box
+    w,h=size
+    return (max(0,math.floor(x0*w/10000)),max(0,math.floor(y0*h/10000)),
+            min(w,math.ceil(x1*w/10000)),min(h,math.ceil(y1*h/10000)))
+
+
 def selective_text_master(source: Path, candidate: Path, destination: Path, regions: list, encoded: str) -> dict:
     """Restore confirmed glyph silhouettes, never the whole search rectangle."""
     import math
@@ -205,8 +214,7 @@ def selective_text_master(source: Path, candidate: Path, destination: Path, regi
     core=Image.new("L",(tw,th),0)
     for box,mask in zip(regions,masks):
         x0,y0,x1,y1=box
-        l,t=max(0,math.floor(x0*tw/10000)),max(0,math.floor(y0*th/10000))
-        r,b=min(tw,math.ceil(x1*tw/10000)),min(th,math.ceil(y1*th/10000))
+        l,t,r,b=text_mask_rect(box,(tw,th))
         if min(r-l,b-t)<2: raise ValueError("TEXT_MASK_OUTPUT_TOO_SMALL")
         # Reject a mask stretched disproportionately to its search window.
         if abs(mask.width/mask.height-(x1-x0)*w/((y1-y0)*h))>max(.25,2/mask.height):

@@ -14,6 +14,7 @@ export function renderGaussianScene(scene,{yaw=0,pitch=0,roll=0,pivot=[0,0,0],tr
     const {sourceSha,width:mw,height:mh,pixels}=sourceProtection;
     if(sourceSha!==scene.sourceSha||!Number.isInteger(mw)||!Number.isInteger(mh)||mw<1||mh<1||mw*mh>50_000_000||
        !(pixels instanceof Uint8Array)||pixels.length!==mw*mh)throw Error('PROTECTION_SOURCE_MISMATCH');
+    if(scene.sourceSize&&(!Array.isArray(scene.sourceSize)||scene.sourceSize.length!==2||scene.sourceSize[0]!==mw||scene.sourceSize[1]!==mh))throw Error('PROTECTION_NATIVE_SIZE_MISMATCH');
     if(Math.abs(mw/mh-scene.width/scene.height)>Math.max(.02,2/scene.height))throw Error('PROTECTION_ASPECT_MISMATCH');
     protectionGrid=new Uint8Array(scene.width*scene.height);
     // Conservative pooling ensures even sub-grid strokes mark the sampled

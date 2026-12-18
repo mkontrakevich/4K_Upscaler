@@ -92,7 +92,9 @@ def reconstruct(source, model, max_side, focal_px):
     with torch.inference_mode():
         pred = net(**processor(images=im,return_tensors='pt')).predicted_depth
         d = torch.nn.functional.interpolate(pred[:,None], size=(h,w), mode='bicubic', align_corners=False)[0,0].cpu().numpy()
-    return scene_from_depth(np.asarray(grid),d,dict(fx=focal_px*w/sw,fy=focal_px*h/sh,cx=(w-1)/2,cy=(h-1)/2),hashlib.sha256(raw).hexdigest(),model_sha)
+    scene=scene_from_depth(np.asarray(grid),d,dict(fx=focal_px*w/sw,fy=focal_px*h/sh,cx=(w-1)/2,cy=(h-1)/2),hashlib.sha256(raw).hexdigest(),model_sha)
+    scene['sourceSize']=[sw,sh]  # native oriented raster; never infer from preview aspect
+    return scene
 
 
 if __name__ == '__main__':

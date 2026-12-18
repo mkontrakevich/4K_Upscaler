@@ -18,7 +18,7 @@ self.onmessage=async({data:d})=>{
    if(d.mask||d.manifest){
     if(!d.mask||!d.manifest||d.manifest.size>16384)throw Error("PROTECTION_PAIR_REQUIRED");
     protectionSha=await fileSha256(d.mask,50_000_000);
-    protection=validateProtection(JSON.parse(await d.manifest.text()),new Uint8Array(await d.mask.arrayBuffer()),protectionSha,sourceSha);
+    protection=validateProtection(JSON.parse(await d.manifest.text()),new Uint8Array(await d.mask.arrayBuffer()),protectionSha,sourceSha,candidate.sourceSize);
    }else protectionSha=null;
    scene=candidate;
    const r=render(initialPose());

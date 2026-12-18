@@ -34,8 +34,11 @@ export function validateSceneSource(scene,sourceSha,context){
  }
  return {kind,status:"REVIEW_ONLY_UNVERIFIED",masterApproved:kind==="TECH_MASTER"&&context.masterApproved};
 }
-export function validateProtection(manifest,bytes,actualSha,sourceSha){
- if(manifest?.sourceSha!==sourceSha||!sha(actualSha)||manifest.maskSha!==actualSha||
+export function validateProtection(manifest,bytes,actualSha,sourceSha,sourceSize){
+ if(manifest?.schema!=="mg4k-source-protection-v1"||manifest.status!=="REVIEW_ONLY_UNVERIFIED"||
+   manifest.coordinateSpace!=="exif-oriented-source-pixels"||manifest.foreground!==255||!sha(manifest.transportSha)||
+   !Array.isArray(sourceSize)||sourceSize.length!==2||sourceSize[0]!==manifest.width||sourceSize[1]!==manifest.height||
+   manifest.sourceSha!==sourceSha||!sha(actualSha)||manifest.maskSha!==actualSha||
    ![manifest.width,manifest.height].every(x=>Number.isInteger(x)&&x>0)||manifest.width*manifest.height!==bytes.length||
    bytes.length>50_000_000||!(bytes instanceof Uint8Array)||!bytes.every(x=>x===0||x===255))throw Error("PROTECTION_LINEAGE_HOLD");
  return {sourceSha,width:manifest.width,height:manifest.height,pixels:bytes};
