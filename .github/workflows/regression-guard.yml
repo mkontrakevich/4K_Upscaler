@@ -34,6 +34,11 @@ jobs:
       - name: Worker syntax
         run: node --check src/worker.js
 
+      - name: Durable dispatch claim and real local HTTP admission (no generation)
+        run: |
+          node --test tests/processor-dispatch.test.mjs
+          python tests/processor-dispatch-http.py
+
       - name: Container application naming contract
         run: |
           python - <<'PY'

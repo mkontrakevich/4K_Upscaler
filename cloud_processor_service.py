@@ -36,6 +36,7 @@ _STATE_LOCK = threading.RLock()
 _JOBS: dict[str, dict[str, Any]] = {}
 _DECISION_EVENTS: dict[str, threading.Event] = {}
 _RUNNERS: dict[str, threading.Thread] = {}
+_STARTING: set[str] = set()  # in-progress HTTP admission; not a processing slot
 _PROCESSING_LOCK = threading.Lock()
 
 
@@ -634,6 +635,7 @@ class ProcessorHandler(BaseHTTPRequestHandler):
                 "text_lock_version": 1,
                 "selective_text_lock_version": 2,
                 "text_mask_transport": "source-prefix-v1",
+                "dispatch_admission_version": 1,
                 "text_vision_version": 1,
                 "editorial_geometry_policy_version": __import__("scripts.editorial_auto_vertical_perspective",fromlist=["CANVAS_POLICY_VERSION"]).CANVAS_POLICY_VERSION,
                 "editorial_photometry_policy": __import__("scripts.editorial_auto_photometry",fromlist=["POLICY"]).POLICY,
@@ -715,109 +717,32 @@ class ProcessorHandler(BaseHTTPRequestHandler):
             return
         job_id = self._job_id("start")
         if job_id:
-            transport = self.headers.get("x-mg4k-mask-transport") or ""
-            try:
-                prefix_length = int(self.headers.get("x-mg4k-mask-size") or "0")
-                length = int(self.headers.get("x-mg4k-source-size") or self.headers.get("content-length") or "0")
-                if not 0 < length <= 50 * 1024 * 1024: raise ValueError("invalid_source_size")
-                if transport:
-                    if transport != "source-prefix-v1" or not 1 <= prefix_length <= 3_000_000: raise ValueError("invalid_mask_transport")
-                    if self.headers.get("x-mg4k-mode") != "selective_text_lock": raise ValueError("invalid_mask_mode")
-                elif prefix_length: raise ValueError("unexpected_mask_prefix")
-                if self.headers.get("content-length") and int(self.headers["content-length"]) != length + prefix_length: raise ValueError("invalid_body_size")
-            except (TypeError, ValueError):
-                self._json(400, {"error": "invalid_source_or_mask_size"}); return
-
+            # UUID is an internal job identity and filesystem component.
+            if not re.fullmatch(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", job_id):
+                self._json(400, {"error": "invalid_job_id"})
+                return
             with _STATE_LOCK:
                 existing = _JOBS.get(job_id)
-                if existing and existing.get("status") not in {"failed", "skipped"}:
-                    self._json(200, _public_state(job_id) or {"id": job_id})
+                if existing:
+                    expected = existing.get("source_sha256")
+                    if expected and (expected != self.headers.get("x-mg4k-source-sha256") or
+                            str(existing.get("source_bytes")) != self.headers.get("x-mg4k-source-size") or
+                            existing.get("mode") != (self.headers.get("x-mg4k-mode") or "generative") or
+                            existing.get("text_mask_sha256") != (self.headers.get("x-mg4k-mask-sha256") or None)):
+                        self._json(409, {"error": "job_source_mismatch"})
+                    else:
+                        # Even failed/skipped jobs are immutable admissions.
+                        self._json(200, _public_state(job_id) or {"id": job_id})
                     return
-
-            filename = unquote(self.headers.get("x-mg4k-filename") or "source.jpg")
+                if job_id in _STARTING or _state_file(job_id).exists():
+                    self._json(409, {"error": "job_admission_already_exists"})
+                    return
+                _STARTING.add(job_id)
             try:
-                locks = json.loads(self.headers.get("x-mg4k-locks") or "{}")
-            except Exception:
-                self._json(400, {"error": "invalid_lock_profile"})
-                return
-
-            prompt_override = ""
-            prompt_b64 = str(self.headers.get("x-mg4k-prompt-b64") or "").strip()
-            if prompt_b64:
-                try:
-                    padded = prompt_b64 + "=" * ((4 - len(prompt_b64) % 4) % 4)
-                    prompt_override = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8").strip()
-                except Exception:
-                    self._json(400, {"error": "invalid_prompt_encoding"})
-                    return
-                if len(prompt_override) > 30000:
-                    self._json(413, {"error": "prompt_too_long", "max_chars": 30000})
-                    return
-
-            mode = self.headers.get("x-mg4k-mode") or "generative"
-            if mode not in {"generative", "portrait_lock", "text_lock", "selective_text_lock"}:
-                self._json(400, {"error": "unsupported_processing_mode"})
-                return
-            try:
-                text_regions=json.loads(self.headers.get("x-mg4k-text-regions") or "[]")
-                text_mask=self.headers.get("x-mg4k-text-mask") or ""
-                if transport:
-                    if text_mask: raise ValueError("duplicate_mask_transport")
-                    text_mask=read_text_mask_prefix(self.rfile,prefix_length,self.headers.get("x-mg4k-mask-sha256"))
-                    if not re.fullmatch(r"[a-f0-9]{64}",self.headers.get("x-mg4k-source-sha256") or ""):
-                        raise ValueError("text_mask_source_sha_required")
-                if mode=="selective_text_lock" and (not isinstance(text_regions,list) or not 1<=len(text_regions)<=48 or any(not isinstance(b,list) or len(b)!=4 or any(type(v)!=int or not 0<=v<=10000 for v in b) or b[2]<=b[0] or b[3]<=b[1] for b in text_regions)):
-                    raise ValueError("invalid_regions")
-                if mode=="selective_text_lock": decode_text_masks(text_mask,text_regions)
-            except Exception:
-                self._json(400,{"error":"text_regions_required"});return
-            safe_name = Path(filename).name or "source.jpg"
-            job_dir = JOBS_ROOT / job_id
-            source_dir = job_dir / "source"
-            source_dir.mkdir(parents=True, exist_ok=True)
-            source_path = source_dir / safe_name
-            remaining = length
-            source_hash = hashlib.sha256()
-            with source_path.open("wb") as fh:
-                while remaining > 0:
-                    chunk = self.rfile.read(min(1024 * 1024, remaining))
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-                    source_hash.update(chunk)
-                    remaining -= len(chunk)
-            if remaining != 0:
-                source_path.unlink(missing_ok=True)
-                self._json(400, {"error": "incomplete_source_upload"})
-                return
-            if transport and source_hash.hexdigest()!=self.headers.get("x-mg4k-source-sha256"):
-                source_path.unlink(missing_ok=True)
-                self._json(409, {"error": "text_mask_source_mismatch"})
-                return
-
-            with _STATE_LOCK:
-                _JOBS[job_id] = {
-                    "id": job_id,
-                    "filename": safe_name,
-                    "locks": locks,
-                    "prompt_override": prompt_override or None,
-                    "mode": mode,
-                    "text_regions": text_regions,
-                    "text_mask": text_mask,
-                    "source_path": str(source_path),
-                    "status": "queued",
-                    "stage": "container_job_received",
-                    "progress": 10,
-                    "error": None,
-                    "validation": None,
-                    "decision": None,
-                    "result_path": None,
-                    "created_at": time.time(),
-                }
-                _DECISION_EVENTS[job_id] = threading.Event()
-            _save_state(job_id)
-            _ensure_job_runner(job_id)
-            self._json(202, _public_state(job_id) or {"id": job_id})
+                self._admit_start(job_id)
+            finally:
+                with _STATE_LOCK:
+                    _STARTING.discard(job_id)
             return
 
         job_id = self._job_id("decision")
@@ -846,6 +771,127 @@ class ProcessorHandler(BaseHTTPRequestHandler):
             return
 
         self._json(404, {"error": "not_found"})
+
+    def _admit_start(self, job_id: str) -> None:
+        transport = self.headers.get("x-mg4k-mask-transport") or ""
+        try:
+            prefix_length = int(self.headers.get("x-mg4k-mask-size") or "0")
+            length = int(self.headers.get("x-mg4k-source-size") or self.headers.get("content-length") or "0")
+            if not 0 < length <= 50 * 1024 * 1024: raise ValueError("invalid_source_size")
+            expected_sha = self.headers.get("x-mg4k-source-sha256") or ""
+            if not re.fullmatch(r"[a-f0-9]{64}",expected_sha): raise ValueError("source_sha_required")
+            if transport:
+                if transport != "source-prefix-v1" or not 1 <= prefix_length <= 3_000_000: raise ValueError("invalid_mask_transport")
+                if self.headers.get("x-mg4k-mode") != "selective_text_lock": raise ValueError("invalid_mask_mode")
+            elif prefix_length: raise ValueError("unexpected_mask_prefix")
+            if self.headers.get("content-length") and int(self.headers["content-length"]) != length + prefix_length: raise ValueError("invalid_body_size")
+        except (TypeError, ValueError):
+            self._json(400, {"error": "invalid_source_or_mask_size"}); return
+
+        filename = unquote(self.headers.get("x-mg4k-filename") or "source.jpg")
+        try:
+            locks = json.loads(self.headers.get("x-mg4k-locks") or "{}")
+        except Exception:
+            self._json(400, {"error": "invalid_lock_profile"})
+            return
+
+        prompt_override = ""
+        prompt_b64 = str(self.headers.get("x-mg4k-prompt-b64") or "").strip()
+        if prompt_b64:
+            try:
+                padded = prompt_b64 + "=" * ((4 - len(prompt_b64) % 4) % 4)
+                prompt_override = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8").strip()
+            except Exception:
+                self._json(400, {"error": "invalid_prompt_encoding"})
+                return
+            if len(prompt_override) > 30000:
+                self._json(413, {"error": "prompt_too_long", "max_chars": 30000})
+                return
+
+        mode = self.headers.get("x-mg4k-mode") or "generative"
+        if mode not in {"generative", "portrait_lock", "text_lock", "selective_text_lock"}:
+            self._json(400, {"error": "unsupported_processing_mode"})
+            return
+        self.connection.settimeout(60)
+        try:
+            text_regions=json.loads(self.headers.get("x-mg4k-text-regions") or "[]")
+            text_mask=self.headers.get("x-mg4k-text-mask") or ""
+            if transport:
+                if text_mask: raise ValueError("duplicate_mask_transport")
+                text_mask=read_text_mask_prefix(self.rfile,prefix_length,self.headers.get("x-mg4k-mask-sha256"))
+                if not re.fullmatch(r"[a-f0-9]{64}",self.headers.get("x-mg4k-source-sha256") or ""):
+                    raise ValueError("text_mask_source_sha_required")
+            if mode=="selective_text_lock" and (not isinstance(text_regions,list) or not 1<=len(text_regions)<=48 or any(not isinstance(b,list) or len(b)!=4 or any(type(v)!=int or not 0<=v<=10000 for v in b) or b[2]<=b[0] or b[3]<=b[1] for b in text_regions)):
+                raise ValueError("invalid_regions")
+            if mode=="selective_text_lock": decode_text_masks(text_mask,text_regions)
+        except Exception:
+            self._json(400,{"error":"text_regions_required"});return
+        safe_name = Path(filename).name or "source.jpg"
+        if safe_name in {".",".."}:
+            self._json(400,{"error":"invalid_source_filename"});return
+        job_dir = JOBS_ROOT / job_id
+        source_dir = job_dir / "source"
+        source_dir.mkdir(parents=True, exist_ok=True)
+        source_path = source_dir / safe_name
+        remaining = length
+        source_hash = hashlib.sha256()
+        staging_path = source_path.with_name(source_path.name + ".upload-partial")
+        try:
+            with staging_path.open("wb") as fh:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    source_hash.update(chunk)
+                    remaining -= len(chunk)
+            if remaining != 0:
+                self._json(400, {"error": "incomplete_source_upload"})
+                return
+            if source_hash.hexdigest()!=expected_sha:
+                self._json(409, {"error": "text_mask_source_mismatch" if transport else "source_integrity_mismatch"})
+                return
+            staging_path.replace(source_path)
+        except (TimeoutError, ConnectionError):
+            self._json(408, {"error": "source_upload_interrupted"})
+            return
+        finally:
+            staging_path.unlink(missing_ok=True)
+
+        with _STATE_LOCK:
+            _JOBS[job_id] = {
+                "id": job_id,
+                "filename": safe_name,
+                "locks": locks,
+                "prompt_override": prompt_override or None,
+                "mode": mode,
+                "text_regions": text_regions,
+                "text_mask": text_mask,
+                "source_path": str(source_path),
+                "source_sha256": expected_sha,
+                "source_bytes": length,
+                "text_mask_sha256": self.headers.get("x-mg4k-mask-sha256") or None,
+                "status": "queued",
+                "stage": "container_job_received",
+                "progress": 10,
+                "error": None,
+                "validation": None,
+                "decision": None,
+                "result_path": None,
+                "created_at": time.time(),
+            }
+            _DECISION_EVENTS[job_id] = threading.Event()
+            # Status cannot start the runner until durable local admission exists.
+            try:
+                _save_state(job_id)
+            except OSError:
+                _JOBS.pop(job_id,None)
+                _DECISION_EVENTS.pop(job_id,None)
+                self._json(503,{"error":"job_admission_persist_failed"})
+                return
+        _ensure_job_runner(job_id)
+        self._json(202, _public_state(job_id) or {"id": job_id})
+        return
 
     def log_message(self, format: str, *args: object) -> None:
         return

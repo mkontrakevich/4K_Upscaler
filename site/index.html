@@ -2257,7 +2257,9 @@ function renderJobState(state){
 
   $("action-process").disabled=true;$("mobile-process").disabled=true;
   setReviewActions();
-  if(state.result_sync_warning && stage==="result_sync_retry"){
+  if(stage==="container_dispatch_confirmation"||stage==="container_dispatch_claim_hold"){
+    setStatus(state.diagnostic_summary||"Ожидаем подтверждение процессора. Автоповтор платного запроса заблокирован.","warn");
+  }else if(state.result_sync_warning && stage==="result_sync_retry"){
     setStatus("RESULT сформирован. Повторяю синхронизацию в R2 ("+(state.result_sync_attempts||0)+"/5): "+state.result_sync_warning,"warn");
   }else{
     const portraitStage={portrait_waiting:"Ожидание",portrait_source_restore:"Восстановление полного кадра",portrait_source_qa:"Контроль исходных пикселей",result_persist_r2:"Сохранение результата"};
