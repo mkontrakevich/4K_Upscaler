@@ -6,6 +6,7 @@ export { EditorialTechWorkflow } from "./editorial_tech_workflow.js";
 import { promptAssistantEnabled, promptAssistantModel, sanitizeAssistantContext, runPromptAssistant } from "./prompt_assistant.js";
 
 import { providerCreditPreflight, canResumeCreditJob, creditAllowsGeneration } from "./provider_credit_guard.js";
+import { recoverReviewReceipt, dispatchFailureDiagnostic } from "./processor_review_recovery.mjs";
 
 export { ContainerProxy };
 
@@ -365,38 +366,42 @@ function persistedDecisionIsDurable(job) {
     && ["approve", "reject", "skip"].includes(String(job?.decision || ""));
 }
 
+async function reconcilePersistedReview(env, job) {
+  if (job?.status !== "review" || persistedReviewIsDurable(job)) return job;
+  const repaired = await recoverReviewReceipt(env.TEMP_BUFFER_R7, job, (j,digest)=>
+    protectedProofValid(j.mode,j.validation,j.source_sha256,digest,j.text_regions,j.text_mask_sha256));
+  if (!repaired) return job;
+  // Do not change a decision or overwrite a newer processor update.
+  const current = await readJob(env,job.id);
+  if (!current || current.status!=="review" || current.decision!==job.decision || current.updated_at!==job.updated_at) return current || job;
+  await writeJob(env,repaired);
+  console.warn("MG4K_REVIEW_RECEIPT_RECONCILED",job.id);
+  return repaired;
+}
+
 async function hasInFlightProcessorJob(env, instanceNames) {
   const targets = new Set(Array.from(instanceNames || []).map(String));
   if (!targets.size) return null;
-
-  const listed = await env.SESSION_STATE_R7.list({ prefix: "job:", limit: 1000 });
-  for (const key of listed.keys) {
-    const raw = await env.SESSION_STATE_R7.get(key.name);
-    if (!raw) continue;
-    const job = JSON.parse(raw);
-
-    // Job metadata intentionally outlives the short UI session.
-    // A generated/review job must remain discoverable and must not be deleted
-    // merely because the browser session expired.
-    if (!job.container_dispatched) continue;
-    if (persistedReviewIsDurable(job) || persistedDecisionIsDurable(job)) continue;
-
-    const status = String(job.status || "");
-    if (!["processing", "review", "decision_pending"].includes(status)) continue;
-
-    // Versioned jobs must only protect the exact Container instance that owns
-    // them. Legacy jobs without an instance name are conservatively mapped to
-    // the original "primary" instance only.
-    const instanceName = String(job.container_instance_name || "primary");
-    if (!targets.has(instanceName)) continue;
-
-    return {
-      id: job.id,
-      status,
-      stage: String(job.stage || ""),
-      instance_name: instanceName,
-    };
-  }
+  let cursor;
+  do {
+    const listed = await env.SESSION_STATE_R7.list({ prefix:"job:",limit:1000,...(cursor?{cursor}:{}) });
+    for (const key of listed.keys) {
+      const raw = await env.SESSION_STATE_R7.get(key.name);
+      if (!raw) continue;
+      let job = JSON.parse(raw);
+      if (!job.container_dispatched && !(job.container_dispatch_attempted_at && !job.review_detached_from_container && ["queued","processing"].includes(job.status))) continue;
+      const instanceName = String(job.container_instance_name || "primary");
+      if (!targets.has(instanceName)) continue;
+      if (!["processing","review","decision_pending"].includes(String(job.status||"")) && !(job.status==="queued"&&job.container_dispatch_attempted_at)) continue;
+      // A stale KV receipt cannot hold the processor hostage if the exact
+      // review bytes already exist in the authenticated durable archive.
+      if(job.status==="review"&&!persistedReviewIsDurable(job)) job=await reconcilePersistedReview(env,job);
+      if((!job.container_dispatched && !(job.container_dispatch_attempted_at && !job.review_detached_from_container && ["queued","processing"].includes(job.status))) || persistedReviewIsDurable(job) || persistedDecisionIsDurable(job)) continue;
+      if (!["processing","review","decision_pending"].includes(String(job.status||"")) && !(job.status==="queued"&&job.container_dispatch_attempted_at)) continue;
+      return {id:job.id,status:job.status,stage:String(job.stage||""),instance_name:instanceName};
+    }
+    cursor=listed.list_complete===false?listed.cursor:null;
+  } while(cursor);
   return null;
 }
 
@@ -1250,6 +1255,9 @@ async function dispatchJobToContainer(env, job, origin) {
     "x-mg4k-source-size": String(bytes.byteLength),
     "x-mg4k-prompt-b64": job.prompt_override ? bytesToBase64url(new TextEncoder().encode(job.prompt_override)) : "",
   });
+  job.container_dispatch_attempted_at=now();
+  job.container_instance_name=CONTAINER_INSTANCE_NAME;
+  await writeJob(env,job);
   const response = await container.fetch(new Request(
     `http://container/jobs/${job.id}/start`,
     { method: "POST", headers, body: bytes },
@@ -1278,13 +1286,14 @@ async function syncJobFromContainer(env, job, origin) {
   ]);
   const needsDispatch = job.status === "queued"
     && preDispatchStages.has(String(job.stage || ""))
+    && !job.container_dispatch_attempted_at
     && !job.result_key;
 
   if (needsDispatch) {
     return (await dispatchJobToContainer(env, job, origin)).job;
   }
 
-  if (!job.container_dispatched && !needsDispatch) {
+  if (!job.container_dispatched && !needsDispatch && !job.container_dispatch_attempted_at) {
     job.status = "failed";
     job.stage = "manual_retry_required";
     job.error = "Container state is unavailable. Automatic redispatch is blocked to prevent an unintended paid regeneration.";
@@ -1308,6 +1317,7 @@ async function syncJobFromContainer(env, job, origin) {
     job.container_dispatched = false;
     const safeToRedispatch = job.status === "queued"
       && preDispatchStages.has(String(job.stage || ""))
+      && !job.container_dispatch_attempted_at
       && !job.result_key;
 
     if (safeToRedispatch) {
@@ -1336,6 +1346,9 @@ async function syncJobFromContainer(env, job, origin) {
     throw new Error(state.error || `container_status_http_${response.status}`);
   }
 
+  const latest=await readJob(env,job.id);
+  if(latest&&persistedReviewIsDurable(latest))return latest;
+  if(job.container_dispatch_attempted_at){job.container_dispatched=true;job.manual_retry_required=false;}
   const hadResult = Boolean(job.result_key);
   const previousStatus = job.status;
   applyContainerState(job, state);
@@ -1446,6 +1459,7 @@ async function handleApi(request, env, ctx, url) {
       processor_build_expected: CONTAINER_BUILD_ID,
       processor_instance_expected: CONTAINER_INSTANCE_NAME,
       processor_lifecycle: "tini-pid1-group-forwarding",
+      review_recovery_policy:"ARCHIVE_RECEIPT_RECONCILIATION_V1",
       session_ttl_seconds: SESSION_TTL,
       job_ttl_seconds: JOB_TTL,
       persistence: "short-ui-session + durable-job/archive-access",
@@ -1770,8 +1784,9 @@ async function handleApi(request, env, ctx, url) {
     if (!session.jobs.includes(id)) session.jobs.push(id);
     await writeSession(env, session);
 
+    let starting = null;
     try {
-      const starting = await readJob(env, id);
+      starting = await readJob(env, id);
       if (starting && starting.status === "queued") {
         starting.stage = "processor_starting";
         starting.progress = Math.max(Number(starting.progress || 0), 6);
@@ -1784,9 +1799,26 @@ async function handleApi(request, env, ctx, url) {
       if (current && ["queued", "processing"].includes(current.status)) {
         current.status = "failed";
         current.stage = "container_dispatch_failed";
-        current.error = error?.message || String(error);
+        const attempted=Boolean(current.container_dispatch_attempted_at||starting?.container_dispatch_attempted_at);
+        const diagnostic=dispatchFailureDiagnostic(error?.message||String(error),attempted);
+        current.error=diagnostic.summary;
+        current.diagnostic_code=diagnostic.code;
+        current.diagnostic_layer="processor_dispatch";
+        current.diagnostic_summary=diagnostic.summary;
+        current.diagnostic_action=diagnostic.action;
+        current.diagnostic_retryable=diagnostic.retryable;
+        current.diagnostic_routing_step=diagnostic.route;
+        if(attempted){
+          // The POST may have reached the processor. Reconcile via read-only
+          // status instead of refunding or starting another paid generation.
+          current.container_dispatch_attempted_at=current.container_dispatch_attempted_at||starting?.container_dispatch_attempted_at;
+          current.container_instance_name=current.container_instance_name||starting?.container_instance_name||CONTAINER_INSTANCE_NAME;
+          current.status="processing";
+          current.stage="container_dispatch_confirmation";
+          current.manual_retry_required=true;
+        }
         await writeJob(env, current);
-        await settleBilling(env, current, { resultAvailable: false, hardSystemFailure: true });
+        if(!attempted) await settleBilling(env, current, { resultAvailable: false, hardSystemFailure: true });
       }
     }
 
@@ -1816,6 +1848,7 @@ async function handleApi(request, env, ctx, url) {
       job = await recoverSessionResultFromR2(env, job);
     }
 
+    job=await reconcilePersistedReview(env,job);
     const durableReview = persistedReviewIsDurable(job);
     if (!["done", "failed", "skipped"].includes(job.status) && !durableReview) {
       try {
@@ -1895,9 +1928,10 @@ async function handleApi(request, env, ctx, url) {
 
   const jobDecisionMatch = path.match(/^\/api\/jobs\/([0-9a-f-]+)\/decision$/i);
   if (jobDecisionMatch && method === "POST") {
-    const job = await readJob(env, jobDecisionMatch[1]);
+    let job = await readJob(env, jobDecisionMatch[1]);
     if (!job) return json({ error: "job_not_found" }, 404);
     if (!await authorizeJob(request, url, job)) return json({ error: "forbidden" }, 403);
+    job=await reconcilePersistedReview(env,job);
     if (job.status !== "review") return json({ error: "job_not_waiting_for_review", status: job.status }, 409);
     if (!persistedReviewIsDurable(job)) {
       return json({ error: "review_result_not_persisted", status: job.status }, 409);
@@ -1912,7 +1946,7 @@ async function handleApi(request, env, ctx, url) {
     // The review pixels are already durable in R2. Container notification is
     // best-effort only, so a retired/stale Container can never hold the user's
     // decision hostage or block the next job.
-    if (job.container_instance_name) {
+    if (job.container_instance_name && job.result_persist_source!=="archive_receipt_reconciliation") {
       const notify = sendContainerDecision(env, job, action).catch(error => {
         console.warn("MG4K_REVIEW_DECISION_CONTAINER_NOTIFY_WARNING", job.id, error?.message || String(error));
       });
@@ -1967,7 +2001,7 @@ async function handleApi(request, env, ctx, url) {
     }
 
     let resetWarning = null;
-    if (status === "review" && job.container_instance_name) {
+    if (status === "review" && job.container_instance_name && job.result_persist_source!=="archive_receipt_reconciliation") {
       const notify = sendContainerDecision(env, job, "skip").catch(error => {
         resetWarning = error?.message || String(error);
         console.warn("MG4K_RESET_CONTAINER_NOTIFY_WARNING", job.id, resetWarning);
@@ -2085,6 +2119,7 @@ async function handleApi(request, env, ctx, url) {
     if (!job) job = await recoverArchivedJobForAccess(env, jobResultMatch[1], token);
     if (!job) return json({ error: "job_not_found" }, 404);
     if (!await authorizeJob(request, url, job)) return json({ error: "forbidden" }, 403);
+    job=await reconcilePersistedReview(env,job);
     if (!job.result_key && !hasArchivedResult(job) && !["failed", "skipped"].includes(job.status)) {
       try { job = await syncJobFromContainer(env, job, url.origin); } catch {}
     }
@@ -2402,3 +2437,4 @@ export default {
     ctx.waitUntil(cleanupOrphanedR2(env));
   },
 };
+
