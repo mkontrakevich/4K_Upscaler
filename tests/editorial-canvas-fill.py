@@ -9,7 +9,7 @@ import numpy as np
 import tifffile
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"scripts"))
-from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,prepare_reference,native_grid,fit_grid,donor_sampling_maps,ASPECT_POLICY,refine_generated_boundary,compose_generated_boundary_v3,boundary_gradient_errors,SEAM_POLICY_V3,SEAM_POLICY_SMOOTH,connected_object_mask,prepare_object_mask,OBJECT_POLICY,SEAM_OBJECT_V2,SEAM_LAYER_V3,seed_transition,continuous_tone_field,repair_seed_trace,layered_tone_field,surface_overlap_qa
+from editorial_canvas_fill import complete,preflight,sha,FillHold,mask_from_proof,prepare_reference,native_grid,fit_grid,donor_sampling_maps,ASPECT_POLICY,refine_generated_boundary,compose_generated_boundary_v3,boundary_gradient_errors,SEAM_POLICY_V3,SEAM_POLICY_SMOOTH,connected_object_mask,prepare_object_mask,OBJECT_POLICY,SEAM_OBJECT_V2,SEAM_LAYER_V3,seed_transition,continuous_tone_field,repair_seed_trace,layered_tone_field,surface_overlap_qa,SEAM_LAYER_V4,independent_surface_profiles,surface_mattes,compose_surface_strip,old_contour_surface_checks
 rng=np.random.default_rng(42)
 w,h=960,640
 donor=np.full((h,w,3),[125,151,179],np.uint8)
@@ -48,20 +48,23 @@ with tempfile.TemporaryDirectory() as tmp:
     scale,px,py=fit_grid(w,h,gw,gh)
     points=[[float(((x+.5)*scale+px)/gw),float(((y+.5)*scale+py)/gh)] for x,y in [(350,10),(580,10),(580,130),(350,130)]]
     manifest={"policy":OBJECT_POLICY,"master_sha256":plan["master_sha256"],"confidence":.95,"objects":[{"label":"crossing surface","confidence":.95,"polygon":points}]}
-    receipt=prepare_object_mask(master,{**plan,"seam_policy":SEAM_LAYER_V3},manifest,objdir)
+    receipt=prepare_object_mask(master,{**plan,"seam_policy":SEAM_LAYER_V4},manifest,objdir)
     edit=cv2.imread(str(objdir/"object-mask.png"),cv2.IMREAD_GRAYSCALE)>0
     core,collar,feather=seed_transition(missing)
     assert np.all(edit[collar]) and np.any(edit&~missing) and np.all(edit[core])
     modified=donor.copy()
     modified[70:100,430:500]=np.uint8(np.clip(modified[70:100,430:500].astype(np.int16)+8,0,255))
     object_donor=root/"object-donor.png";assert cv2.imwrite(str(object_donor),modified[:,:,::-1])
-    object_proof=complete(master,object_donor,{**plan,"object_policy":OBJECT_POLICY,"seam_policy":SEAM_LAYER_V3,"object_mask_receipt":receipt,"object_mask_path":str(objdir/"object-mask.png")},root/"object-result")
+    object_proof=complete(master,object_donor,{**plan,"object_policy":OBJECT_POLICY,"seam_policy":SEAM_LAYER_V4,"object_mask_receipt":receipt,"object_mask_path":str(objdir/"object-mask.png")},root/"object-result")
     object_result=tifffile.imread(root/"object-result/filled16.tif")
     assert object_proof["generation_scope"]=="OBJECT_AWARE_CANVAS" and object_proof["base_coverage"]
     assert np.array_equal(object_result[~edit],rgb[~edit])
     assert np.any(object_result[edit&~missing]!=rgb[edit&~missing])
     assert object_proof["object_mask_sha256"]==receipt["mask_sha256"]
-    assert object_proof["seam_policy"]==SEAM_LAYER_V3 and object_proof["seam_overlap_qa"]["seed_collar"]
+    assert object_proof["seam_policy"]==SEAM_LAYER_V4 and object_proof["seam_overlap_qa"]["seed_collar"]
+    assert object_proof["seam_overlap_qa"]["matte_policy"]=="INDEPENDENT_TONE_DETAIL_MATTES"
+    assert object_proof["seam_overlap_qa"]["surface_mattes"]
+    assert isinstance(object_proof["seam_overlap_qa"]["old_contour_checks"],list)
     assert sha(master)==plan["master_sha256"]
     try:preflight(master,{**plan,"background_fraction":.01})
     except FillHold:pass
@@ -214,3 +217,39 @@ assert len(checks)==2 and not any(x["warning"] for x in checks)
 bad=fixed.copy();bad[12:65,70:135]+=20
 assert any(x["warning"] for x in surface_overlap_qa(src,bad,valid,valid,layers,["sky","wall"]))
 print("SURFACE_LAYER_COMPOSITE_V3_OPPOSITE_TONES_PASS")
+
+
+# V4: two surfaces with opposite tone and native texture. Prove distinct
+# tone/detail mattes and exact immutability both outside edit and in seed.
+hh,ww=96,160
+yy,xx=np.indices((hh,ww))
+src=np.empty((hh,ww,3),np.uint8)
+src[:48]=[35,45,65]
+pattern=np.uint8(np.where((xx+yy)%2==0,75,175))
+src[48:]=pattern[48:,:,None]
+don=src.copy()
+don[:48]=[45,55,75]
+don[48:]=145
+lay=np.ones((hh,ww),np.uint8);lay[48:]=2
+edit=xx<100;core=xx<20;valid=~core
+lay[core]=0
+ids,profiles,details=independent_surface_profiles(src,don,valid,lay,edit,["night sky","brickwork"])
+assert profiles[1,0]>profiles[2,0]
+assert profiles[2,1]>profiles[2,0]
+dist=cv2.distanceTransform(edit.astype(np.uint8),cv2.DIST_L2,5)
+tone,detail=surface_mattes(dist,ids,profiles,edit,core,12)
+assert np.all(tone[core]==1) and np.all(detail[core]==1)
+assert np.all(tone[~edit]==0) and np.all(detail[~edit]==0)
+assert tone[70,91]>tone[20,91] and detail[70,91]<tone[70,91]
+a=src.astype(np.uint16)*257;b=don.astype(np.uint16)*257
+out=compose_surface_strip(a,b,ids,edit,core,dist,profiles,12)
+assert np.array_equal(out[~edit],a[~edit])
+assert np.array_equal(out[core],b[core])
+# Texture retention in the overlap is greater than single-band blending.
+single=a.astype(np.float32)+(b.astype(np.float32)-a)*tone[:,:,None]
+assert np.mean(abs(out[65:75,90:92].astype(float)-a[65:75,90:92]))<np.mean(abs(single[65:75,90:92]-a[65:75,90:92]))
+clean=old_contour_surface_checks(don,don,core,ids,["night sky","brickwork"])
+assert clean and not any(x["warning"] for x in clean)
+bad=don.copy();bad[:48,:20]=[70,80,100]
+assert any(x["warning"] for x in old_contour_surface_checks(bad,don,core,ids,["night sky","brickwork"]))
+print("INDEPENDENT_SURFACE_MATTES_V4_PROTECTION_TEXTURE_CONTOUR_PASS")

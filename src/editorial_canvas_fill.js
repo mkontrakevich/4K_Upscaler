@@ -1,6 +1,6 @@
 // Separate paid outpainting workflow. Original TECH master is immutable.
 const MODEL="google/gemini-3-pro-image",POLICY="MASKED_CANVAS_FILL_V1";
-const OBJECT_POLICY="OBJECT_AWARE_CANVAS_FILL_V1",SEAM_POLICY="SURFACE_LAYER_COMPOSITE_V3",COMPATIBLE_SEAMS=["OBJECT_AWARE_SEAM_V2",SEAM_POLICY],OBJECT_MODEL="google/gemini-3-flash-preview";
+const OBJECT_POLICY="OBJECT_AWARE_CANVAS_FILL_V1",SEAM_POLICY="INDEPENDENT_SURFACE_MATTES_V4",LAYER_SEAMS=["SURFACE_LAYER_COMPOSITE_V3",SEAM_POLICY],COMPATIBLE_SEAMS=["OBJECT_AWARE_SEAM_V2",...LAYER_SEAMS],OBJECT_MODEL="google/gemini-3-flash-preview";
 const ID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i,SHA=/^[0-9a-f]{64}$/;
 const root=(id,run)=>"tropicana-park/editorial-jobs/"+id+"/canvas-fill/"+run+"/";
 const h=buf=>Array.from(new Uint8Array(buf),x=>x.toString(16).padStart(2,"0")).join("");
@@ -38,7 +38,8 @@ export function canvasOutputVerified(proof,plan){
   proof.protected_pixels_unchanged===true&&SHA.test(proof.protected_sha256||"")&&
   proof.geometry_transform==="IDENTITY"&&proof.HDR_applied===false&&
   (!plan.seam_policy||(proof.seam_policy===plan.seam_policy&&proof.seam_overlap_qa?.seed_collar===true))&&
-  (plan.seam_policy!==SEAM_POLICY||(SHA.test(proof.layer_sha256||"")&&Number.isSafeInteger(proof.layer_count)&&proof.layer_count>=0&&proof.layer_count<=40&&proof.seam_overlap_qa?.tone_field==="SURFACE_LAYER_MATCH"&&Array.isArray(proof.seam_overlap_qa?.surface_checks)))&&
+  (!LAYER_SEAMS.includes(plan.seam_policy)||(SHA.test(proof.layer_sha256||"")&&Number.isSafeInteger(proof.layer_count)&&proof.layer_count>=0&&proof.layer_count<=40&&proof.seam_overlap_qa?.tone_field==="SURFACE_LAYER_MATCH"&&Array.isArray(proof.seam_overlap_qa?.surface_checks)))&&
+  (plan.seam_policy!==SEAM_POLICY||(proof.seam_overlap_qa?.matte_policy==="INDEPENDENT_TONE_DETAIL_MATTES"&&Array.isArray(proof.seam_overlap_qa?.surface_mattes)&&proof.seam_overlap_qa.surface_mattes.length>0&&Array.isArray(proof.seam_overlap_qa?.old_contour_checks)))&&
   (plan.object_policy===OBJECT_POLICY?proof.generation_scope==="OBJECT_AWARE_CANVAS"&&proof.object_policy===OBJECT_POLICY&&SHA.test(proof.object_mask_sha256||"")&&proof.base_coverage===true&&
     Math.abs(proof.base_fraction-plan.background_fraction)<.000002&&Number.isFinite(proof.edited_fraction)&&proof.edited_fraction>=proof.base_fraction&&proof.edited_fraction<=.90&&Math.abs(proof.generated_fraction-proof.edited_fraction)<.000002:
     proof.generation_scope==="MISSING_CANVAS_ONLY"&&Math.abs(proof.generated_fraction-plan.background_fraction)<.000002)&&
@@ -57,7 +58,7 @@ export async function readCanvasState(env,job){
  let verified=canvasOutputVerified(proof,request);
  if(verified&&request.object_policy===OBJECT_POLICY){
   const receipt=await json(b,r+"object-mask-receipt.json");
-  verified=receipt?.policy===OBJECT_POLICY&&receipt.mask_sha256===proof.object_mask_sha256&&Math.abs(receipt.edit_fraction-proof.edited_fraction)<.000002&&(request.seam_policy!==SEAM_POLICY||(receipt.layer_sha256===proof.layer_sha256&&receipt.layer_count===proof.layer_count));
+  verified=receipt?.policy===OBJECT_POLICY&&receipt.mask_sha256===proof.object_mask_sha256&&Math.abs(receipt.edit_fraction-proof.edited_fraction)<.000002&&(!LAYER_SEAMS.includes(request.seam_policy)||(receipt.layer_sha256===proof.layer_sha256&&receipt.layer_count===proof.layer_count));
  }
  if(verified){
   const [m,v]=await Promise.all([b.head(r+"filled16.tif"),b.head(r+"preview.jpg")]);
@@ -139,7 +140,7 @@ async function prepareObjects(env,b,r,plan,id,run,processor,preflight){
  await putJSON(b,r+"object-manifest.json",manifest);
  const res=await c.fetch(new Request(endpoint(run,"object-mask"),{method:"POST",body:raw,headers:{"content-type":"application/json","content-length":String(raw.byteLength),"x-mg4k-source-size":String(raw.byteLength),"x-source-sha256":await hash(raw)}}));
  const receipt=await res.json().catch(()=>({}));
- if(!res.ok||receipt.policy!==OBJECT_POLICY||(plan.seam_policy===SEAM_POLICY&&(!SHA.test(receipt.layer_sha256||"")||!Number.isSafeInteger(receipt.layer_count)||receipt.layer_count<0||receipt.layer_count>40))||(plan.seam_policy&&(receipt.seam_policy!==plan.seam_policy||receipt.seed_collar!==true))||!SHA.test(receipt.mask_sha256||"")||!SHA.test(receipt.reference_sha256||"")||!Number.isSafeInteger(receipt.reference_bytes)||receipt.reference_bytes<100||receipt.reference_bytes>8*1024*1024||receipt.width!==plan.width||receipt.height!==plan.height||Math.abs(receipt.base_fraction-plan.background_fraction)>.000002||!Number.isFinite(receipt.edit_fraction)||receipt.edit_fraction<receipt.base_fraction||receipt.edit_fraction>.90)throw Error(receipt.error||"CANVAS_OBJECT_MASK_HOLD");
+ if(!res.ok||receipt.policy!==OBJECT_POLICY||(LAYER_SEAMS.includes(plan.seam_policy)&&(!SHA.test(receipt.layer_sha256||"")||!Number.isSafeInteger(receipt.layer_count)||receipt.layer_count<0||receipt.layer_count>40))||(plan.seam_policy&&(receipt.seam_policy!==plan.seam_policy||receipt.seed_collar!==true))||!SHA.test(receipt.mask_sha256||"")||!SHA.test(receipt.reference_sha256||"")||!Number.isSafeInteger(receipt.reference_bytes)||receipt.reference_bytes<100||receipt.reference_bytes>8*1024*1024||receipt.width!==plan.width||receipt.height!==plan.height||Math.abs(receipt.base_fraction-plan.background_fraction)>.000002||!Number.isFinite(receipt.edit_fraction)||receipt.edit_fraction<receipt.base_fraction||receipt.edit_fraction>.90)throw Error(receipt.error||"CANVAS_OBJECT_MASK_HOLD");
  if(ID.test(plan.reuse_from_run||"")){
   const prior=await json(b,root(id,plan.reuse_from_run)+"object-mask-receipt.json");
   if(prior?.mask_sha256!==receipt.mask_sha256)throw Error("CANVAS_OBJECT_RECOVERY_MASK_MISMATCH");
@@ -279,7 +280,7 @@ export async function runCanvasFill(env,id,run,step,processor){
    if(result.status==="NOT_FOUND")throw Error("CANVAS_PROCESSOR_STATE_LOST");
   }
   if(!proof)throw Error("CANVAS_COMPOSITION_TIMEOUT");
-  if(!canvasOutputVerified(proof,plan)||(plan.seam_policy===SEAM_POLICY&&(proof.layer_sha256!==objects.layer_sha256||proof.layer_count!==objects.layer_count))||proof.object_mask_sha256!==objects.mask_sha256||proof.donor_sha256!==donor.sha256||proof.resolution_policy!=="ASPECT_RATIO_LOCK_V2"||proof.donor_grid_policy!==(donor.grid_policy||"LEGACY_STRETCH"))throw Error("CANVAS_PROOF_HOLD");
+  if(!canvasOutputVerified(proof,plan)||(LAYER_SEAMS.includes(plan.seam_policy)&&(proof.layer_sha256!==objects.layer_sha256||proof.layer_count!==objects.layer_count))||proof.object_mask_sha256!==objects.mask_sha256||proof.donor_sha256!==donor.sha256||proof.resolution_policy!=="ASPECT_RATIO_LOCK_V2"||proof.donor_grid_policy!==(donor.grid_policy||"LEGACY_STRETCH"))throw Error("CANVAS_PROOF_HOLD");
   await step.do("canvas-persist",async()=>{
    await state(b,r,{status:"PROCESSING",stage:"verification",progress:92});
    const c=await processor(env);
@@ -291,3 +292,4 @@ export async function runCanvasFill(env,id,run,step,processor){
   return {run_id:run,status:"AWAITING_HUMAN_QA",sha256:proof.output_sha256};
  }catch(e){await state(b,r,{status:"HOLD",stage:"canvas_hold",progress:null,error:String(e?.message||e).slice(0,350)});return {run_id:run,status:"HOLD"}}
 }
+

@@ -67,6 +67,12 @@ jobs:
           python -m py_compile editorial_tech_service.py scripts/editorial_raster_technical_master.py scripts/editorial_cloud_smoke.py
           python -m py_compile cloudflare_bridge.py
 
+      - name: Canvas Fill offline regression gate
+        run: |
+          python -m pip install "numpy>=2.0,<3" "opencv-python-headless>=4.10,<5" "tifffile>=2025.1,<2028"
+          python tests/editorial-canvas-fill.py
+          node --test tests/editorial-jobs.test.mjs
+
       - name: Confirm Nano Banana Pro routing contract
         run: |
           python - <<'PY'
@@ -141,3 +147,4 @@ jobs:
           name: production-release-${{ github.sha }}
           path: release-record/
           retention-days: 90
+

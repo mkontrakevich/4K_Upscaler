@@ -1005,6 +1005,8 @@ test("canvas completion requires approved masked master, explicit single paid co
  assert.equal((await h.call("/api/editorial/job/canvas-download?job="+job.job_id)).status,409);
  assert.equal((await (await h.r2.get(k)).json()).master_sha256,sha);
  const runRoot=root+"canvas-fill/"+run+"/";
+ const oldRequest=await (await h.r2.get(runRoot+"request.json")).json();
+ await h.r2.put(runRoot+"request.json",JSON.stringify({...oldRequest,seam_policy:"SURFACE_LAYER_COMPOSITE_V3"}));
  await h.r2.put(runRoot+"state.json",JSON.stringify({status:"HOLD",error:"CANVAS_PROCESSOR_STATE_LOST"}));
  assert.equal((await h.call(url,"POST",{master_sha256:sha,reuse_donor:true})).status,409);
  const bytes=new Uint8Array(2048);bytes.set([255,216,255]);
@@ -1021,6 +1023,7 @@ test("canvas completion requires approved masked master, explicit single paid co
  const next=(await recovered.json()).run_id;
  const request=await (await h.r2.get(root+"canvas-fill/"+next+"/request.json")).json();
  assert.equal(request.reuse_from_run,run);
+ assert.equal(request.seam_policy,"INDEPENDENT_SURFACE_MATTES_V4");
  assert.equal(request.paid_confirmed,false);
  assert.equal(launches.length,2);
  assert.equal((await h.call(url,"POST",{master_sha256:sha,reuse_donor:true})).status,409);
@@ -1035,8 +1038,8 @@ test("canvas completion requires approved masked master, explicit single paid co
  const preview=new Uint8Array(2048);preview.set([255,216,255,9]);
  const outputSHA=await putAsset("filled16.tif",filled,"image/tiff"),previewSHA=await putAsset("preview.jpg",preview,"image/jpeg");
  const proof={policy:"MASKED_CANVAS_FILL_V1",status:"AWAITING_HUMAN_QA",master_sha256:sha,original_source_sha256:job.source_sha256,
-  width:q.width,height:q.height,bit_depth:16,protected_pixels_unchanged:true,protected_sha256:"b".repeat(64),geometry_transform:"IDENTITY",generation_scope:"OBJECT_AWARE_CANVAS",object_policy:"OBJECT_AWARE_CANVAS_FILL_V1",seam_policy:"SURFACE_LAYER_COMPOSITE_V3",layer_sha256:"f".repeat(64),layer_count:1,seam_overlap_qa:{seed_collar:true,tone_field:"SURFACE_LAYER_MATCH",surface_checks:[]},object_mask_sha256:"e".repeat(64),base_coverage:true,base_fraction:.2,edited_fraction:.25,HDR_applied:false,generated_fraction:.25,donor_sha256:donorSHA,output_sha256:outputSHA,output_bytes:filled.length,preview_sha256:previewSHA,preview_bytes:preview.length,alignment:{alignment_p90_fraction:0},generated_signal_native_dimensions:[640,480]};
- await h.r2.put(out+"object-mask-receipt.json",JSON.stringify({policy:"OBJECT_AWARE_CANVAS_FILL_V1",seam_policy:"SURFACE_LAYER_COMPOSITE_V3",seed_collar:true,layer_sha256:"f".repeat(64),layer_count:1,mask_sha256:"e".repeat(64),edit_fraction:.25}));
+  width:q.width,height:q.height,bit_depth:16,protected_pixels_unchanged:true,protected_sha256:"b".repeat(64),geometry_transform:"IDENTITY",generation_scope:"OBJECT_AWARE_CANVAS",object_policy:"OBJECT_AWARE_CANVAS_FILL_V1",seam_policy:"INDEPENDENT_SURFACE_MATTES_V4",layer_sha256:"f".repeat(64),layer_count:1,seam_overlap_qa:{seed_collar:true,tone_field:"SURFACE_LAYER_MATCH",surface_checks:[],matte_policy:"INDEPENDENT_TONE_DETAIL_MATTES",surface_mattes:[{id:1,label:"sky"}],old_contour_checks:[]},object_mask_sha256:"e".repeat(64),base_coverage:true,base_fraction:.2,edited_fraction:.25,HDR_applied:false,generated_fraction:.25,donor_sha256:donorSHA,output_sha256:outputSHA,output_bytes:filled.length,preview_sha256:previewSHA,preview_bytes:preview.length,alignment:{alignment_p90_fraction:0},generated_signal_native_dimensions:[640,480]};
+ await h.r2.put(out+"object-mask-receipt.json",JSON.stringify({policy:"OBJECT_AWARE_CANVAS_FILL_V1",seam_policy:"INDEPENDENT_SURFACE_MATTES_V4",seed_collar:true,layer_sha256:"f".repeat(64),layer_count:1,mask_sha256:"e".repeat(64),edit_fraction:.25}));
  await h.r2.put(out+"proof.json",JSON.stringify(proof));
  await h.r2.put(out+"state.json",JSON.stringify({status:"AWAITING_HUMAN_QA"}));
  assert.equal((await h.call(handoff,"POST")).status,409);
@@ -1650,3 +1653,4 @@ test("final accepted TIFF is automatically saved in immutable project results",a
  assert.equal(status.project_saved,true);assert.equal(status.can_save_project,false);
  assert.equal((await h.call("/api/editorial/job/project-save?job="+job.job_id,"POST",{master_sha256:sha})).status,200);
 });
+

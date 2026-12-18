@@ -101,7 +101,9 @@ def prepare_reference(master,plan,out):
 OBJECT_POLICY="OBJECT_AWARE_CANVAS_FILL_V1"
 SEAM_OBJECT_V2="OBJECT_AWARE_SEAM_V2"
 SEAM_LAYER_V3="SURFACE_LAYER_COMPOSITE_V3"
-COLLAR_POLICIES=(SEAM_OBJECT_V2,SEAM_LAYER_V3)
+SEAM_LAYER_V4="INDEPENDENT_SURFACE_MATTES_V4"
+LAYER_POLICIES=(SEAM_LAYER_V3,SEAM_LAYER_V4)
+COLLAR_POLICIES=(SEAM_OBJECT_V2,*LAYER_POLICIES)
 
 def seed_transition(base):
     """The original geometric boundary is not a protected object edge.
@@ -201,6 +203,108 @@ def layered_tone_field(source,donor,valid,layers,seed,labels):
         report.append({"id":index,"label":name,"samples":n,"status":"FIT","anchor_rgb":[float(x) for x in anchor]})
     return np.clip(guided_field(field,donor),-64.,64.),ids,report
 
+
+def independent_surface_profiles(source,donor,valid,layers,edit,labels):
+    """Estimate a separate transition profile for each connected material.
+    A semantic mask assigns ownership, never grants write permission. The
+    collar's unlabeled overlap gets the closest owning surface; unknown
+    regions use a conservative profile. Measured texture drives the profile,
+    not English/Russian label keywords or sky brightness."""
+    ids=extend_surface_ids(layers,edit&(layers==0))
+    lum=cv2.cvtColor(source.astype(np.float32),cv2.COLOR_RGB2GRAY)
+    avg=cv2.GaussianBlur(lum,(0,0),2)
+    texture=np.sqrt(np.maximum(0,cv2.GaussianBlur(lum*lum,(0,0),2)-avg*avg))
+    dl=cv2.cvtColor(donor.astype(np.float32),cv2.COLOR_RGB2GRAY)
+    dm=cv2.GaussianBlur(dl,(0,0),2)
+    texture=np.maximum(texture,np.sqrt(np.maximum(0,cv2.GaussianBlur(dl*dl,(0,0),2)-dm*dm)))
+    scale=np.ones((len(labels)+1,2),np.float32)
+    rows=[]
+    for index,name in enumerate(["unclassified collar",*labels]):
+        region=ids==index
+        samples=valid&region
+        count=int(samples.sum())
+        std=float(np.median(texture[samples])) if count>=24 else None
+        # Smooth materials need a broad exposure transition. Textured
+        # materials receive a longer master-detail retention transition.
+        t=float(np.clip(((std if std is not None else 8.)-3.)/12.,0,1))
+        scale[index]=[1.8-.8*t,1.8+.15*t]
+        if np.any(region&edit):
+            rows.append({"id":index,"label":name,"samples":count,
+                         "texture_std":std,"tone_width_factor":float(scale[index,0]),
+                         "detail_width_factor":float(scale[index,1]),
+                         "profile":"SMOOTH" if t<.25 else "STRUCTURED" if t>.65 else "MIXED"})
+    return ids,scale,rows
+
+def surface_mattes(distance,ids,profiles,edit,core,feather):
+    """Separate low/high spatial-frequency mattes for each surface, at
+    native output resolution. Internal object boundaries are not treated
+    as protected boundaries. All writes remain confined to edit."""
+    widths=profiles[ids]*float(feather)
+    a=np.clip(distance[:,:,None]/np.maximum(widths,1.),0.,1.)
+    a=a*a*(3.-2.*a)
+    a[~edit]=0.
+    a[core]=1.
+    return a[:,:,0],a[:,:,1]
+
+def same_surface_detail(delta,ids,known):
+    """Native-resolution local high-pass of donor-minus-master, never
+    sampling gray seed or neighboring material. Four axial neighbors at
+    each of two scales; bounded correction is applied only in overlap."""
+    h,w=known.shape
+    padded=np.pad(delta,((2,2),(2,2),(0,0)),mode="edge")
+    owner=np.pad(ids,2,mode="edge")
+    valid=np.pad(known,2,mode="edge")
+    total=delta*4.;mass=np.full((h,w),4.,np.float32)
+    for dy,dx,weight in ((1,0,2.),(-1,0,2.),(0,1,2.),(0,-1,2.),(2,0,1.),(-2,0,1.),(0,2,1.),(0,-2,1.)):
+        ys=slice(2+dy,2+dy+h);xs=slice(2+dx,2+dx+w)
+        accepted=(owner[ys,xs]==ids)&valid[ys,xs]&known
+        a=accepted.astype(np.float32)*weight
+        total+=padded[ys,xs]*a[:,:,None];mass+=a
+    return delta-total/mass[:,:,None]
+
+def compose_surface_strip(source,donor,ids,edit,core,distance,profiles,feather):
+    """Two-band independent material composition in the native TIFF
+    sample domain. Preserve actual master texture wherever the structure
+    matte says so, while fitting the donor's low-frequency material tone."""
+    tone,detail=surface_mattes(distance,ids,profiles,edit,core,feather)
+    src=source.astype(np.float32)
+    delta=donor.astype(np.float32)-src
+    out=src+tone[:,:,None]*delta
+    if np.any(np.abs(detail-tone)>.001):
+        hi=same_surface_detail(delta,ids,~core)
+        # Bound high-frequency compensation to avoid ringing or clipping
+        # artifacts when the donor's texture is not perfectly registered.
+        out+=((detail-tone)[:,:,None]*np.clip(hi,-2048.,2048.))
+    out=np.uint16(np.rint(np.clip(out,0,65535)))
+    out[~edit]=source[~edit]
+    out[core]=donor[core]
+    return out
+
+def old_contour_surface_checks(output,donor,seed,ids,labels):
+    """Check the obsolete geometry contour itself, not just the outer edit
+    mask. In smooth donor neighborhoods a local jump should not appear
+    on the seam. Natural contrast edges are not scored as tonal defects."""
+    s=output.astype(np.float32);d=donor.astype(np.float32)
+    pairs=[]
+    for axis in (0,1):
+        a=s[:-1] if axis==0 else s[:,:-1];b=s[1:] if axis==0 else s[:,1:]
+        c=d[:-1] if axis==0 else d[:,:-1];e=d[1:] if axis==0 else d[:,1:]
+        x=seed[:-1] if axis==0 else seed[:,:-1];y=seed[1:] if axis==0 else seed[:,1:]
+        i=ids[:-1] if axis==0 else ids[:,:-1];j=ids[1:] if axis==0 else ids[:,1:]
+        donor_jump=np.max(np.abs(c-e),axis=2)
+        m=(x!=y)&(i==j)&(donor_jump<10.)
+        pairs.append((i[m],np.maximum(0,np.max(np.abs(a-b),axis=2)[m]-donor_jump[m])))
+    rows=[]
+    for index,name in enumerate(["unclassified collar",*labels]):
+        errors=[err[owner==index] for owner,err in pairs]
+        values=np.concatenate(errors) if errors else np.zeros(0,np.float32)
+        if values.size:
+            med=float(np.median(values));p90=float(np.quantile(values,.9))
+            rows.append({"id":index,"label":name,"crossings":int(values.size),
+                         "median_excess_rgb":med,"p90_excess_rgb":p90,
+                         "warning":bool(values.size>=12 and (med>5. or p90>12.))})
+    return rows
+
 def surface_overlap_qa(source,output,valid,edited,layers,labels):
     """Independent comparison with accepted master on existing smooth
     material, not the donor (which can itself carry a seam). Report each
@@ -296,10 +400,10 @@ def prepare_object_mask(master,plan,manifest,folder):
     rgb=tifffile.imread(master);base=mask_from_proof(rgb,plan);del rgb
     h,w=base.shape;_,(gw,gh)=native_grid(w,h)
     seam=plan.get("seam_policy")
-    layers=np.zeros(base.shape,np.uint8) if seam==SEAM_LAYER_V3 else None
+    layers=np.zeros(base.shape,np.uint8) if seam in LAYER_POLICIES else None
     edit,labels=connected_object_mask(base,manifest,(gw,gh),layers)
     layer_receipt={}
-    if seam==SEAM_LAYER_V3:
+    if seam in LAYER_POLICIES:
         # Keep a compact, separately verified surface map. IDs correspond to
         # labels, not to the geometric seed; it is not an edit permission mask.
         lp=cv2.resize(layers,(max(1,round(w*min(1.,1600/max(w,h)))),max(1,round(h*min(1.,1600/max(w,h))))),interpolation=cv2.INTER_NEAREST)
@@ -527,7 +631,8 @@ def complete(master,donor,plan,out,progress=None):
         require(np.all(missing[base]) and abs(float(missing.mean())-receipt["edit_fraction"])<1e-8 and float(missing.mean())<=.90,"CANVAS_OBJECT_MASK_COVERAGE")
     seam_policy=plan.get("seam_policy")
     object_v2=bool(receipt and seam_policy in COLLAR_POLICIES)
-    layered=bool(receipt and seam_policy==SEAM_LAYER_V3)
+    layered=bool(receipt and seam_policy in LAYER_POLICIES)
+    independent=bool(receipt and seam_policy==SEAM_LAYER_V4)
     core=base
     if object_v2:
         core,collar,feather=seed_transition(base)
@@ -624,14 +729,16 @@ def complete(master,donor,plan,out,progress=None):
         safe=cv2.erode(safe.astype(np.uint8),np.ones((7,7),np.uint8))>0
         if layered:
             seed_proxy=cv2.resize(base.astype(np.uint8),(pw,ph),interpolation=cv2.INTER_NEAREST)>0
-            offsets,layer_ids,surface_report=layered_tone_field(s,dp,safe,layer_map,seed_proxy,receipt["labels"])
+            offsets,layer_ids,surface_report=layered_tone_field(s,dp,safe,layer_map,mp if independent else seed_proxy,receipt["labels"])
+            if independent:
+                layer_ids,profiles,matte_report=independent_surface_profiles(s,dp,safe,layer_map,mp,receipt["labels"])
         else:offsets=continuous_tone_field(s,dp,safe)
     # Full-resolution output: exact original TIFF sample values outside mask.
     result=rgb.copy()
     # Only a one-pixel halo is needed for measured crossing pairs.
     feather=feather if object_v2 else max(3,min(12,round(max(w,h)/600))) if receipt else 0
     trace_radius=max(6,min(18,round(min(w,h)*.003))) if object_v2 else 0
-    halo=max(1,feather+2,trace_radius*3)
+    halo=max(3,2*feather+3 if independent else feather+2,trace_radius*3)
     repaired_pixels=0
     max_edge_adjustment=float(np.max(np.abs(offsets)))
     seam_before=[];seam_after=[]
@@ -656,7 +763,15 @@ def complete(master,donor,plan,out,progress=None):
         pix=display[y-lo:end-lo]/255.
         if kind=="CAMERA_RAW":pix=np.clip(pix**2.2*white/.96,0,1)
         vals=np.uint16(np.rint(pix*65535))
-        if receipt and feather:
+        if independent:
+            donor_linear=display/255.
+            if kind=="CAMERA_RAW":donor_linear=np.clip(donor_linear**2.2*white/.96,0,1)
+            donor16=np.uint16(np.rint(donor_linear*65535))
+            owners=cv2.remap(layer_ids,mx,my,cv2.INTER_NEAREST,borderMode=cv2.BORDER_REPLICATE)
+            dist_edit=cv2.distanceTransform(mask_halo.astype(np.uint8),cv2.DIST_L2,5)
+            blended=compose_surface_strip(rgb[lo:hi],donor16,owners,mask_halo,core[lo:hi],dist_edit,profiles,feather)
+            result[y:end]=blended[y-lo:end-lo]
+        elif receipt and feather:
             # Feather only inside the semantic edit region, in linear TIFF values.
             # The geometric seed is always fully generated, never blended with gray.
             dist_edit=cv2.distanceTransform(mask_halo.astype(np.uint8),cv2.DIST_L2,5)[y-lo:end-lo]
@@ -715,6 +830,10 @@ def complete(master,donor,plan,out,progress=None):
     if layered:
         surface_checks=surface_overlap_qa(s,proxy(view),safe,mp,layer_map,receipt["labels"])
         surface_warning=any(x["warning"] for x in surface_checks)
+        if independent:
+            old_checks=old_contour_surface_checks(proxy(view),np.clip(dp.astype(np.float32)+offsets,0,255),seed_proxy,layer_ids,receipt["labels"])
+            surface_warning=surface_warning or any(x["warning"] for x in old_checks)
+            seam_qa.update(matte_policy="INDEPENDENT_TONE_DETAIL_MATTES",surface_mattes=matte_report,old_contour_checks=old_checks)
         seam_qa.update(tone_field="SURFACE_LAYER_MATCH",surface_fits=surface_report,surface_checks=surface_checks,
             surface_warning=surface_warning,layer_sha256=receipt["layer_sha256"])
         if surface_warning:
@@ -735,3 +854,4 @@ def complete(master,donor,plan,out,progress=None):
         "preview_sha256":sha(out/"preview.jpg"),"preview_bytes":(out/"preview.jpg").stat().st_size}
     (out/"proof.json").write_text(json.dumps(proof,ensure_ascii=False),encoding="utf-8")
     return proof
+
