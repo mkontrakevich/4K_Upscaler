@@ -796,7 +796,12 @@ function state(job,a) {
       a.processing?.message||job.message,
     error:a.processing?.error||null,
     geometry_retry_unchanged:!!(a.q&&job.geometry_retry_reference_sha256&&a.q.master_sha256===job.geometry_retry_reference_sha256),
-    technical_master_ready:!!a.q,technical_qa:a.q?{master_sha256:a.q.master_sha256,preview_sha256:a.q.preview_sha256,master_bytes:a.q.master_bytes,bit_depth:16,HDR_applied:false,source_kind:a.q.source_kind||"RASTER"}:null,
+    // Read-only verified master lineage for local Spatial SIGN LOCK. No approval or generation authority.
+    technical_master_ready:!!a.q,technical_qa:a.q?{
+      master_sha256:a.q.master_sha256,preview_sha256:a.q.preview_sha256,master_bytes:a.q.master_bytes,bit_depth:16,HDR_applied:false,source_kind:a.q.source_kind||"RASTER",
+      job_id:a.q.job_id,source_sha256:a.q.source_sha256,master_bit_depth:a.q.master_bit_depth,
+      width:a.q.width,height:a.q.height,technical_status:a.q.technical_status,generative_processing:a.q.generative_processing
+    }:null,
     locks:job.locks,approval:a.d?{decision:a.d.decision,at:a.d.at}:null,
     can_approve:!!a.q&&!a.d&&!measuredGeometryHold(a.q),can_operator_approve:!!a.q&&!a.d&&measuredGeometryHold(a.q),can_reject:!!a.q&&!a.d,
     can_rework:!!a.q&&!a.revision&&!a.approved&&(!a.d||a.d.decision==="REWORK_REQUESTED")&&(job.revision_num||1)<12,
