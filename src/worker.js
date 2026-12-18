@@ -8,6 +8,8 @@ import { promptAssistantEnabled, promptAssistantModel, sanitizeAssistantContext,
 import { providerCreditPreflight, canResumeCreditJob, creditAllowsGeneration } from "./provider_credit_guard.js";
 import { recoverReviewReceipt, dispatchFailureDiagnostic } from "./processor_review_recovery.mjs";
 
+import {validateTextMask,frameTextMask,validMaskEncoding} from "./text_mask_transport.mjs";
+
 export { ContainerProxy };
 
 export class MG4KProcessor extends Container {
@@ -1110,13 +1112,13 @@ async function ensureCloudProcessor(env, origin, requirePortrait=false,requireTe
   await startWithCapacityRecovery();
   let { response: healthResponse, health } = await readHealth();
 
-  if (!healthResponse.ok || String(health.build_id || "") !== CONTAINER_BUILD_ID || (requirePortrait && health.portrait_lock_version!==1) || (requireText && health.text_lock_version!==1) || (requireSelective && health.selective_text_lock_version!==2) || (requireOCR && health.text_vision_version!==1)) {
+  if (!healthResponse.ok || String(health.build_id || "") !== CONTAINER_BUILD_ID || (requirePortrait && health.portrait_lock_version!==1) || (requireText && health.text_lock_version!==1) || (requireSelective && (health.selective_text_lock_version!==2||health.text_mask_transport!=="source-prefix-v1")) || (requireOCR && health.text_vision_version!==1)) {
     await recycleCurrentInstance(`health_mismatch_upgrade_to_${CONTAINER_BUILD_ID}`);
     await startWithCapacityRecovery();
     ({ response: healthResponse, health } = await readHealth());
   }
 
-  if (!healthResponse.ok || String(health.build_id || "") !== CONTAINER_BUILD_ID || (requirePortrait && health.portrait_lock_version!==1) || (requireText && health.text_lock_version!==1) || (requireSelective && health.selective_text_lock_version!==2) || (requireOCR && health.text_vision_version!==1)) {
+  if (!healthResponse.ok || String(health.build_id || "") !== CONTAINER_BUILD_ID || (requirePortrait && health.portrait_lock_version!==1) || (requireText && health.text_lock_version!==1) || (requireSelective && (health.selective_text_lock_version!==2||health.text_mask_transport!=="source-prefix-v1")) || (requireOCR && health.text_vision_version!==1)) {
     throw new Error(
       `container_build_mismatch:expected=${CONTAINER_BUILD_ID}:actual=${String(health.build_id || "unknown")}`
     );
@@ -1251,16 +1253,26 @@ async function dispatchJobToContainer(env, job, origin) {
     "x-mg4k-locks": JSON.stringify(job.locks || {}),
     "x-mg4k-mode": job.mode || "generative",
     "x-mg4k-text-regions":JSON.stringify(job.text_regions||[]),
-    "x-mg4k-text-mask":job.text_mask||"",
     "x-mg4k-source-size": String(bytes.byteLength),
     "x-mg4k-prompt-b64": job.prompt_override ? bytesToBase64url(new TextEncoder().encode(job.prompt_override)) : "",
   });
+  let dispatchBody=bytes;
+  if(job.mode==="selective_text_lock"){
+    const artifact=job.text_mask_key?await env.TEMP_BUFFER_R7.get(job.text_mask_key):null;
+    const mask=artifact?await artifact.text():job.text_mask;
+    const sourceHash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
+    if(!validMaskEncoding(mask)||sourceHash!==job.source_sha256||await sha256(mask)!==job.text_mask_sha256||
+      (job.text_mask_key&&(!artifact||artifact.customMetadata?.source_sha256!==sourceHash||artifact.customMetadata?.sha256!==job.text_mask_sha256)))throw Error("text_mask_artifact_lineage_failed");
+    const framed=frameTextMask(bytes,mask,sourceHash,job.text_mask_sha256);
+    for(const [k,v] of Object.entries(framed.headers))headers.set(k,v);
+    dispatchBody=framed.body;
+  }
   job.container_dispatch_attempted_at=now();
   job.container_instance_name=CONTAINER_INSTANCE_NAME;
   await writeJob(env,job);
   const response = await container.fetch(new Request(
     `http://container/jobs/${job.id}/start`,
-    { method: "POST", headers, body: bytes },
+    { method: "POST", headers, body: dispatchBody },
   ));
   const state = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -1677,13 +1689,13 @@ async function handleApi(request, env, ctx, url) {
     if(mode==="portrait_lock")locks={...locks,camera:"hard",faces_identity:"hard"};
     if(String(form.get("text_lock_policy")||"")==="strict-v1"&&String(locks.text_signage||"").toLowerCase()==="hard"&&!["text_lock","selective_text_lock"].includes(mode))return json({error:"text_lock_requires_source_mode"},409);
     if(mode==="text_lock"||mode==="selective_text_lock")locks={...locks,camera:"hard",geometry:"hard",text_signage:"hard"};
-    let textRegions=null,textMask=null,textMaskHash=null;
+    let textRegions=null,textMask=null,textMaskHash=null,textMaskKey=null;
     if(mode==="selective_text_lock"){
       try{textRegions=JSON.parse(String(form.get("text_regions")||"[]"));}catch{}
       if(!validTextRegions(textRegions))return json({error:"text_regions_required"},422);
       if(String(form.get("text_regions_confirmed")||"")!=="1")return json({error:"text_regions_confirmation_required"},422);
       textMask=String(form.get("text_mask")||"");
-      if(!textMask||textMask.length>6000||textMask.length%4!==0||!/^[A-Za-z0-9+/]+={0,2}$/.test(textMask))return json({error:"text_mask_required"},422);
+      try{await validateTextMask(textMask,textRegions);}catch{return json({error:"text_mask_invalid"},422);}
       textMaskHash=await sha256(textMask);
     }
     let promptOverride = mode==="text_lock"?"":String(form.get("prompt") || "").trim();
@@ -1692,6 +1704,8 @@ async function handleApi(request, env, ctx, url) {
     const sourceKey = `sessions/${session.id}/jobs/${id}/source/${filename}`;
 
     const sourceBytes = await file.arrayBuffer();
+    const sourceChecksum = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",sourceBytes)),b=>b.toString(16).padStart(2,"0")).join("");
+    if(mode==="selective_text_lock"&&String(form.get("text_mask_source_sha256")||"")!==sourceChecksum)return json({error:"text_mask_source_mismatch"},409);
     let editorialLineage=null;
     const editorialJobId=String(request.headers.get("x-editorial-job-id")||"");
     if(editorialJobId){
@@ -1721,7 +1735,10 @@ async function handleApi(request, env, ctx, url) {
         original_name: filename,
       },
     });
-    const sourceChecksum = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",sourceBytes)),b=>b.toString(16).padStart(2,"0")).join("");
+    if(mode==="selective_text_lock"){
+      textMaskKey=`sessions/${session.id}/jobs/${id}/text-mask/confirmed.deflate.b64`;
+      await env.TEMP_BUFFER_R7.put(textMaskKey,textMask,{httpMetadata:{contentType:"application/octet-stream"},customMetadata:{source_sha256:sourceChecksum,sha256:textMaskHash,job_id:id}});
+    }
     await archiveBytes(env, {
       job: { id, session_id: session.id, filename, mode, locks, prompt_sha256: promptOverride ? await sha256(promptOverride) : null },
       bytes: sourceBytes,
@@ -1741,7 +1758,7 @@ async function handleApi(request, env, ctx, url) {
           job_id: id,
         });
       } catch (error) {
-        try { await env.TEMP_BUFFER_R7.delete(sourceKey); } catch {}
+        try { await env.TEMP_BUFFER_R7.delete(sourceKey); if(textMaskKey)await env.TEMP_BUFFER_R7.delete(textMaskKey); } catch {}
         return json({ error: error?.message || "billing_permit_claim_failed" }, 402);
       }
     }
@@ -1760,7 +1777,7 @@ async function handleApi(request, env, ctx, url) {
       bytes: Number(file.size || 0),
       mode,
       text_regions:textRegions,
-      text_mask:textMask,text_mask_sha256:textMaskHash,
+      text_mask:null,text_mask_key:textMaskKey,text_mask_sha256:textMaskHash,
       locks,
       editorial_lineage: editorialLineage,
       prompt_override: promptOverride || null,
@@ -1906,6 +1923,7 @@ async function handleApi(request, env, ctx, url) {
     }
     if(!source||Number(source.size)!==Number(parent.bytes))return json({error:"original_source_unavailable"},409);
     const bytes=await source.arrayBuffer();
+    if(parent.mode==="selective_text_lock"&&Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("")!==parent.source_sha256)return json({error:"text_mask_source_mismatch"},409);
     // One atomic durable claim per failed parent prevents double-clicks and
     // concurrent requests from authorizing multiple paid children.
     const claim=await env.TEMP_BUFFER_R7.put(`archive/jobs/${parent.id}/_credit_resume.json`,JSON.stringify({child_id:id,created_at:now()}),{onlyIf:new Headers({"If-None-Match":"*"})});
@@ -1916,7 +1934,7 @@ async function handleApi(request, env, ctx, url) {
       status:"queued",stage:"uploaded",progress:5,created_at:now(),updated_at:now(),
       filename:parent.filename,content_type:parent.content_type,bytes:parent.bytes,mode:parent.mode,
       credit_check_warning:credit.ok?null:credit.summary,credit_check_reason:credit.reason||null,credit_check_endpoint:credit.endpoint||null,
-      locks:parent.locks,text_regions:parent.text_regions||null,text_mask:parent.text_mask||null,text_mask_sha256:parent.text_mask_sha256||null,source_sha256:Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join(""),editorial_lineage:parent.editorial_lineage||null,prompt_override:parent.prompt_override||null,
+      locks:parent.locks,text_regions:parent.text_regions||null,text_mask:parent.text_mask||null,text_mask_key:parent.text_mask_key||null,text_mask_sha256:parent.text_mask_sha256||null,source_sha256:Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join(""),editorial_lineage:parent.editorial_lineage||null,prompt_override:parent.prompt_override||null,
       prompt_sha256:parent.prompt_sha256||null,source_key:sourceKey,result_key:null,error:null,validation:null,decision:null};
     await archiveBytes(env,{job:child,bytes,contentType:child.content_type,name:child.filename,kind:"SOURCE",status:"credit_resumed",persistSource:"server_original_reuse"});
     await writeJob(env,child);await persistArchiveAccessManifest(env,child);

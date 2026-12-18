@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 
 import json
 import mimetypes
@@ -17,7 +18,7 @@ from typing import Any
 
 import cloudflare_bridge as bridge
 import editorial_tech_service
-from portrait_source_lock import portrait_master, text_master, selective_text_master, decode_text_masks
+from portrait_source_lock import portrait_master, text_master, selective_text_master, decode_text_masks, read_text_mask_prefix
 
 
 STARTED_AT = time.time()
@@ -632,6 +633,7 @@ class ProcessorHandler(BaseHTTPRequestHandler):
                 "portrait_lock_version": 1,
                 "text_lock_version": 1,
                 "selective_text_lock_version": 2,
+                "text_mask_transport": "source-prefix-v1",
                 "text_vision_version": 1,
                 "editorial_geometry_policy_version": __import__("scripts.editorial_auto_vertical_perspective",fromlist=["CANVAS_POLICY_VERSION"]).CANVAS_POLICY_VERSION,
                 "editorial_photometry_policy": __import__("scripts.editorial_auto_photometry",fromlist=["POLICY"]).POLICY,
@@ -713,10 +715,18 @@ class ProcessorHandler(BaseHTTPRequestHandler):
             return
         job_id = self._job_id("start")
         if job_id:
-            length = int(self.headers.get("content-length") or self.headers.get("x-mg4k-source-size") or "0")
-            if length <= 0 or length > 50 * 1024 * 1024:
-                self._json(413 if length > 50 * 1024 * 1024 else 400, {"error": "invalid_source_size"})
-                return
+            transport = self.headers.get("x-mg4k-mask-transport") or ""
+            try:
+                prefix_length = int(self.headers.get("x-mg4k-mask-size") or "0")
+                length = int(self.headers.get("x-mg4k-source-size") or self.headers.get("content-length") or "0")
+                if not 0 < length <= 50 * 1024 * 1024: raise ValueError("invalid_source_size")
+                if transport:
+                    if transport != "source-prefix-v1" or not 1 <= prefix_length <= 3_000_000: raise ValueError("invalid_mask_transport")
+                    if self.headers.get("x-mg4k-mode") != "selective_text_lock": raise ValueError("invalid_mask_mode")
+                elif prefix_length: raise ValueError("unexpected_mask_prefix")
+                if self.headers.get("content-length") and int(self.headers["content-length"]) != length + prefix_length: raise ValueError("invalid_body_size")
+            except (TypeError, ValueError):
+                self._json(400, {"error": "invalid_source_or_mask_size"}); return
 
             with _STATE_LOCK:
                 existing = _JOBS.get(job_id)
@@ -751,6 +761,11 @@ class ProcessorHandler(BaseHTTPRequestHandler):
             try:
                 text_regions=json.loads(self.headers.get("x-mg4k-text-regions") or "[]")
                 text_mask=self.headers.get("x-mg4k-text-mask") or ""
+                if transport:
+                    if text_mask: raise ValueError("duplicate_mask_transport")
+                    text_mask=read_text_mask_prefix(self.rfile,prefix_length,self.headers.get("x-mg4k-mask-sha256"))
+                    if not re.fullmatch(r"[a-f0-9]{64}",self.headers.get("x-mg4k-source-sha256") or ""):
+                        raise ValueError("text_mask_source_sha_required")
                 if mode=="selective_text_lock" and (not isinstance(text_regions,list) or not 1<=len(text_regions)<=48 or any(not isinstance(b,list) or len(b)!=4 or any(type(v)!=int or not 0<=v<=10000 for v in b) or b[2]<=b[0] or b[3]<=b[1] for b in text_regions)):
                     raise ValueError("invalid_regions")
                 if mode=="selective_text_lock": decode_text_masks(text_mask,text_regions)
@@ -762,15 +777,22 @@ class ProcessorHandler(BaseHTTPRequestHandler):
             source_dir.mkdir(parents=True, exist_ok=True)
             source_path = source_dir / safe_name
             remaining = length
+            source_hash = hashlib.sha256()
             with source_path.open("wb") as fh:
                 while remaining > 0:
                     chunk = self.rfile.read(min(1024 * 1024, remaining))
                     if not chunk:
                         break
                     fh.write(chunk)
+                    source_hash.update(chunk)
                     remaining -= len(chunk)
             if remaining != 0:
+                source_path.unlink(missing_ok=True)
                 self._json(400, {"error": "incomplete_source_upload"})
+                return
+            if transport and source_hash.hexdigest()!=self.headers.get("x-mg4k-source-sha256"):
+                source_path.unlink(missing_ok=True)
+                self._json(409, {"error": "text_mask_source_mismatch"})
                 return
 
             with _STATE_LOCK:

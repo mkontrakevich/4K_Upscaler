@@ -9,3 +9,12 @@ test('translation makes near and far 3D splats move different distances',()=>{le
 test('shift and focal length independently affect projection',()=>{const r=renderGaussianScene(scene([s(.25,1,[255,0,0])]),{focalScale:2,shift:[-3,1]});assert.equal(pixel(r,22,11)[0],255);assert.equal(pixel(r,22,11)[3],255);});
 test('depth-edge splats remain unknown even if opaque',()=>{const r=renderGaussianScene(scene([s(0,1,[255,0,0],true)]));assert.equal(r.unknownMask[10*31+15],255);assert.equal(r.status,'REVIEW_ONLY');});
 test('reject malformed scene and overly costly controls',()=>{assert.throws(()=>renderGaussianScene({...scene([]),sourceSha:'bad'}),/INVALID_SCENE/);assert.throws(()=>renderGaussianScene(scene([]),{focalScale:0}),/INVALID_RENDER/);});
+test('source-bound protection splats follow pose, never become approved pixels',()=>{
+ const g={...s(0,1,[255,0,0]),sourcePixel:[15,10]},sc=scene([g]);const pixels=new Uint8Array(31*21);pixels[10*31+15]=255;
+ const sourceProtection={sourceSha:sc.sourceSha,width:31,height:21,pixels};
+ const a=renderGaussianScene(sc,{sourceProtection}),b=renderGaussianScene(sc,{sourceProtection,translation:[.4,0,0]});
+ assert.equal(a.projectedProtection[10*31+15],255);assert.equal(b.projectedProtection[10*31+7],255);
+ assert.equal(b.projectedProtection[10*31+15],0);assert.equal(b.unverifiedMask[10*31+7],255);
+ assert.equal(b.protectionStatus,'REVIEW_ONLY_UNVERIFIED');
+ assert.throws(()=>renderGaussianScene(sc,{sourceProtection:{...sourceProtection,sourceSha:'b'.repeat(64)}}),/PROTECTION_SOURCE_MISMATCH/);
+});

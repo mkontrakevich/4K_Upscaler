@@ -1354,6 +1354,9 @@ function segmentTextPixels(rgba,w,h,polarity="mixed",support=null,graphic=false)
  for(let y=0;y<h;y++){let row=0;for(let x=0;x<w;x++){const k=y*w+x;gray[k]=.299*rgba[k*4]+.587*rgba[k*4+1]+.114*rgba[k*4+2];row+=gray[k];integral[(y+1)*stride+x+1]=integral[y*stride+x+1]+row;}}
  const radius=Math.max(3,Math.round(Math.min(w,h)*.15)),signed=new Float32Array(n);
  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const x0=Math.max(0,x-radius),y0=Math.max(0,y-radius),x1=Math.min(w,x+radius+1),y1=Math.min(h,y+radius+1);signed[y*w+x]=(integral[y1*stride+x1]-integral[y0*stride+x1]-integral[y1*stride+x0]+integral[y0*stride+x0])/((x1-x0)*(y1-y0))-gray[y*w+x];}
+ const background=[];for(let i=0;i<n;i++)if(!support||!support[i])background.push(gray[i]);
+ if(background.length<Math.max(8,n*.05)){background.length=0;for(let i=0;i<n;i++)background.push(gray[i]);}
+ background.sort((a,b)=>a-b);const bg=background[Math.floor(background.length/2)];
  function candidate(sign){
   const values=[];for(let i=0;i<n;i++)if(!support||support[i])values.push(Math.max(0,signed[i]*sign));
   if(!values.length)return null;values.sort((a,b)=>a-b);
@@ -1385,8 +1388,10 @@ function segmentTextPixels(rgba,w,h,polarity="mixed",support=null,graphic=false)
    components++;count+=tail;edge+=touches;for(let j=0;j<tail;j++)selected[queue[j]]=1;
   }
   if(!components||count<8||count/n<.001||count/n>.60||edge/count>.06)return null;
-  const bits=new Uint8Array(Math.ceil(n/8)),preview=new Uint8ClampedArray(n*4);for(let k=0;k<n;k++)if(selected[k]){bits[k>>3]|=128>>(k&7);preview.set([255,0,180,255],k*4);}
-  return {bits,preview,w,h,components,coverage:count/n,score:peak*Math.sqrt(count/n)*Math.max(.15,1-count/n)};
+  const bits=new Uint8Array(Math.ceil(n/8)),preview=new Uint8ClampedArray(n*4),contrast=[];
+  for(let k=0;k<n;k++)if(selected[k]){bits[k>>3]|=128>>(k&7);preview.set([255,0,180,255],k*4);contrast.push(Math.max(0,(bg-gray[k])*sign));}
+  contrast.sort((a,b)=>a-b);const foregroundContrast=contrast[Math.floor(contrast.length/2)];
+  return {bits,preview,w,h,components,coverage:count/n,polarity:sign===1?"dark":"light",foregroundContrast,score:peak*Math.sqrt(count/n)*Math.max(.15,1-count/n)*(1+foregroundContrast/12)};
  }
  const dark=polarity==="light"?null:candidate(1),light=polarity==="dark"?null:candidate(-1);
  return !dark?light:!light?dark:dark.score>=light.score?dark:light;
@@ -1396,7 +1401,7 @@ async function encodeTextMasks(masks){
  if(typeof CompressionStream!=="function")throw Error("Сжатие маски недоступно");
  const compressed=await new Response(new Blob([JSON.stringify(items)]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer();
  const data=btoa(Array.from(new Uint8Array(compressed),v=>String.fromCharCode(v)).join(""));
- if(data.length>6000)throw Error("Слишком сложная маска: используйте полный LOCK или уменьшите число областей.");
+ if(data.length>3000000)throw Error("Маска превышает безопасный лимит транспорта. Уточните области или используйте полный LOCK.");
  return data;
 }
 // Coordinates returned for a crop are always relative to that crop.
@@ -2710,6 +2715,8 @@ async function prepareJob(forceNew=false){
   }else if(!confirmPaidGeneration())return;
 
   if(!sourceStillCurrent())return;
+  let maskSourceSha="";
+  if(textRegions.length){const file=currentFile;try{maskSourceSha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await file.arrayBuffer())),b=>b.toString(16).padStart(2,"0")).join("");}catch{setStatus("Не удалось проверить SHA исходника маски.","warn");return;}if(!sourceStillCurrent()||currentFile!==file)return;}
   let billingPermit=null;
   try{billingPermit=await billingAcquirePermit()}catch(error){setStatus("Генерация не запущена: "+error.message,"warn");return}
 
@@ -2719,7 +2726,7 @@ async function prepareJob(forceNew=false){
   setStatus("Передаю исходник и LOCK-профиль во временную очередь Cloudflare…");
 
   if(!currentPrompt.trim())syncPromptFromLocks(true);
-  const form=new FormData();form.append("file",currentFile,currentFile.name);form.append("locks",JSON.stringify(skipSignLock?{...locks,text_signage:"soft"}:locks));form.append("mode",text?selectedTextMode:portrait?"portrait_lock":"generative");form.append("text_lock_policy","strict-v1");if(textRegions.length){form.append("text_regions",JSON.stringify(textRegions));form.append("text_regions_confirmed","1");form.append("text_mask",textMask);}if(protectedSource&&!skipSignLock&&selectedTextMode!=="selective_text_lock")form.append("prompt","");else form.append("prompt",currentPrompt);
+  const form=new FormData();form.append("file",currentFile,currentFile.name);form.append("locks",JSON.stringify(skipSignLock?{...locks,text_signage:"soft"}:locks));form.append("mode",text?selectedTextMode:portrait?"portrait_lock":"generative");form.append("text_lock_policy","strict-v1");if(textRegions.length){form.append("text_regions",JSON.stringify(textRegions));form.append("text_regions_confirmed","1");form.append("text_mask",textMask);form.append("text_mask_source_sha256",maskSourceSha);}if(protectedSource&&!skipSignLock&&selectedTextMode!=="selective_text_lock")form.append("prompt","");else form.append("prompt",currentPrompt);
   const item=currentSourceItem();
   if(item&&!item.pendingJobRequestId)item.pendingJobRequestId=crypto.randomUUID();
   const requestId=item?.pendingJobRequestId||crypto.randomUUID();

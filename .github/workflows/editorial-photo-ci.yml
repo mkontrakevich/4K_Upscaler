@@ -52,6 +52,10 @@ on:
       - '.github/workflows/editorial-fullres-review.yml'
       - 'src/gaussian_camera.mjs'
       - 'src/gaussian_renderer.mjs'
+      - 'src/text_mask_transport.mjs'
+      - 'portrait_source_lock.py'
+      - 'tests/text-mask-transport.test.mjs'
+      - 'tests/text-mask-transport.py'
       - 'spatial/**'
       - 'tests/gaussian-camera.test.mjs'
       - 'tests/gaussian-renderer.test.mjs'
@@ -78,7 +82,7 @@ jobs:
           python-version: '3.13'
       - name: Validate JS modules
         run: |
-          node --test tests/gaussian-camera.test.mjs tests/gaussian-renderer.test.mjs tests/studio-primary-route.test.mjs
+          node --test tests/gaussian-camera.test.mjs tests/gaussian-renderer.test.mjs tests/studio-primary-route.test.mjs tests/text-mask-transport.test.mjs
           python -m py_compile spatial/reconstruct.py
           node --check src/worker.js
           node --check src/editorial_photo.js
@@ -145,6 +149,7 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check -r requirements.txt
           python tests/spatial-reconstruct.py
+          python tests/text-mask-transport.py
           python tests/editorial-raster-tech.py
           python tests/editorial-tech-runtime.py
           python tests/editorial-preview-only.py

@@ -136,23 +136,34 @@ def text_master(source: Path, destination: Path) -> dict:
                 "result_sha256":_sha256(destination),"limitation":"No invented or recovered absent glyph detail. Full frame source-only fallback."}}
 
 
+def read_text_mask_prefix(stream, size: int, expected_sha: str) -> str:
+    """Read the bounded ASCII artifact, leaving image bytes untouched."""
+    import re
+    if type(size)!=int or not 1<=size<=3_000_000 or not re.fullmatch(r"[a-f0-9]{64}",expected_sha or ""):
+        raise ValueError("TEXT_MASK_TRANSPORT")
+    prefix=stream.read(size)
+    if len(prefix)!=size or hashlib.sha256(prefix).hexdigest()!=expected_sha:
+        raise ValueError("TEXT_MASK_CHECKSUM_MISMATCH")
+    return prefix.decode("ascii")
+
+
 def decode_text_masks(encoded: str, regions: list) -> list:
     """Bounded decoding before any paid request; one confirmed binary mask per ROI."""
     import base64, json, zlib
-    if not isinstance(encoded,str) or not 1<=len(encoded)<=6000 or not isinstance(regions,list) or not 1<=len(regions)<=48:
+    if not isinstance(encoded,str) or not 1<=len(encoded)<=3_000_000 or not isinstance(regions,list) or not 1<=len(regions)<=48:
         raise ValueError("TEXT_MASK_REQUIRED")
     try:
         raw=base64.b64decode(encoded,validate=True)
         decoder=zlib.decompressobj()
-        payload=decoder.decompress(raw,2_000_001)
-        if len(payload)>2_000_000 or decoder.unconsumed_tail or decoder.unused_data or not decoder.eof:
+        payload=decoder.decompress(raw,2_200_001)
+        if len(payload)>2_200_000 or decoder.unconsumed_tail or decoder.unused_data or not decoder.eof:
             raise ValueError("TEXT_MASK_SIZE")
         items=json.loads(payload)
         if not isinstance(items,list) or len(items)!=len(regions): raise ValueError("TEXT_MASK_COUNT")
         masks=[]
         for item,box in zip(items,regions):
             w,h=item["w"],item["h"]
-            if type(w)!=int or type(h)!=int or not 6<=w<=512 or not 6<=h<=512: raise ValueError("TEXT_MASK_DIMENSIONS")
+            if type(w)!=int or type(h)!=int or not 6<=w<=1024 or not 6<=h<=1024 or w*h>263169: raise ValueError("TEXT_MASK_DIMENSIONS")
             if not isinstance(box,list) or len(box)!=4 or any(type(v)!=int or not 0<=v<=10000 for v in box) or box[2]<=box[0] or box[3]<=box[1]: raise ValueError("TEXT_REGION_INVALID")
             raw_bits=base64.b64decode(item["b"],validate=True)
             if len(raw_bits)!=(w*h+7)//8: raise ValueError("TEXT_MASK_LENGTH")
