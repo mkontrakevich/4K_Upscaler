@@ -4,3 +4,4 @@ transformers==4.51.3
 safetensors>=0.5,<1
 numpy>=1.26,<3
 Pillow>=10,<13
+tifffile>=2025.1,<2028

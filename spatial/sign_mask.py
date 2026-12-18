@@ -8,26 +8,21 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
-import io
 import json
 import math
 import sys
 import zlib
 from pathlib import Path
 import numpy as np
-from PIL import Image, ImageOps, ImageDraw, ImageChops
+from PIL import Image, ImageDraw, ImageChops
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from portrait_source_lock import decode_text_masks, text_mask_rect
 
-MAX_PIXELS=32_000_000
+from spatial.source_raster import MAX_PIXELS, read_review
+
 def digest(b): return hashlib.sha256(b).hexdigest()
 
-def read_source(path):
-    raw=Path(path).read_bytes()
-    with Image.open(io.BytesIO(raw)) as src:
-        if src.width*src.height>MAX_PIXELS or getattr(src,'n_frames',1)!=1: raise ValueError('SOURCE_SIZE_HOLD')
-        im=ImageOps.exif_transpose(src).convert('RGB')
-    return im,digest(raw)
+def read_source(path): return read_review(path)
 
 def polygons_mask(size, polygons):
     w,h=size
