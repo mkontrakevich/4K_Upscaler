@@ -8,8 +8,7 @@ from mg_surface_engine import build_surface
 from mg_view_engine import surface_digest
 from mg_motion_engine import local_control,motion_sequence
 
-def main():
-    out=Path("anthro-preview"); out.mkdir(exist_ok=True)
+def synthetic_fixture():
     y,x=np.indices((96,96))
     mask=((x-48)/36)**2+((y-46)/43)**2<=1
     points=dict(forehead=(48,14),nasion=(48,31),nose_tip=(49,45),
@@ -29,7 +28,11 @@ def main():
     d.line([(37,60),(48,62),(59,60)],fill=(99,52,55),width=2)
     d.ellipse((25,47,27,49),fill=(109,77,65))
     rgb=np.asarray(im)
-    s=build_surface(field,rgb)
+    return field,build_surface(field,rgb)
+
+def main():
+    out=Path("anthro-preview"); out.mkdir(exist_ok=True)
+    field,s=synthetic_fixture()
     p=s.source_xy
     protected=(p[:,1]<48)|(p[:,1]>77)|(abs(p[:,0]-48)>24)
     smile=sum(local_control(s,center_xy=(cx,60),radius_px=12,

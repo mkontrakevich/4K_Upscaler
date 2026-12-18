@@ -9,6 +9,9 @@ on:
       - mg_surface_engine.py
       - mg_view_engine.py
       - mg_motion_engine.py
+      - mg_expression_engine.py
+      - tools/anthro_expression_preview.py
+      - tests/test_mg_anthro_expression.py
       - tools/anthro_motion_preview.py
       - tests/test_mg_anthro_motion.py
       - tests/test_mg_anthro_view.py
@@ -25,6 +28,9 @@ on:
       - mg_surface_engine.py
       - mg_view_engine.py
       - mg_motion_engine.py
+      - mg_expression_engine.py
+      - tools/anthro_expression_preview.py
+      - tests/test_mg_anthro_expression.py
       - tools/anthro_motion_preview.py
       - tests/test_mg_anthro_motion.py
       - tests/test_mg_anthro_view.py
@@ -44,9 +50,10 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install numpy 'Pillow==11.3.0'
-      - run: python -m py_compile mg_anthro_engine.py mg_anthro_calibration.py mg_anthro_camera.py mg_surface_engine.py mg_view_engine.py mg_motion_engine.py tools/anthro_motion_preview.py
+      - run: python -m py_compile mg_anthro_engine.py mg_anthro_calibration.py mg_anthro_camera.py mg_surface_engine.py mg_view_engine.py mg_motion_engine.py mg_expression_engine.py tools/anthro_motion_preview.py tools/anthro_expression_preview.py
       - run: python -m unittest discover -s tests -p 'test_mg_anthro_*.py' -v
       - run: python -m tools.anthro_motion_preview
+      - run: python -m tools.anthro_expression_preview
       - uses: actions/upload-artifact@v4
         with:
           name: mg-anthro-synthetic-motion
