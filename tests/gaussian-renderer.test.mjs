@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {renderGaussianScene} from '../src/gaussian_renderer.mjs';
+const s=(x,z,rgb,depthEdge=false)=>({mean:[x,0,z],covariance:[[.01,0,0],[0,.01,0],[0,0,.001]],rgb,opacity:1,depthEdge});
+const scene=(splats)=>({schema:'mg4k-gaussian-visible-v1',status:'REVIEW_ONLY',sourceSha:'a'.repeat(64),width:31,height:21,intrinsics:{fx:20,fy:20,cx:15,cy:10},splats});
+const pixel=(r,x,y)=>Array.from(r.rgba.slice(4*(y*r.width+x),4*(y*r.width+x)+4));
+test('near Gaussian occludes far Gaussian independent of input order',()=>{let r=renderGaussianScene(scene([s(0,2,[0,0,255]),s(0,1,[255,0,0])]));assert.deepEqual(pixel(r,15,10),[255,0,0,255]);assert.equal(r.unknownMask[0],255);assert.equal(r.unverifiedMask[10*31+15],255);});
+test('translation makes near and far 3D splats move different distances',()=>{let r=renderGaussianScene(scene([s(0,1,[255,0,0]),s(0,2,[0,0,255])]),{translation:[.4,0,0]});assert.equal(pixel(r,7,10)[0],255);assert.ok(pixel(r,11,10)[2]>200);});
+test('shift and focal length independently affect projection',()=>{const r=renderGaussianScene(scene([s(.25,1,[255,0,0])]),{focalScale:2,shift:[-3,1]});assert.equal(pixel(r,22,11)[0],255);assert.equal(pixel(r,22,11)[3],255);});
+test('depth-edge splats remain unknown even if opaque',()=>{const r=renderGaussianScene(scene([s(0,1,[255,0,0],true)]));assert.equal(r.unknownMask[10*31+15],255);assert.equal(r.status,'REVIEW_ONLY');});
+test('reject malformed scene and overly costly controls',()=>{assert.throws(()=>renderGaussianScene({...scene([]),sourceSha:'bad'}),/INVALID_SCENE/);assert.throws(()=>renderGaussianScene(scene([]),{focalScale:0}),/INVALID_RENDER/);});

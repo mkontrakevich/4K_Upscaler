@@ -1,0 +1,6 @@
+# Reference CPU validation used torch==2.6.0+cpu from the PyTorch CPU wheel index.
+# Install the appropriate CPU/GPU torch wheel explicitly before these dependencies.
+transformers==4.51.3
+safetensors>=0.5,<1
+numpy>=1.26,<3
+Pillow>=10,<13

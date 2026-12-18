@@ -50,6 +50,14 @@ on:
       - 'site/editorial-compare.css'
       - 'scripts/editorial_fullres_review.py'
       - '.github/workflows/editorial-fullres-review.yml'
+      - 'src/gaussian_camera.mjs'
+      - 'src/gaussian_renderer.mjs'
+      - 'spatial/**'
+      - 'tests/gaussian-camera.test.mjs'
+      - 'tests/gaussian-renderer.test.mjs'
+      - 'tests/spatial-reconstruct.py'
+      - 'tests/studio-primary-route.test.mjs'
+      - 'site/unified-workflow.js'
       - 'site/index.html'
       - 'wrangler.jsonc'
       - '.github/workflows/editorial-photo-ci.yml'
@@ -70,6 +78,8 @@ jobs:
           python-version: '3.13'
       - name: Validate JS modules
         run: |
+          node --test tests/gaussian-camera.test.mjs tests/gaussian-renderer.test.mjs tests/studio-primary-route.test.mjs
+          python -m py_compile spatial/reconstruct.py
           node --check src/worker.js
           node --check src/editorial_photo.js
           node --check src/editorial_jobs.js
@@ -134,6 +144,7 @@ jobs:
       - name: Test generic raster Tech Master (no HDR, real TIFF)
         run: |
           python -m pip install --disable-pip-version-check -r requirements.txt
+          python tests/spatial-reconstruct.py
           python tests/editorial-raster-tech.py
           python tests/editorial-tech-runtime.py
           python tests/editorial-preview-only.py
