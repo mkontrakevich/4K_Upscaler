@@ -12,6 +12,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from spatial.source_raster import read_bytes, native_tiff, is_tiff
 from spatial.sign_mask import guided_mask, encode_native, transport_raster, write_artifacts
 from spatial.sign_witness_audit import apply_explicit_edits
+from spatial.sign_contour_patch import apply_contour_patch
 
 def sha(b): return hashlib.sha256(b).hexdigest()
 
@@ -48,6 +49,9 @@ def direct_mask(master, context, guide):
     edit_proof=None
     if "pixelEdits" in guide:
         mask,uncertain,edit_proof=apply_explicit_edits(a,mask,uncertain,guide["pixelEdits"])
+    contour_proof=None
+    if "contourPatch" in guide:
+        mask,uncertain,contour_proof=apply_contour_patch(a,mask,uncertain,guide["contourPatch"],master_sha,job,revision)
     regions, encoded=encode_native(mask)
     if not np.array_equal(mask,transport_raster(encoded,regions,(w,h))):
         raise ValueError('DIRECT_MASTER_TRANSPORT_HOLD')
@@ -61,6 +65,7 @@ def direct_mask(master, context, guide):
         'fullRasterExactReplay':False,'method':'DIRECT_GUIDED_MASTER_GRID',
         'limitation':'Local candidate using a rounded RGB16 display raster. No proof of original glyph identity, complete segmentation, server attestation or human approval.'}
     if edit_proof is not None:receipt['explicitPixelEdits']=edit_proof
+    if contour_proof is not None:receipt['nativeContourPatch']=contour_proof
     return mask,uncertain,regions,encoded,receipt
 
 def main():

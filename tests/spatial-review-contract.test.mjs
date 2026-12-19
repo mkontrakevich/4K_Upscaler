@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {spatialContext,contextKey,validateSceneSource,validateProtection,fileSha256,initialPose,makeSpatialReceipt} from '../site/spatial/review-contract.mjs';
+import {spatialContext,contextKey,validateSceneSource,validateProtection,validateMasterProtection,fileSha256,initialPose,makeSpatialReceipt} from '../site/spatial/review-contract.mjs';
 import {renderGaussianScene} from '../src/gaussian_renderer.mjs';
 const a='a'.repeat(64),b='b'.repeat(64);
 const data={job_id:'one',revision_num:1,source_sha256:a,technical_master_ready:true,technical_qa:{master_sha256:b},approval:{decision:'APPROVED'}};
@@ -149,4 +149,23 @@ test('actual worker requires complete revision-bound TIFF bundle, projects indep
   const replayed=await load({uncertainty:overlap,masterReceipt:json(replay)});assert.equal(replayed.type,'loaded');assert.equal(replayed.uncertaintyKind,'TECH_REPLAY_MIXED_OR_PADDING');
   assert.equal((await load({context:spatialContext({...data,revision_num:3,source_sha256:masterSha,technical_master_ready:false})})).error,'MASTER_MASK_ON_ORIGINAL_HOLD');
  }finally{await worker.terminate();}
+});
+
+test('source-bound contour proof chains previous edits and fails forged scope/counts/replay',()=>{
+ const c='c'.repeat(64),d='d'.repeat(64),e='e'.repeat(64),f='f'.repeat(64);
+ const pixels=Uint8Array.from([255,255,255,0,0,0,0,0,0,0,0,0,0,0,0,0]);
+ const uncertainty=Uint8Array.from([0,0,0,255,255,255,255,0,0,0,0,0,0,0,0,0]);
+ const context={masterGrid:{bytes:100,width:4,height:4},masterSha:b,sourceSha:a,jobId:'one',revision:3};
+ const manifest={maskSha:c,transportSha:d},protection={width:4,height:4,sourceSha:b,pixels};
+ const edit={schema:'mg4k-sign-pixel-edit-proof-v1',status:'REVIEW_ONLY_UNVERIFIED',handoffEligible:false,scope:'EXPLICIT_NATIVE_PIXELS_ONLY',patchSha:a,baseMaskSha:b,baseUncertaintySha:b,points:2,addedForeground:1,removedForeground:0,clearedUncertainty:1};
+ const patch={schema:'mg4k-sign-contour-proof-v1',status:'REVIEW_ONLY_UNVERIFIED',handoffEligible:false,scope:'SOURCE_RGB16_SEEDED_CONTOUR_ONLY',patchSha:a,baseMaskSha:e,baseUncertaintySha:f,maskSha:c,uncertaintySha:d,regionCount:1,scopePixels:8,baseForegroundPixels:2,baseUncertaintyPixels:2,addedForeground:1,removedForeground:0,addedUncertainty:2,clearedUncertainty:0,
+  regions:[{id:'star',kind:'star',envelopePixels:8,foregroundPixels:3,uncertaintyPixels:4,explicitNegativeInside:1,positiveSeedCount:3,negativeSeedCount:3}]};
+ const proof={schema:'mg4k-master-direct-mask-v1',status:'REVIEW_ONLY_UNVERIFIED',handoffEligible:false,jobId:'one',revision:3,jobSourceSha:a,masterSha:b,width:4,height:4,maskSha:c,uncertaintySha:d,guideSha:a,transportSha:d,foregroundPixels:3,uncertainPixels:4,fullRasterExactReplay:false,method:'DIRECT_GUIDED_MASTER_GRID',explicitPixelEdits:edit,nativeContourPatch:patch};
+ const check=p=>validateMasterProtection(p,context,manifest,protection,uncertainty,d,100);
+ assert.equal(check(proof).kind,'DIRECT_CONTOUR');
+ for(const z of [null,{...patch,scopePixels:17},{...patch,addedForeground:2},{...patch,baseUncertaintySha:d},{...patch,handoffEligible:true},{...patch,regions:[{...patch.regions[0],foregroundPixels:4}]}]){
+  assert.throws(()=>check({...proof,nativeContourPatch:z}),/LINEAGE_HOLD/);
+ }
+ assert.throws(()=>check({...proof,explicitPixelEdits:{...edit,baseMaskSha:e}}),/LINEAGE_HOLD/);
+ assert.throws(()=>check({...proof,schema:'mg4k-master-mask-replay-v1',sourceSha:a,masterMaskSha:c,fullRasterExactReplay:true,sourceMaskSha:a,validSha:b,protectedUncertaintyOverlap:0}),/LINEAGE_HOLD/);
 });

@@ -59,12 +59,34 @@ function validPixelEditProof(p,maskSha,riskSha){
   [n,a,r,u].every(v=>Number.isSafeInteger(v)&&v>=0)&&n>=1&&n<=4096&&a+r<=n&&u<=n&&
   (p.baseMaskSha!==maskSha)===(a+r>0)&&(p.baseUncertaintySha!==riskSha)===(u>0);
 }
+function validContourProof(p,maskSha,riskSha,fg,risk,pixels){
+ const keys=["regionCount","scopePixels","baseForegroundPixels","baseUncertaintyPixels","addedForeground","removedForeground","addedUncertainty","clearedUncertainty"];
+ if(!p||!keys.every(k=>Number.isSafeInteger(p[k])&&p[k]>=0))return false;
+ const [n,s,bf,bu,a,r,ua,ur]=keys.map(k=>p[k]);
+ if(!Array.isArray(p.regions)||p.regions.length!==n)return false;
+ const fields=["envelopePixels","foregroundPixels","uncertaintyPixels","explicitNegativeInside","positiveSeedCount","negativeSeedCount"];
+ let count=0,regionFg=0,regionRisk=0;const ids=new Set();
+ for(const row of p.regions){
+  if(!row||typeof row.id!=="string"||row.id.length<1||row.id.length>80||ids.has(row.id)||!["letter","wave","star"].includes(row.kind)||!fields.every(k=>Number.isSafeInteger(row[k])&&row[k]>=0))return false;
+  const [en,f,u,z,ps,ns]=fields.map(k=>row[k]);
+  if(en<8||f+u+z!==en||ps<3||ps>64||ns<3||ns>64||f<ps||z>ns)return false;
+  ids.add(row.id);count+=en;regionFg+=f;regionRisk+=u;
+ }
+ return p.schema==="mg4k-sign-contour-proof-v1"&&p.status==="REVIEW_ONLY_UNVERIFIED"&&p.handoffEligible===false&&p.scope==="SOURCE_RGB16_SEEDED_CONTOUR_ONLY"&&
+  [p.patchSha,p.baseMaskSha,p.baseUncertaintySha].every(sha)&&p.maskSha===maskSha&&p.uncertaintySha===riskSha&&n>=1&&n<=16&&s>=8&&s<=131072&&count===s&&
+  Number.isSafeInteger(pixels)&&s<=pixels&&bf+bu<=pixels&&fg+risk<=pixels&&regionFg<=fg&&regionRisk<=risk&&
+  a+r<=s&&ua+ur<=s&&r<=bf&&ur<=bu&&bf+a-r===fg&&bu+ua-ur===risk&&
+  (p.baseMaskSha!==maskSha)===(a+r>0)&&(p.baseUncertaintySha!==riskSha)===(ua+ur>0);
+}
 // TIFF mask bundles are revision-bound and include an independent risk map.
 // Both producers emit local diagnostic receipts; neither is an approval.
 export function validateMasterProtection(receipt,context,manifest,protection,uncertainty,uncertaintySha,sourceBytes){
  const g=context?.masterGrid,w=protection?.width,h=protection?.height;
  const direct=receipt?.schema==="mg4k-master-direct-mask-v1";
  const replay=receipt?.schema==="mg4k-master-mask-replay-v1";
+ const contourPresent=receipt!=null&&Object.hasOwn(receipt,"nativeContourPatch");
+ const contour=receipt?.nativeContourPatch;
+ const contourOk=!contourPresent||validContourProof(contour,manifest?.maskSha,uncertaintySha,receipt?.foregroundPixels,receipt?.uncertainPixels,w*h);
  if(!g||sourceBytes!==g.bytes||w!==g.width||h!==g.height||!direct&&!replay||
   receipt.status!=="REVIEW_ONLY_UNVERIFIED"||receipt.handoffEligible!==false||
   receipt.jobId!==context.jobId||receipt.revision!==context.revision||
@@ -75,8 +97,8 @@ export function validateMasterProtection(receipt,context,manifest,protection,unc
   !(uncertainty instanceof Uint8Array)||uncertainty.length!==w*h||
   (direct&&(receipt.method!=="DIRECT_GUIDED_MASTER_GRID"||receipt.fullRasterExactReplay!==false||
    !sha(receipt.guideSha)||receipt.transportSha!==manifest.transportSha||
-   (Object.hasOwn(receipt,"explicitPixelEdits")&&!validPixelEditProof(receipt.explicitPixelEdits,manifest.maskSha,uncertaintySha))))||
-  (replay&&(Object.hasOwn(receipt,"explicitPixelEdits")||receipt.fullRasterExactReplay!==true||!sha(receipt.sourceMaskSha)||!sha(receipt.validSha))))
+   !contourOk||(Object.hasOwn(receipt,"explicitPixelEdits")&&!validPixelEditProof(receipt.explicitPixelEdits,contourPresent&&contourOk?contour.baseMaskSha:manifest.maskSha,contourPresent&&contourOk?contour.baseUncertaintySha:uncertaintySha))))||
+  (replay&&(contourPresent||Object.hasOwn(receipt,"explicitPixelEdits")||receipt.fullRasterExactReplay!==true||!sha(receipt.sourceMaskSha)||!sha(receipt.validSha))))
   throw Error("MASTER_MASK_RECEIPT_LINEAGE_HOLD");
  let foreground=0,risk=0,overlap=0;
  for(let i=0;i<uncertainty.length;i++){

@@ -20,6 +20,7 @@ from spatial.source_raster import read_bytes,native_tiff,is_tiff
 from spatial.reconstruct import MODEL_ID,MODEL_REVISION,MODEL_FILES
 from spatial.sign_mask import transport_raster
 from spatial.sign_witness_audit import valid_edit_proof
+from spatial.sign_contour_patch import valid_contour_proof
 
 MAX_AUDIT_PIXELS=8_000_000  # explicit bounded full-raster audit, never downsample silently
 EMPTY=np.uint32(0xffffffff)
@@ -64,6 +65,10 @@ def validate_bundle(master,scene_raw,context,manifest,transport,mask_raw,risk_ra
     require(np.array_equal(transport_raster(encoded,transport['regions'],(w,h)).ravel(),mask),'AUDIT_MASK_TRANSPORT_HOLD')
     mr=load_json(mask_receipt_raw);direct=mr.get('schema')=='mg4k-master-direct-mask-v1';replay=mr.get('schema')=='mg4k-master-mask-replay-v1'
     overlap=int(np.count_nonzero(mask&risk))
+    contour=mr.get('nativeContourPatch')
+    contour_ok=('nativeContourPatch' not in mr or valid_contour_proof(contour,mask_sha,risk_sha,int(np.count_nonzero(mask)),int(np.count_nonzero(risk)),w*h))
+    edit_mask=contour['baseMaskSha'] if contour_ok and contour is not None else mask_sha
+    edit_risk=contour['baseUncertaintySha'] if contour_ok and contour is not None else risk_sha
     require((direct or replay) and mr.get('status')=='REVIEW_ONLY_UNVERIFIED' and mr.get('handoffEligible') is False
         and mr.get('jobId')==job and mr.get('revision')==rev and mr.get('masterSha')==master_sha
         and mr.get('jobSourceSha' if direct else 'sourceSha')==source
@@ -72,8 +77,8 @@ def validate_bundle(master,scene_raw,context,manifest,transport,mask_raw,risk_ra
         and mr.get('foregroundPixels')==int(np.count_nonzero(mask)) and mr.get('uncertainPixels')==int(np.count_nonzero(risk))
         and (not direct or (mr.get('method')=='DIRECT_GUIDED_MASTER_GRID' and mr.get('fullRasterExactReplay') is False
              and mr.get('guideSha') and is_sha(mr['guideSha']) and mr.get('transportSha')==manifest['transportSha'] and overlap==0
-             and ('explicitPixelEdits' not in mr or valid_edit_proof(mr['explicitPixelEdits'],mask_sha,risk_sha))))
-        and (not replay or ('explicitPixelEdits' not in mr and mr.get('fullRasterExactReplay') is True and is_sha(mr.get('sourceMaskSha')) and is_sha(mr.get('validSha'))
+             and contour_ok and ('explicitPixelEdits' not in mr or valid_edit_proof(mr['explicitPixelEdits'],edit_mask,edit_risk))))
+        and (not replay or ('explicitPixelEdits' not in mr and 'nativeContourPatch' not in mr and mr.get('fullRasterExactReplay') is True and is_sha(mr.get('sourceMaskSha')) and is_sha(mr.get('validSha'))
              and mr.get('protectedUncertaintyOverlap')==overlap)),'AUDIT_MASK_RECEIPT_HOLD')
     scene=load_json(scene_raw);pr=load_json(pose_receipt_raw)
     require(pr.get('schema')=='mg4k-spatial-review-receipt-v2' and pr.get('status')=='REVIEW_ONLY_UNVERIFIED'
