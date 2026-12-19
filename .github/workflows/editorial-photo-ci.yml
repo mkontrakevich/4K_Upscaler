@@ -66,6 +66,7 @@ on:
       - 'tests/spatial-sign-mask.py'
       - 'tests/spatial-sign-witness.py'
       - 'tests/spatial-sign-contour.py'
+      - 'tests/spatial-sign-wire.py'
       - 'tests/spatial-manual-geometry-review.py'
       - 'tests/spatial-geometry-edge-track.py'
       - 'tests/spatial-master-mask-replay.py'
@@ -169,6 +170,7 @@ jobs:
           python tests/spatial-sign-mask.py
           python tests/spatial-sign-witness.py
           python tests/spatial-sign-contour.py
+          python tests/spatial-sign-wire.py
           python tests/spatial-manual-geometry-review.py
           python tests/spatial-geometry-edge-track.py
           python tests/spatial-master-mask-replay.py

@@ -7,7 +7,6 @@ unresolved envelope pixels are uncertainty, not confident background.
 """
 from __future__ import annotations
 import numpy as np
-import cv2
 from PIL import Image,ImageDraw
 from spatial.sign_witness_audit import sha,canonical_sha,require,is_sha,validate_masks
 
@@ -23,6 +22,44 @@ def _raster(polys,box):
     l,t,r,b=box;im=Image.new('1',(r-l,b-t));d=ImageDraw.Draw(im)
     for p in polys:d.polygon([(x-l,y-t) for x,y in p],fill=1)
     return np.asarray(im).copy()
+def _wire_scope(paths,box,envelope):
+    """Native pixel centers within a manually traced wire, clipped to this sign."""
+    l,t,r,b=box
+    require(isinstance(paths,list) and len(paths)<=8,'CONTOUR_WIRE_LIMIT')
+    scope=np.zeros_like(envelope)
+    for path in paths:
+        require(isinstance(path,dict) and set(path)=={'points','radius'} and
+            type(path['radius']) is int and 1<=path['radius']<=8,'CONTOUR_WIRE_RADIUS')
+        points=path['points']
+        require(isinstance(points,list) and 2<=len(points)<=32 and all(
+            isinstance(p,list) and len(p)==2 and all(type(v) is int for v in p)
+            and l<=p[0]<r and t<=p[1]<b for p in points),'CONTOUR_WIRE_BOUNDS')
+        hit=np.zeros_like(scope)
+        radius=path['radius']
+        for (x,y),(xx,yy) in zip(points,points[1:]):
+            dx,dy=xx-x,yy-y
+            require(dx or dy,'CONTOUR_WIRE_SEGMENT')
+            left,right=max(l,min(x,xx)-radius),min(r,max(x,xx)+radius+1)
+            top,bottom=max(t,min(y,yy)-radius),min(b,max(y,yy)+radius+1)
+            v,u=np.ogrid[top:bottom,left:right]
+            a=np.clip(((u-x)*dx+(v-y)*dy)/(dx*dx+dy*dy),0,1)
+            hit[top-t:bottom-t,left-l:right-l]|=np.hypot(u-x-a*dx,v-y-a*dy)<=radius
+        require(np.any(hit&envelope),'CONTOUR_WIRE_MISS')
+        scope|=hit&envelope
+    return scope
+
+def _seed_connected(classified,seeds):
+    # Four-neighbour reachability only. Never bridge a masked wire diagonally.
+    h,w=classified.shape
+    selected=np.zeros_like(classified)
+    stack=list(seeds)
+    while stack:
+        x,y=stack.pop()
+        if 0<=x<w and 0<=y<h and classified[y,x] and not selected[y,x]:
+            selected[y,x]=True
+            stack.extend(((x-1,y),(x+1,y),(x,y-1),(x,y+1)))
+    return selected
+
 def _seed_rows(rgb,rows,box):
     l,t,r,b=box;seen=set();coords=[];colors=[]
     require(isinstance(rows,list) and 3<=len(rows)<=64,'CONTOUR_SEED_COUNT_HOLD')
@@ -60,20 +97,21 @@ def apply_contour_patch(rgb,mask,risk,patch,master_sha,job,rev):
         ambiguous=[_polygon(p,w,h) for p in ambiguous]
         require(all(l<=x<r and t<=y<b for p in ambiguous for x,y in p),'CONTOUR_AMBIGUITY_BOX_HOLD')
         envelope=_raster([poly],box);unknown=_raster(ambiguous,box)&envelope
+        wire=_wire_scope(reg.get('wirePaths',[]),box,envelope)
+        unknown|=wire
         n=int(envelope.sum());total+=n
         require(n>=8 and total<=MAX_PIXELS and not np.any(seen[t:b,l:r]&envelope),'CONTOUR_SCOPE_OVERLAP_OR_SIZE_HOLD')
         seen[t:b,l:r]|=envelope
         pos,pc=_seed_rows(rgb,reg.get('positiveSeeds'),box);neg,nc=_seed_rows(rgb,reg.get('negativeSeeds'),box)
         require(not set(pos)&set(neg) and all(envelope[y,x] and not unknown[y,x] for x,y in pos),'CONTOUR_SEED_SCOPE_HOLD')
+        require(not any(wire[y,x] for x,y in neg),'CONTOUR_WIRE_NEGATIVE_CONFLICT')
         image=crop.astype(np.float32);dp=_nearest(image,pc);dn=_nearest(image,nc)
         classified=envelope & ~unknown & (dp<=MAX_DISTANCE) & (dn-dp>=MIN_MARGIN)
         # Exact negative seeds cannot be promoted. All positive seeds must have
         # separating colour evidence; conflicting visual seeds fail closed.
         for x,y in neg:classified[y,x]=False
         require(all(classified[y,x] for x,y in pos),'CONTOUR_SEED_CLASS_CONFLICT_HOLD')
-        _,labels=cv2.connectedComponents(classified.astype(np.uint8),connectivity=4)
-        components={int(labels[y,x]) for x,y in pos}
-        selected=np.isin(labels,list(components))&classified
+        selected=_seed_connected(classified,pos)
         # No hole fill/dilation. Every unsupported/ambiguous envelope pixel
         # becomes uncertainty, including former foreground; outside unchanged.
         new_m=m[t:b,l:r];new_u=u[t:b,l:r]
