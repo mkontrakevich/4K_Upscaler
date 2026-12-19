@@ -68,17 +68,21 @@ export function renderGaussianScene(scene,{yaw=0,pitch=0,roll=0,pivot=[0,0,0],tr
   }
   const rgba=new Uint8ClampedArray(n*4),unknownMask=new Uint8Array(n),unverifiedMask=new Uint8Array(n).fill(255);
   const projectedProtection=protectionGrid?new Uint8Array(n):null,projectedUncertainty=uncertaintyGrid?new Uint8Array(n):null;
+  // Bit 0: low optical coverage. Bit 1: depth-edge contribution.
+  // Compute before alpha quantization. Both flags preserve the original HOLD.
+  const riskCause=new Uint8Array(n);
   let unknown=0;
   for(let i=0;i<n;i++){
     const a=alpha[i];for(let j=0;j<3;j++)rgba[i*4+j]=a>0?color[i*3+j]/a:0;rgba[i*4+3]=255*a;
     // Low coverage and depth-edge contributions may hide disocclusion; never inpaint.
-    if(a<.85||risk[i]>.05){unknownMask[i]=255;unknown++;}
+    riskCause[i]=(a<.85?1:0)|(risk[i]>.05?2:0);
+    if(riskCause[i]){unknownMask[i]=255;unknown++;}
     if(projectedProtection&&protectedWeight[i]>.001)projectedProtection[i]=255;
     // Visible contributions only. Never collapse contour uncertainty into
     // geometric disocclusion or clear unknown/unverified pixels based on it.
     if(projectedUncertainty&&uncertainWeight[i]>.001)projectedUncertainty[i]=255;
   }
-  return {nativeFraming:depths?measureFraming(sourceProtection,depths,scene,pose,k,width,height):null,width,height,rgba,unknownMask,unverifiedMask,unseenFraction:unknown/n,projectedProtection,projectedUncertainty,protectionStatus:projectedProtection?"REVIEW_ONLY_UNVERIFIED":null,status:'REVIEW_ONLY',sourceSha:scene.sourceSha,pose,intrinsics:k};
+  return {riskCause,nativeFraming:depths?measureFraming(sourceProtection,depths,scene,pose,k,width,height):null,width,height,rgba,unknownMask,unverifiedMask,unseenFraction:unknown/n,projectedProtection,projectedUncertainty,protectionStatus:projectedProtection?"REVIEW_ONLY_UNVERIFIED":null,status:'REVIEW_ONLY',sourceSha:scene.sourceSha,pose,intrinsics:k};
 }
 
 // Same pixel-center rays and near plane as native_projection. Only bounds

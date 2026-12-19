@@ -146,6 +146,7 @@ export async function makeSpatialReceipt(context,binding,frame){
    !vec(m.pose?.center,3)||!Array.isArray(m.pose?.rotation)||m.pose.rotation.length!==3||!m.pose.rotation.every(row=>vec(row,3))||
    ![m.intrinsics?.fx,m.intrinsics?.fy,m.intrinsics?.cx,m.intrinsics?.cy].every(Number.isFinite))
    throw Error("SPATIAL_RECEIPT_POSE_HOLD");
+ const causes=summarizeRisk(frame);
  let unknown=0,protection=0,overlap=0,contour=0,contourProtection=0,contourUnknown=0;
  for(let i=0;i<n;i++){
   const u=frame.unknownMask[i]===255,q=frame.projectedProtection?.[i]===255,t=frame.projectedUncertainty?.[i]===255;
@@ -160,9 +161,26 @@ export async function makeSpatialReceipt(context,binding,frame){
   sourceUncertaintySha:frame.uncertaintySha,masterMaskReceiptSha:frame.masterMaskReceiptSha,
   uncertaintyKind:frame.uncertaintyKind,contextMasterApproved:binding.masterApproved===true,
   width:m.width,height:m.height,requestedPose:p,cameraPose:m.pose,intrinsics:m.intrinsics,
+  riskBreakdown:causes,
   pixelCounts:{total:n,unknown,unverified:n,projectedProtection:frame.projectedProtection?protection:null,protectionRiskOverlap:frame.projectedProtection?overlap:null,
    projectedUncertainty:frame.projectedUncertainty?contour:null,uncertaintyProtectionOverlap:frame.projectedUncertainty?contourProtection:null,
    uncertaintyUnknownOverlap:frame.projectedUncertainty?contourUnknown:null},
-  bufferSha:{rgba:rgbaSha,unknown:unknownSha,unverified:unverifiedSha,projectedProtection:projectedSha,projectedUncertainty:projectedUncertaintySha},
+  bufferSha:{riskCause:await digest(frame.riskCause),rgba:rgbaSha,unknown:unknownSha,unverified:unverifiedSha,projectedProtection:projectedSha,projectedUncertainty:projectedUncertaintySha},
   limitation:"Local diagnostic receipt; no attestation of model output, protected contour completeness, hidden geometry, technical approval or billing."};
+}
+
+// Disjoint destination-pixel counts. A protected contribution is not proof
+// of source visibility. No counts here can clear an unknown pixel.
+export function summarizeRisk({riskCause,unknownMask,projectedProtection}){
+ if(!(riskCause instanceof Uint8Array)||riskCause.length!==unknownMask.length)
+  throw Error("SPATIAL_RISK_CAUSE_HOLD");
+ const all=[0,0,0,0],protectedPixels=[0,0,0,0];
+ for(let i=0;i<riskCause.length;i++){
+  const code=riskCause[i];
+  if(code>3||unknownMask[i]!== (code?255:0))throw Error("SPATIAL_RISK_CAUSE_HOLD");
+  all[code]++;
+  if(projectedProtection?.[i]===255)protectedPixels[code]++;
+ }
+ const groups=([unflagged,coverageOnly,depthEdgeOnly,both])=>({unflagged,coverageOnly,depthEdgeOnly,both});
+ return {all:groups(all),projectedProtection:projectedProtection?groups(protectedPixels):null};
 }

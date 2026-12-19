@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {spatialContext,contextKey,validateSceneSource,validateProtection,validateMasterProtection,fileSha256,initialPose,makeSpatialReceipt} from '../site/spatial/review-contract.mjs';
+import {spatialContext,contextKey,validateSceneSource,validateProtection,validateMasterProtection,fileSha256,initialPose,makeSpatialReceipt,summarizeRisk} from '../site/spatial/review-contract.mjs';
 import {renderGaussianScene} from '../src/gaussian_renderer.mjs';
 const a='a'.repeat(64),b='b'.repeat(64);
 const data={job_id:'one',revision_num:1,source_sha256:a,technical_master_ready:true,technical_qa:{master_sha256:b},approval:{decision:'APPROVED'}};
@@ -117,6 +117,11 @@ test('actual worker requires complete revision-bound TIFF bundle, projects indep
   const receipt=await makeSpatialReceipt(ctx,loaded.binding,rendered);
   assert.equal(receipt.schema,'mg4k-spatial-review-receipt-v2');assert.equal(receipt.handoffEligible,false);
   assert.equal(receipt.sourceUncertaintySha,uncertaintySha);assert.equal(receipt.masterMaskReceiptSha,loaded.masterMaskReceiptSha);
+  assert.match(receipt.bufferSha.riskCause,/^[a-f0-9]{64}$/);
+  const group=receipt.riskBreakdown.projectedProtection;
+  assert.equal(group.coverageOnly+group.depthEdgeOnly+group.both,receipt.pixelCounts.protectionRiskOverlap);
+  const broken=rendered.riskCause.slice();broken[0]=broken[0]?0:1;
+  await assert.rejects(makeSpatialReceipt(ctx,loaded.binding,{...rendered,riskCause:broken}),/RISK_CAUSE_HOLD/);
   assert.ok(receipt.bufferSha.projectedUncertainty);assert.equal(receipt.contextMasterApproved,true);
   await assert.rejects(makeSpatialReceipt({...ctx,revision:4},loaded.binding,rendered),/LINEAGE_HOLD/);
   await assert.rejects(makeSpatialReceipt(ctx,loaded.binding,{...rendered,projectedUncertainty:null}),/BUFFER_HOLD/);
@@ -168,4 +173,13 @@ test('source-bound contour proof chains previous edits and fails forged scope/co
  }
  assert.throws(()=>check({...proof,explicitPixelEdits:{...edit,baseMaskSha:e}}),/LINEAGE_HOLD/);
  assert.throws(()=>check({...proof,schema:'mg4k-master-mask-replay-v1',sourceSha:a,masterMaskSha:c,fullRasterExactReplay:true,sourceMaskSha:a,validSha:b,protectedUncertaintyOverlap:0}),/LINEAGE_HOLD/);
+});
+
+test('risk counts partition visible contributions and reject unknown codes',()=>{
+ const frame={riskCause:Uint8Array.of(0,1,2,3),unknownMask:Uint8Array.of(0,255,255,255)};
+ assert.equal(summarizeRisk(frame).projectedProtection,null);
+ frame.projectedProtection=Uint8Array.of(255,0,255,255);
+ assert.deepEqual(summarizeRisk(frame).projectedProtection,{unflagged:1,coverageOnly:0,depthEdgeOnly:1,both:1});
+ frame.riskCause[3]=4;
+ assert.throws(()=>summarizeRisk(frame),/RISK_CAUSE_HOLD/);
 });

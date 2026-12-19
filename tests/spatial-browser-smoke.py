@@ -101,6 +101,10 @@ def run(files,browser_executable,private_screenshot=None,real=False,master_bundl
                 assert result["status"]=="REVIEW_ONLY_UNVERIFIED" and not result["handoffEligible"]
                 assert result["sceneSha"]==sha(scene.read_bytes()) and result["sourceProtectionSha"]==sha(mask.read_bytes()) and result["sceneSourceSha"]==source_sha
                 assert result["pixelCounts"]["unverified"]==result["pixelCounts"]["total"]
+                group=result["riskBreakdown"]["projectedProtection"]
+                assert sum(group.values())==result["pixelCounts"]["projectedProtection"]
+                assert sum(group.values())-group["unflagged"]==result["pixelCounts"]["protectionRiskOverlap"]
+                assert len(result["bufferSha"]["riskCause"])==64
                 assert result["jobId"]==job_id and result["revision"]==revision
                 if ctx:
                     assert result["sceneSourceKind"]=="TECH_MASTER" and not result["contextMasterApproved"]
@@ -113,6 +117,10 @@ def run(files,browser_executable,private_screenshot=None,real=False,master_bundl
             framing=page.locator("#spatial-meta")
             expect(framing).to_contain_text(f"Защищённые точки ({mask.read_bytes().count(255)}): за кадром 0")
             expect(framing).to_contain_text("Перекрытия не проверены")
+            page.locator("#spatial-overlay").select_option("causes")
+            expect(page.locator("#spatial-meta + div")).to_contain_text("оба признака")
+            page.locator("#spatial-overlay").select_option("both")
+            expect(page.locator("#spatial-meta + div")).to_be_hidden()
             # Actual canvas changes, not merely labels or slider values.
             def motion(field,value):
                 last=frame()

@@ -1,4 +1,4 @@
-import {spatialContext,contextKey,makeSpatialReceipt} from "./review-contract.mjs";
+import {spatialContext,contextKey,makeSpatialReceipt,summarizeRisk} from "./review-contract.mjs";
 const root=document.getElementById("spatial-review");
 if(root){
  const q=x=>root.querySelector(x);
@@ -6,6 +6,10 @@ if(root){
  const controls=q("#spatial-controls"),status=q("#spatial-status"),load=q("#spatial-load");
  const canvases=[q("#spatial-identity"),q("#spatial-camera")];
  const overlays=q("#spatial-overlay"),receipt=q("#spatial-receipt");let context=null,key="",worker=null,session=0,id=0,busy=false,pending=false,baseline=null,latest=null,binding=null;
+ overlays.add(new Option("Причины риска","causes"));
+ const legend=document.createElement("div");
+ legend.hidden=true;
+ q("#spatial-meta").after(legend);
  const fields=[
  ["yaw","Yaw · °",-20,20,.5,0],["pitch","Pitch · °",-20,20,.5,0],["roll","Roll · °",-15,15,.5,0],
  ["pivot","Orbit · относительная глубина",0,4,.1,0],
@@ -21,7 +25,7 @@ if(root){
  const pose=()=>{const v=n=>Number(inputs[n].input.value);return {yaw:v("yaw"),pitch:v("pitch"),roll:v("roll"),pivot:[0,0,v("pivot")],translation:[v("tx"),v("ty"),v("tz")],shift:[v("sx"),v("sy")],focalScale:v("focal")}};
  function disable(value){for(const {input} of Object.values(inputs))input.disabled=value;q("#spatial-reset").disabled=value;overlays.disabled=value;receipt.disabled=value;}
  function resetControls(){for(const {input,out,value} of Object.values(inputs)){input.value=value;out.value=value;}}
- function clearFrames(){for(const c of canvases){c.width=1;c.height=1;c.hidden=true;}q("#spatial-meta").textContent="";}
+ function clearFrames(){legend.hidden=true;legend.textContent="";for(const c of canvases){c.width=1;c.height=1;c.hidden=true;}q("#spatial-meta").textContent="";}
  function stop(){session++;worker?.terminate();worker=null;busy=false;pending=false;baseline=null;latest=null;binding=null;disable(true);load.disabled=!context;clearFrames();resetControls();}
  function setContext(data){
   const next=spatialContext(data),nextKey=contextKey(next);if(nextKey===key)return;
@@ -32,6 +36,10 @@ if(root){
  function paint(c,frame){
   if(!frame)return;const {meta,rgba,unknownMask,projectedProtection,projectedUncertainty}=frame;const data=new Uint8ClampedArray(rgba),mode=overlays.value;
   for(let i=0;i<unknownMask.length;i++){
+   if(mode==="causes"&&frame.riskCause[i]){
+    const rgb=frame.riskCause[i]===1?[255,166,32]:frame.riskCause[i]===2?[56,185,255]:[238,85,200];
+    data.set(rgb,i*4);data[i*4+3]=255;continue;
+   }
    const unknown=(mode==="both"||mode==="unknown")&&unknownMask[i],
     protect=(mode==="both"||mode==="protection")&&projectedProtection?.[i],
     uncertain=(mode==="both"||mode==="uncertainty")&&projectedUncertainty?.[i];
@@ -39,7 +47,17 @@ if(root){
   }
   c.width=meta.width;c.height=meta.height;c.getContext("2d").putImageData(new ImageData(data,meta.width,meta.height),0,0);c.hidden=false;
  }
- function repaint(){paint(canvases[0],baseline);paint(canvases[1],latest);}
+ function repaint(){
+  paint(canvases[0],baseline);paint(canvases[1],latest);
+  legend.hidden=overlays.value!=="causes"||!latest;
+  if(legend.hidden)return;
+  const {all,projectedProtection:p}=summarizeRisk(latest);
+  const count=k=>p?all[k]+" ("+p[k]+")":String(all[k]);
+  legend.textContent="Камера · пиксели"+(p?" (из них с защитой)":"")+
+   " · янтарный — низкое покрытие "+count("coverageOnly")+
+   " · голубой — перепад глубины "+count("depthEdgeOnly")+
+   " · розовый — оба признака "+count("both");
+ }
  function renderSoon(){if(!worker||!baseline)return;if(busy){pending=true;return;}busy=true;receipt.disabled=true;worker.postMessage({type:"render",session,id:++id,pose:pose()});}
  function start(){
   if(!context)return;const source=file("spatial-source"),scene=file("spatial-scene"),mask=file("spatial-mask"),manifest=file("spatial-mask-meta"),uncertainty=file("spatial-uncertainty"),masterReceipt=file("spatial-master-receipt");

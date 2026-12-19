@@ -327,3 +327,21 @@ Rebuilt six Gaussian scenes using the pinned SHA-checked Apache-2.0 Depth Anythi
 | DSC03835 | 29877 | 0 | 3234 | 4010 | 26570 |
 
 Counts are source-sample unions across both grids. Native ownership loss includes frame exit and depth collisions. It does not measure physical occlusion. Visual inspection of nine 384-wide renders shows gaps and fragmentation along roof signs, sky and foreground objects even at mild orbit. No hole filling. Next isolate projected coverage from depth discontinuities at roof edges, retaining all uncertainty flags. Full semantic coverage, approved master, DSC09818, handoff and deployment remain open. **2/8, HOLD.**
+
+## Iteration 24 — 2026-12-19 · projected coverage and depth-edge separation
+
+[PR #144](https://github.com/mkontrakevich/4K_Upscaler/pull/144) · [#145](https://github.com/mkontrakevich/4K_Upscaler/issues/145) · [baseline 99047df](https://github.com/mkontrakevich/4K_Upscaler/commit/99047dff638671f3817306db1ea0f50f9e6d8db6) passed all three workflows. Existing production health returned ok (pid1-tini-r11b). **2/8 (25%), HOLD.**
+
+Added the local “Причины риска” overlay, worker transfer, CLI byte map and receipt digest with disjoint counts for the camera view and the projected protection subset. Bit 1 means alpha below 0.85 before byte rounding, bit 2 means depth-edge weight above 0.05. Receipt rejects missing, invalid or union-inconsistent flags. Neither signal proves physical occlusion. Every pixel remains unverified.
+
+Rebuilt six pinned-model Gaussian scenes locally after workspace cleanup using the three original WebPs, restored guide data and reconstructed iteration 22–23 patches. Display TIFF test fixtures only. Foreground totals 31877/27099/29877 and exact round-trip base64 lengths 9396/7452/6868 matched prior runs. Replayed identity, mild and composite at 192 and 384 via the review worker in Node. Compared all 18 renders against the baseline renderer on identical input. RGBA, unknown, unverified, protection and uncertainty were byte-identical (90 comparisons). 25 local Node tests passed. Browser CI now checks overlay selection, counts and digest.
+
+Composite pose at 384×256, destination pixels with a projected protected contribution, disjoint groups:
+
+| Frame | Unflagged, unverified | Low coverage only | Depth edge only | Both |
+|---|---:|---:|---:|---:|
+| DSC03826 | 2188 | 123 | 1276 | 946 |
+| DSC03800 | 2154 | 98 | 1227 | 344 |
+| DSC03835 | 761 | 52 | 2987 | 1290 |
+
+Depth-edge contribution occurs in 8070/8343 flagged protected destinations (96.7%). Missing projections have no protected contribution and are excluded from this statistic. It cannot replace native ownership or contour checks. Visual inspection confirms roof and foreground tearing. Next compare depth support on both sides of roof silhouettes, keeping unknown geometry blocked. No external photo transfers, paid calls, handoff or deployment. Current approved-master regression, full semantic verification, DSC09818 and production gates remain open.

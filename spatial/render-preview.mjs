@@ -14,7 +14,7 @@ if(protection){
  params.sourceProtection={sourceSha:protection.sourceSha,width:protection.width,height:protection.height,pixels:new Uint8Array(mask)};
 }
 const result=renderGaussianScene(scene,params);
-const {rgba,unknownMask,unverifiedMask,projectedProtection,...meta}=result;
-for(const [suffix,buf] of [['rgba',rgba],['unknown',unknownMask],['unverified',unverifiedMask]])writeFileSync(prefix+'.'+suffix,buf,{flag:'wx'});
+const {rgba,unknownMask,riskCause,unverifiedMask,projectedProtection,...meta}=result;
+for(const [suffix,buf] of [['rgba',rgba],['unknown',unknownMask],['risk-cause',riskCause],['unverified',unverifiedMask]])writeFileSync(prefix+'.'+suffix,buf,{flag:'wx'});
 if(projectedProtection)writeFileSync(prefix+'.protected',projectedProtection,{flag:'wx'});
 writeFileSync(prefix+'.json',JSON.stringify({...meta,protectionMaskSha,sceneSha:createHash('sha256').update(bytes).digest('hex'),splats:scene.splats.length,elapsedMs:Math.round(performance.now()-start)},null,2),{flag:'wx'});

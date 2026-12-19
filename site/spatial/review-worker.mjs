@@ -6,10 +6,10 @@ function render(state,pose){
  return renderGaussianScene(state.scene,{yaw,pitch,roll,pivot,translation,shift,focalScale,sourceProtection:state.protection,sourceUncertainty:state.uncertainty});
 }
 function emit(type,id,r,state,requestedPose){
- const {rgba,unknownMask,unverifiedMask,projectedProtection,projectedUncertainty,...meta}=r;
- const transfer=[rgba.buffer,unknownMask.buffer,unverifiedMask.buffer,...(projectedProtection?[projectedProtection.buffer]:[]),...(projectedUncertainty?[projectedUncertainty.buffer]:[])];
+ const {rgba,unknownMask,riskCause,unverifiedMask,projectedProtection,projectedUncertainty,...meta}=r;
+ const transfer=[rgba.buffer,unknownMask.buffer,riskCause.buffer,unverifiedMask.buffer,...(projectedProtection?[projectedProtection.buffer]:[]),...(projectedUncertainty?[projectedUncertainty.buffer]:[])];
  const {session,binding,sceneSha,protectionSha,uncertaintySha,masterMaskReceiptSha,uncertaintyKind,reviewContextKey}=state;
- self.postMessage({type,id,session,rgba,unknownMask,unverifiedMask,projectedProtection,projectedUncertainty,meta,
+ self.postMessage({type,id,session,rgba,unknownMask,riskCause,unverifiedMask,projectedProtection,projectedUncertainty,meta,
   binding,sceneSha,protectionSha,uncertaintySha,masterMaskReceiptSha,uncertaintyKind,reviewContextKey,requestedPose,splatCount:state.scene.splats.length},transfer);
 }
 self.onmessage=async({data:d})=>{

@@ -70,3 +70,13 @@ test('native framing uses source depth and orbit center for parallax',()=>{
  assert.equal(probe(4,[0,0,1]).inFrame,1);
  assert.equal(probe(.25,[0,0,1]).outside,1);
 });
+test('coverage and depth flags stay independent before byte alpha rounding',()=>{
+ const center=10*31+15;
+ for(const [opacity,edge,expected] of [[1,false,0],[.8499,false,1],[1,true,2],[.6,true,3],[.049,true,1]]){
+  const r=renderGaussianScene(scene([{...s(0,1,[1,2,3],edge),opacity}]));
+  assert.equal(r.riskCause[center],expected);
+  assert.equal(r.riskCause[0],1);
+  assert.ok(r.unknownMask.every((v,i)=>v===(r.riskCause[i]?255:0)));
+  assert.ok(r.unverifiedMask.every(v=>v===255));
+ }
+});
