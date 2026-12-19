@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from spatial.reconstruct import scene_from_depth
-from spatial.source_raster import read_bytes, review_preview, review_raster
+from spatial.source_raster import read_bytes, preview_information, require_informative_preview, review_preview, review_raster
 
 class SceneTests(unittest.TestCase):
     def build(self, d):
@@ -51,6 +51,15 @@ class SceneTests(unittest.TestCase):
             actual,size,_=review_preview(path,96)
             self.assertEqual(size,(320,240))
             self.assertEqual(actual.tobytes(),expected.tobytes())
+    def test_nearly_black_display_codes_fail_closed_without_auto_exposure(self):
+        low=Image.fromarray(np.zeros((64,96,3),dtype=np.uint8))
+        evidence=preview_information(low)
+        self.assertEqual(evidence,{'blackFraction':1.0,'p50':0.0,'p99':0.0})
+        with self.assertRaisesRegex(ValueError,'RECON_PREVIEW_INFORMATION_HOLD'):
+            require_informative_preview(low)
+        visible=Image.fromarray(np.full((64,96,3),(17,31,47),dtype=np.uint8))
+        self.assertEqual(require_informative_preview(visible)['blackFraction'],0.0)
 
 if __name__=='__main__': unittest.main()
+
 

@@ -14,6 +14,29 @@ MAX_RECON_PIXELS = 48_000_000
 MAX_BYTES = 256 * 1024 * 1024
 CONVERT_BLOCK = 262_144
 
+def preview_information(image):
+    """Return bounded display-code evidence used by the depth preflight.
+
+    This is deliberately not auto exposure. A nearly black diagnostic raster
+    cannot be promoted into a reconstructed scene without an explicit,
+    source-bound display transform.
+    """
+    pixels=np.asarray(image,dtype=np.uint8)
+    if pixels.ndim != 3 or pixels.shape[2] != 3 or not pixels.size:
+        raise ValueError("RECON_PREVIEW_INFORMATION_HOLD")
+    peak=pixels.max(axis=2)
+    return {
+        'blackFraction': float(np.count_nonzero(peak == 0) / peak.size),
+        'p50': float(np.percentile(peak,50)),
+        'p99': float(np.percentile(peak,99)),
+    }
+
+def require_informative_preview(image):
+    evidence=preview_information(image)
+    if evidence['blackFraction'] >= .5 and evidence['p50'] == 0 and evidence['p99'] <= 16:
+        raise ValueError("RECON_PREVIEW_INFORMATION_HOLD")
+    return evidence
+
 def read_bytes(path):
     path = Path(path)
     if not 1 <= path.stat().st_size <= MAX_BYTES:
@@ -105,5 +128,7 @@ def review_preview(path, max_side):
     if max(sw/sh,sh/sw)>4:
         raise ValueError("SOURCE_ASPECT_HOLD")
     image.thumbnail((max_side,max_side),Image.Resampling.LANCZOS)
+    require_informative_preview(image)
     return image,(sw,sh),file_sha(path)
+
 
