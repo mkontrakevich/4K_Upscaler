@@ -103,7 +103,10 @@ def diagnose(master,scene,context,manifest,transport,mask,risk,mask_receipt,pose
         sceneSha=receipt['sceneSha'],sourceProtectionSha=receipt['sourceProtectionSha'],
         sourceUncertaintySha=receipt['sourceUncertaintySha'],
         spatialReceiptSha=receipt['spatialReceiptSha'],nativeBufferSha=receipt['bufferSha'],
-        requestedPose=pr['requestedPose'],width=w,height=h,fateSha=sha(fate.tobytes()),
+        requestedPose=pr['requestedPose'],width=w,height=h,gridSize=[depth.shape[1],depth.shape[0]],
+        nativeSourceIntrinsics=lift_intrinsics(k,depth.shape[1],depth.shape[0],w,h),
+        nativeTargetIntrinsics=lift_intrinsics(pose_math(pr['requestedPose'],k)[2],depth.shape[1],depth.shape[0],w,h),
+        fateSha=sha(fate.tobytes()),
         fateEncoding=dict(enumerate(FATES)),counts=stats,unverifiedPixels=w*h,
         limitation='Integer sample ownership with coarse inferred depth. Collision is not proof of physical occlusion. No-local-risk is not verified. All geometry remains unverified.')
 

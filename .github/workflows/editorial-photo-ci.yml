@@ -72,6 +72,7 @@ on:
       - 'tests/spatial-master-mask-direct.py'
       - 'tests/spatial-native-pose-audit.py'
       - 'tests/spatial-pose-loss.py'
+      - 'tests/spatial-pose-multiscale.py'
       - 'tests/spatial-tiled-pose-audit.py'
       - 'tests/studio-primary-route.test.mjs'
       - 'site/unified-workflow.js'
@@ -98,7 +99,7 @@ jobs:
           node --test tests/gaussian-camera.test.mjs tests/gaussian-renderer.test.mjs tests/studio-primary-route.test.mjs tests/text-mask-transport.test.mjs tests/spatial-review-contract.test.mjs
           node --check site/spatial/review-panel.mjs
           node --check site/spatial/review-worker.mjs
-          python -m py_compile spatial/reconstruct.py spatial/sign_mask.py spatial/source_raster.py spatial/master_mask_replay.py spatial/master_mask_direct.py spatial/native_pose_audit.py spatial/tiled_pose_audit.py spatial/sign_witness_audit.py spatial/sign_contour_patch.py spatial/manual_geometry_review.py spatial/geometry_edge_track.py spatial/pose_loss_diagnostic.py
+          python -m py_compile spatial/reconstruct.py spatial/sign_mask.py spatial/source_raster.py spatial/master_mask_replay.py spatial/master_mask_direct.py spatial/native_pose_audit.py spatial/tiled_pose_audit.py spatial/sign_witness_audit.py spatial/sign_contour_patch.py spatial/manual_geometry_review.py spatial/geometry_edge_track.py spatial/pose_loss_diagnostic.py spatial/pose_multiscale_review.py
           node --check src/worker.js
           node --check src/editorial_photo.js
           node --check src/editorial_jobs.js
@@ -173,6 +174,7 @@ jobs:
           python tests/spatial-master-mask-direct.py
           python tests/spatial-native-pose-audit.py
           python tests/spatial-pose-loss.py
+          python tests/spatial-pose-multiscale.py
           python tests/spatial-tiled-pose-audit.py
           python tests/text-mask-transport.py
           python tests/editorial-raster-tech.py
