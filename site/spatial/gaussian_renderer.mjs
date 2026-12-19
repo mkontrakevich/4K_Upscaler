@@ -27,6 +27,9 @@ export function renderGaussianScene(scene,{yaw=0,pitch=0,roll=0,pivot=[0,0,0],tr
     return grid;
   }
   const protectionGrid=poolNative(sourceProtection,'PROTECTION'),uncertaintyGrid=poolNative(sourceUncertainty,'UNCERTAINTY');
+  // Keep the source depth even when the posed splat is culled. A visible
+  // Gaussian tail cannot prove that a native stroke center stayed in frame.
+  const depths=protectionGrid?new Float64Array(scene.width*scene.height):null;
   const items=[];
   for(const g of scene.splats){
     if(!Array.isArray(g.rgb)||g.rgb.length!==3||!g.rgb.every(x=>Number.isInteger(x)&&x>=0&&x<=255)||!Number.isFinite(g.opacity)||g.opacity<=0||g.opacity>1||typeof g.depthEdge!=='boolean')throw Error('INVALID_SPLAT_COLOR');
@@ -37,7 +40,12 @@ export function renderGaussianScene(scene,{yaw=0,pitch=0,roll=0,pivot=[0,0,0],tr
       const idx=xy[1]*scene.width+xy[0];
       protectedSample=!!protectionGrid?.[idx];uncertainSample=!!uncertaintyGrid?.[idx];
     }
-    const p=projectGaussian(g,pose,k,{minVariance:.04}); if(p)items.push({g,protectedSample,uncertainSample,...p});
+    const p=projectGaussian(g,pose,k,{minVariance:.04});
+    if(protectedSample){
+      const i=g.sourcePixel[1]*scene.width+g.sourcePixel[0];
+      depths[i]=depths[i]===0&&g.mean[2]>0?g.mean[2]:NaN;
+    }
+    if(p)items.push({g,protectedSample,uncertainSample,...p});
   }
   items.sort((a,b)=>a.depth-b.depth);
   const n=width*height,alpha=new Float32Array(n),color=new Float32Array(n*3),risk=new Float32Array(n),protectedWeight=protectionGrid?new Float32Array(n):null,uncertainWeight=uncertaintyGrid?new Float32Array(n):null;
@@ -70,5 +78,29 @@ export function renderGaussianScene(scene,{yaw=0,pitch=0,roll=0,pivot=[0,0,0],tr
     // geometric disocclusion or clear unknown/unverified pixels based on it.
     if(projectedUncertainty&&uncertainWeight[i]>.001)projectedUncertainty[i]=255;
   }
-  return {width,height,rgba,unknownMask,unverifiedMask,unseenFraction:unknown/n,projectedProtection,projectedUncertainty,protectionStatus:projectedProtection?"REVIEW_ONLY_UNVERIFIED":null,status:'REVIEW_ONLY',sourceSha:scene.sourceSha,pose,intrinsics:k};
+  return {nativeFraming:depths?measureFraming(sourceProtection,depths,scene,pose,k,width,height):null,width,height,rgba,unknownMask,unverifiedMask,unseenFraction:unknown/n,projectedProtection,projectedUncertainty,protectionStatus:projectedProtection?"REVIEW_ONLY_UNVERIFIED":null,status:'REVIEW_ONLY',sourceSha:scene.sourceSha,pose,intrinsics:k};
+}
+
+// Same pixel-center rays and near plane as native_projection. Only bounds
+// are measured here. No visibility, occlusion or contour acceptance.
+function measureFraming({pixels,width:w,height:h},depths,scene,{rotation:r,center:c},k,width,height){
+  const src=scene.intrinsics;
+  const counts={total:0,outside:0,behind:0,unresolved:0,inFrame:0};
+  for(let i=0;i<pixels.length;i++){
+    if(!pixels[i])continue;
+    counts.total++;
+    const x=(2*(i%w)+1)*scene.width/(2*w),y=(2*Math.floor(i/w)+1)*scene.height/(2*h);
+    const z=depths[Math.floor(y)*scene.width+Math.floor(x)];
+    if(!(z>0)){counts.unresolved++;continue;}
+    const X=(x-.5-src.cx)*z/src.fx-c[0],Y=(y-.5-src.cy)*z/src.fy-c[1],Z=z-c[2];
+    const d=X*r[0][2]+Y*r[1][2]+Z*r[2][2];
+    if(!Number.isFinite(d)){counts.unresolved++;continue;}
+    if(d<=1e-4){counts.behind++;continue;}
+    const u=k.fx*(X*r[0][0]+Y*r[1][0]+Z*r[2][0])/d+k.cx;
+    const v=k.fy*(X*r[0][1]+Y*r[1][1]+Z*r[2][1])/d+k.cy;
+    if(!Number.isFinite(u)||!Number.isFinite(v))counts.unresolved++;
+    else if(u<-.5||u>=width-.5||v<-.5||v>=height-.5)counts.outside++;
+    else counts.inFrame++;
+  }
+  return counts;
 }

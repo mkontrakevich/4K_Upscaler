@@ -110,6 +110,9 @@ def run(files,browser_executable,private_screenshot=None,real=False,master_bundl
                     assert result["bufferSha"]["projectedUncertainty"]
                 return result
             identity_receipt=receipt()
+            framing=page.locator("#spatial-meta")
+            expect(framing).to_contain_text(f"Защищённые точки ({mask.read_bytes().count(255)}): за кадром 0")
+            expect(framing).to_contain_text("Перекрытия не проверены")
             # Actual canvas changes, not merely labels or slider values.
             def motion(field,value):
                 last=frame()

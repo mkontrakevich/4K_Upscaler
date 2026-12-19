@@ -279,3 +279,13 @@ Exact sample provenance ≠ accurate geometry or complete protection. Lost lette
 The browser renderer mapped native samples by their top-left corners. Native ownership uses pixel centers. Both protection and uncertainty now use the same integer center mapping as native_projection. A regression test covers nonintegral grid ratios, boundary samples and rejection of the old adjacent cell. RGB composition and approval logic are unchanged.
 
 Three earlier source-grid mask pairs were checked on two grid sizes with a synthetic one-point-per-cell renderer probe. All twelve grid comparisons matched the independent native mapping exactly. This isolates pooling only. It does not certify physical depth, final glyph contours or visibility. Local checks passed (24 Node, 19 Python). Review only, 2/8 milestones.
+
+## Iteration 21 — 2026-12-19 · native framing in interactive review
+
+[PR #144](https://github.com/mkontrakevich/4K_Upscaler/pull/144) · [#145](https://github.com/mkontrakevich/4K_Upscaler/issues/145) · [iterations 19–20 synced](https://github.com/mkontrakevich/4K_Upscaler/commit/5e57857aac75a199125d9e433bcfed0705723f33). **2/8 (25%), HOLD.**
+
+The panel now measures native protected centers before splat compositing. Each source ray uses its parent Gaussian depth and the current orbit, translation, rotation, focal scale and shift. Separate counts identify frame exit, near-plane clipping and unresolved samples (including missing or ambiguous depth). No automatic camera correction, contour acceptance, handoff or billing changes.
+
+Local Node replay with three earlier mask fixtures, synthetic varying depths and optical-center rotation only (8°, −3°, 4°, focal scale 1.12, assumed fx=fy=0.85 × source width). Both 192×128 and 384×256 gave identical counts. Identity retained all centers. DSC03826 lost 5,214/31,810 to framing, DSC03800 0/27,086 and DSC03835 0/29,801. A vertical shift equivalent to +106.045 native pixels returned all DSC03826 centers inside bounds. This checks framing only, independent of depth under pure rotation. It does not test occlusion or certify wire exclusion, stars, waves or lettering.
+
+63 Node tests passed (camera, rasterizer, spatial contract, primary route, mask transport, TECH integration). Browser smoke assertions added for native count and scope warning. Local Chromium executable missing behind launcher, CI must confirm. Existing production root returned HTTP 200 before changes. No deployment, private uploads or paid calls. Next: matched reconstructed scene and current contour-reviewed master, independent semantic and visibility checks, DSC09818 and end-to-end gates.

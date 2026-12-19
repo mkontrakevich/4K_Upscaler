@@ -49,3 +49,24 @@ test('noninteger grid ratios assign thin strokes by pixel center on both axes',(
   }
  }
 });
+test('native framing distinguishes two strokes in one splat, missing and ambiguous depth',()=>{
+ const g={...s(0,1,[1,2,3]),sourcePixel:[15,10]},pixels=new Uint8Array(62*42);
+ pixels[20*62+30]=pixels[20*62+31]=pixels[0]=255;
+ const sourceProtection={sourceSha:scene([]).sourceSha,width:62,height:42,pixels};
+ const probe=(splats,options={})=>renderGaussianScene(scene(splats),{sourceProtection,...options}).nativeFraming;
+ assert.deepEqual(probe([g],{shift:[15.25,0]}),{total:3,inFrame:1,outside:1,behind:0,unresolved:1});
+ assert.equal(probe([g],{shift:[-15.25,0]}).inFrame,2);
+ assert.equal(probe([g,g]).unresolved,3);
+ assert.equal(probe([g],{translation:[0,0,1]}).behind,2);
+ assert.equal(probe([g],{width:62,height:42,shift:[30.5,0]}).outside,1);
+});
+test('native framing uses source depth and orbit center for parallax',()=>{
+ const pixels=new Uint8Array(31*21);pixels[325]=255;
+ const sourceProtection={sourceSha:scene([]).sourceSha,width:31,height:21,pixels};
+ const probe=(z,pivot)=>renderGaussianScene(scene([{...s(0,z,[1,2,3]),sourcePixel:[15,10]}]),
+  {sourceProtection,pivot,yaw:45}).nativeFraming;
+ assert.equal(probe(1,[0,0,0]).outside,1);
+ assert.equal(probe(1,[0,0,1]).inFrame,1);
+ assert.equal(probe(4,[0,0,1]).inFrame,1);
+ assert.equal(probe(.25,[0,0,1]).outside,1);
+});

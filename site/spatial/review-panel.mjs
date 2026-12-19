@@ -57,8 +57,10 @@ if(root){
    latest=d;repaint();receipt.disabled=false;
    const kind=binding?.kind==="TECH_MASTER"?"TIFF текущей версии"+(binding.masterApproved?" · утверждён отдельно":" · не утверждён"):"Оригинал · оптика не подтверждена";
    status.textContent=kind+" · REVIEW ONLY · не передаётся в MG4K";
+   const f=d.meta.nativeFraming;
+   const framing=f?` · Защищённые точки (${f.total}): за кадром ${f.outside}, за ближней плоскостью ${f.behind}, без однозначной проекции ${f.unresolved}. Перекрытия не проверены`:"";
    const uncertaintyCount=d.projectedUncertainty?.reduce((a,v)=>a+(v===255),0);
-   q("#spatial-meta").textContent="Геометрический риск: "+(d.meta.unseenFraction*100).toFixed(2)+"%"+
+   q("#spatial-meta").textContent="Геометрический риск: "+(d.meta.unseenFraction*100).toFixed(2)+"%"+framing+
     (uncertaintyCount!==undefined?" · "+(d.uncertaintyKind==="DIRECT_CONTOUR"?"Неопределённость контуров":"Риск переноса / заполнения")+": "+(uncertaintyCount*100/(d.meta.width*d.meta.height)).toFixed(2)+"%":" · карта неопределённости не загружена")+
     " · все пиксели пространственного результата не подтверждены";
    if(pending){pending=false;renderSoon();}
