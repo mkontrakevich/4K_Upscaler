@@ -148,6 +148,20 @@ export async function makeSpatialReceipt(context,binding,frame){
    throw Error("SPATIAL_RECEIPT_POSE_HOLD");
  const causes=summarizeRisk(frame);
  const depths=m.depthSensitivity;
+ const ownership=m.nativeOwnership,framing=m.nativeFraming;
+ if(frame.protectionSha){
+  const valid=v=>Number.isSafeInteger(v)&&v>=0;
+  const parts=["outside","behind","unresolved","inFrame"].map(key=>framing?.[key]);
+  if(!parts.every(valid)||!valid(framing?.total)||parts.reduce((a,b)=>a+b,0)!==framing.total)
+   throw Error("SPATIAL_FRAMING_HOLD");
+  if(ownership?.status==="REVIEW_ONLY_UNVERIFIED"){
+   const {retained,contested,collisionLoss}=ownership;
+   if(![retained,contested,collisionLoss].every(valid)||contested>retained||
+       retained+collisionLoss!==framing.inFrame||framing.unresolved!==0)
+    throw Error("SPATIAL_OWNERSHIP_HOLD");
+  }else if(!["SIZE_HOLD","DEPTH_HOLD","FRAMING_HOLD"].includes(ownership?.status)||
+           Object.keys(ownership).length!==1)throw Error("SPATIAL_OWNERSHIP_HOLD");
+ }else if(ownership!=null||framing!=null)throw Error("SPATIAL_OWNERSHIP_HOLD");
  if(frame.protectionSha){
   const values=["noJump","underOne","oneOrMore","unresolved"].map(k=>depths?.[k]);
   if(!values.every(v=>Number.isSafeInteger(v)&&v>=0)||values.reduce((a,b)=>a+b,0)!==m.nativeFraming?.total)
@@ -167,6 +181,7 @@ export async function makeSpatialReceipt(context,binding,frame){
   sourceUncertaintySha:frame.uncertaintySha,masterMaskReceiptSha:frame.masterMaskReceiptSha,
   uncertaintyKind:frame.uncertaintyKind,contextMasterApproved:binding.masterApproved===true,
   width:m.width,height:m.height,requestedPose:p,cameraPose:m.pose,intrinsics:m.intrinsics,
+  nativeFraming:framing,nativeOwnership:ownership??null,
   riskBreakdown:causes,nativeDepthSensitivity:depths,
   pixelCounts:{total:n,unknown,unverified:n,projectedProtection:frame.projectedProtection?protection:null,protectionRiskOverlap:frame.projectedProtection?overlap:null,
    projectedUncertainty:frame.projectedUncertainty?contour:null,uncertaintyProtectionOverlap:frame.projectedUncertainty?contourProtection:null,

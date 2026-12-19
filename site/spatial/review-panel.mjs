@@ -88,12 +88,16 @@ if(root){
    status.textContent=kind+" · REVIEW ONLY · не передаётся в MG4K";
    const f=d.meta.nativeFraming;
    const framing=f?` · Защищённые точки (${f.total}): за кадром ${f.outside}, за ближней плоскостью ${f.behind}, без однозначной проекции ${f.unresolved}. Перекрытия не проверены`:"";
+   const owners=d.meta.nativeOwnership;
+   const overlap=!owners?"":owners.status==="REVIEW_ONLY_UNVERIFIED"
+    ?` · При совпадении проекций потеряно ${owners.collisionLoss} из ${f.inFrame} точек в кадре. Из ${owners.retained} сохранённых у ${owners.contested} есть конкурирующие проекции`
+    :` · Расчёт совпадений недоступен (${owners.status})`;
    const dZ=d.meta.depthSensitivity;
    const sensitivity=dZ?` · На перепадах глубины смещение ≥1 пикселя исходника возможно для ${dZ.oneOrMore} из ${dZ.underOne+dZ.oneOrMore} точек. Без оценки: ${dZ.unresolved}`:"";
    const suggestion=d.meta.framingShift;
    const hint=suggestion?` · Чтобы вместить защищённые точки, задайте сдвиг центра X = ${suggestion[0]}, Y = ${suggestion[1]} px`:"";
    const uncertaintyCount=d.projectedUncertainty?.reduce((a,v)=>a+(v===255),0);
-   q("#spatial-meta").textContent="Геометрический риск: "+(d.meta.unseenFraction*100).toFixed(2)+"%"+framing+sensitivity+hint+
+   q("#spatial-meta").textContent="Геометрический риск: "+(d.meta.unseenFraction*100).toFixed(2)+"%"+framing+overlap+sensitivity+hint+
     (uncertaintyCount!==undefined?" · "+(d.uncertaintyKind==="DIRECT_CONTOUR"?"Неопределённость контуров":"Риск переноса / заполнения")+": "+(uncertaintyCount*100/(d.meta.width*d.meta.height)).toFixed(2)+"%":" · карта неопределённости не загружена")+
     " · все пиксели пространственного результата не подтверждены";
    if(pending){pending=false;renderSoon();}

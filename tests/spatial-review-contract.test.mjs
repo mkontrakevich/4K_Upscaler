@@ -119,6 +119,11 @@ test('actual worker requires complete revision-bound TIFF bundle, projects indep
   assert.equal(receipt.sourceUncertaintySha,uncertaintySha);assert.equal(receipt.masterMaskReceiptSha,loaded.masterMaskReceiptSha);
   assert.match(receipt.bufferSha.riskCause,/^[a-f0-9]{64}$/);
   assert.equal(Object.values(receipt.nativeDepthSensitivity).reduce((x,y)=>x+y),2);
+  assert.deepEqual(receipt.nativeOwnership,rendered.meta.nativeOwnership);
+  for(const nativeOwnership of [null,{status:'SIZE_HOLD',collisionLoss:0},
+    {...receipt.nativeOwnership,collisionLoss:42},{...receipt.nativeOwnership,contested:99}]){
+    await assert.rejects(makeSpatialReceipt(ctx,loaded.binding,{...rendered,meta:{...rendered.meta,nativeOwnership}}),/OWNERSHIP_HOLD/);
+  }
   const tampered={...rendered,meta:{...rendered.meta,depthSensitivity:{...rendered.meta.depthSensitivity,unresolved:999}}};
   await assert.rejects(makeSpatialReceipt(ctx,loaded.binding,tampered),/DEPTH_COUNTS_HOLD/);
   const group=receipt.riskBreakdown.projectedProtection;

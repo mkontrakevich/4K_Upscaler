@@ -361,3 +361,21 @@ Replayed six local scenes from iteration 24 through the review worker at identit
 | DSC03835 | 17533 | 30.86 / 41.29 | 4329 → 3599 | 0 → 0 |
 
 All jump rays moved by ≥1 px between depth hypotheses with the composite orbit. None did so from the optical center. This is a geometric sensitivity test, not a physical error estimate. Visual comparisons show less tearing but different framing. On DSC03826 replaying the suggested absolute shifts at 384 (6,21 centered or 6,18 orbit) and 192 (3,11 or 3,10) placed all 31,877 protected centers in bounds. No visibility or full semantic guarantee. 35 Node tests passed locally. Browser CI extended for control state and receipt checks. No external photo uploads, paid requests, handoff or deployment. Next verify actual ownership and crop tradeoffs after reframing, retain all existing manual approval and QA gates.
+
+## Iteration 26 — 2026-12-19 · native ownership in camera review
+
+[PR #144](https://github.com/mkontrakevich/4K_Upscaler/pull/144) · [#145](https://github.com/mkontrakevich/4K_Upscaler/issues/145) · [baseline 0ccbcd7](https://github.com/mkontrakevich/4K_Upscaler/commit/0ccbcd7c83512d2609a6ea270b12dad7b963ce57) passed three workflows. Existing production health ok, pid1-tini-r11b. **2/8, 25%, HOLD.**
+
+Camera review now projects all native samples, including unprotected competitors, with the current Gaussian depths and camera pose. The worker keeps the closest depth per native destination, lowest source index on exact ties. The panel and source-bound pose receipt distinguish clipped protected samples, in-frame losses and retained winners sharing a destination. These are integer projection collisions, not evidence of physical occlusion. No mask, colour, billing or approval changes. No automatic pose choice. Above 8 million native pixels this diagnostic explicitly reports SIZE_HOLD with no counts. Incomplete depth or inconsistent framing also produces a hold. Existing offline tiled review remains separate.
+
+Replayed six local scenes at two grids, five poses per scene and four additional reframed cases on DSC03826. All 34 worker results agreed with an independent two-pass NumPy projection on retained, contested and lost counts. All 170 existing RGBA and mask comparisons plus framing counts matched baseline. These are display TIFF fixtures, not approved TECH masters. Composite at 384×256, in-frame protected samples only:
+
+| Frame | Orbit collision loss | Orbit retained, contested subset | Optical center collision loss | Optical center outside |
+|---|---:|---:|---:|---:|
+| DSC03826 | 1266 | 27920, 3847 | 0 | 4099 |
+| DSC03800 | 1621 | 25478, 6692 | 0 | 0 |
+| DSC03835 | 2107 | 27770, 7591 | 0 | 0 |
+
+DSC03826 with the suggested shifts: orbit (6,18) retained 30172 including 4967 contested and lost 1705. Center (6,21) retained all 31877 with zero contested. Both had zero outside. Mild centered rotation still lost 57/105/156 samples respectively, so rotation alone does not assure ownership. Even perfect integer retention cannot clear depth-edge flags, missing contours, unknown pixels or human approval.
+
+Local 39 Node and 44 Python tests passed. Browser CI extended for receipt and UI counts. Next address large-master review and verify protected semantic samples against the actual approved master and current pose. No deployment, private uploads, paid requests or handoff.

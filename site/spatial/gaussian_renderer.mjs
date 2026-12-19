@@ -160,5 +160,51 @@ function measureFraming({pixels,width:w,height:h},depths,scene,{rotation:r,cente
     const sx=fit(minU,maxU,width,shift[0]),sy=fit(minV,maxV,height,shift[1]);
     if(sx!==null&&sy!==null)framingShift=[sx,sy];
   }
-  return {nativeFraming:counts,depthSensitivity:sensitivity,framingShift};
+  const nativeOwnership=measureOwnership(pixels,w,h,depths,scene,r,c,k,width,height,counts);
+  return {nativeFraming:counts,depthSensitivity:sensitivity,framingShift,nativeOwnership};
+}
+
+// Independent integer sample ownership, not Gaussian alpha compositing.
+// Project ALL sources so even unprotected surfaces can displace sign samples.
+// Limit mirrors native_pose_audit. No downsampling or optimistic fallback.
+function measureOwnership(mask,w,h,depths,scene,r,c,k,width,height,framing){
+  const n=w*h;
+  if(n>8_000_000)return {status:"SIZE_HOLD"};
+  if(!depths.every(z=>Number.isFinite(z)&&z>0))return {status:"DEPTH_HOLD"};
+  const gw=scene.width,gh=scene.height;
+  const lift=(a,sx,sy)=>({fx:a.fx*sx,fy:a.fy*sy,cx:(a.cx+.5)*sx-.5,cy:(a.cy+.5)*sy-.5});
+  const src=lift(scene.intrinsics,w/gw,h/gh),dst=lift(k,w/width,h/height);
+  const nearest=new Float64Array(n),flags=new Uint8Array(n);
+  const col=new Uint32Array(w);
+  for(let x=0;x<w;x++)col[x]=Math.floor((2*x+1)*gw/(2*w));
+  let projected=0;
+  for(let y=0;y<h;y++){
+    const row=Math.floor((2*y+1)*gh/(2*h))*gw;
+    for(let x=0;x<w;x++){
+      const z=depths[row+col[x]];
+      const X=(x-src.cx)*z/src.fx-c[0],Y=(y-src.cy)*z/src.fy-c[1],Z=z-c[2];
+      const d=X*r[0][2]+Y*r[1][2]+Z*r[2][2];
+      if(!Number.isFinite(d))return {status:"DEPTH_HOLD"};
+      if(d<=1e-4)continue;
+      const u=dst.fx*(X*r[0][0]+Y*r[1][0]+Z*r[2][0])/d+dst.cx;
+      const v=dst.fy*(X*r[0][1]+Y*r[1][1]+Z*r[2][1])/d+dst.cy;
+      if(!Number.isFinite(u)||!Number.isFinite(v))return {status:"DEPTH_HOLD"};
+      if(u<-.5||u>=w-.5||v<-.5||v>=h-.5)continue;
+      const j=Math.floor(v+.5)*w+Math.floor(u+.5),protectedBit=mask[y*w+x]===255?1:0;
+      projected+=protectedBit;
+      // Bit 0 marks a protected winner, bit 1 multiple contributors.
+      // Source scan order preserves lowest native index on exact depth ties.
+      if(nearest[j]===0||d<nearest[j]){
+        flags[j]=(nearest[j]===0?0:2)|protectedBit;
+        nearest[j]=d;
+      }else flags[j]|=2;
+    }
+  }
+  if(projected!==framing.inFrame)return {status:"FRAMING_HOLD"};
+  let retained=0,contested=0;
+  for(let j=0;j<n;j++){
+    retained+=flags[j]&1;
+    if(flags[j]===3)contested++;
+  }
+  return {status:"REVIEW_ONLY_UNVERIFIED",retained,contested,collisionLoss:projected-retained};
 }

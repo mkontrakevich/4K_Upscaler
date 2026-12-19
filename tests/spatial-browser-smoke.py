@@ -114,7 +114,16 @@ def run(files,browser_executable,private_screenshot=None,real=False,master_bundl
                     assert result["bufferSha"]["projectedUncertainty"]
                 return result
             identity_receipt=receipt()
+            owners=identity_receipt["nativeOwnership"]
             framing=page.locator("#spatial-meta")
+            if mask.stat().st_size>8_000_000:
+                assert owners=={"status":"SIZE_HOLD"}
+                expect(framing).to_contain_text("SIZE_HOLD")
+            else:
+                assert owners["status"]=="REVIEW_ONLY_UNVERIFIED"
+                assert owners["retained"]==mask.read_bytes().count(255)
+                assert owners["collisionLoss"]==owners["contested"]==0
+                expect(framing).to_contain_text("При совпадении проекций потеряно 0")
             expect(framing).to_contain_text(f"Защищённые точки ({mask.read_bytes().count(255)}): за кадром 0")
             expect(framing).to_contain_text("Перекрытия не проверены")
             page.locator("#spatial-overlay").select_option("causes")
@@ -132,6 +141,11 @@ def run(files,browser_executable,private_screenshot=None,real=False,master_bundl
                 motion(field,value)
             assert frame("spatial-identity")==first
             pose_receipt=receipt()
+            owners=pose_receipt["nativeOwnership"]
+            if mask.stat().st_size>8_000_000:
+                assert owners=={"status":"SIZE_HOLD"}
+            else:
+                assert owners["retained"]+owners["collisionLoss"]==pose_receipt["nativeFraming"]["inFrame"]
             assert pose_receipt["requestedPose"]==dict(yaw=8,pitch=-3,roll=4,pivot=[0,0,2],translation=[.05,.05,.05],shift=[3,2],focalScale=1.12)
             assert pose_receipt["bufferSha"]["rgba"]!=identity_receipt["bufferSha"]["rgba"]
             assert pose_receipt["bufferSha"]["projectedProtection"]!=identity_receipt["bufferSha"]["projectedProtection"]

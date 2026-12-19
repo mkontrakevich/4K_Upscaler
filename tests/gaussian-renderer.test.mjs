@@ -116,3 +116,40 @@ test('framing hint uses absolute slider coordinates and withholds infeasible fit
  pixels[0]=255;
  assert.equal(probe({shift:[25,0]}).framingShift,null);
 });
+function ownershipProbe(mask,options={},depth=[1,1,1,1],reverse=false){
+ const sc={...scene([]),width:2,height:2,intrinsics:{fx:1,fy:1,cx:0,cy:0}};
+ sc.splats=depth.flatMap((z,i)=>z?[{...s(0,z,[50,50,50]),sourcePixel:[i%2,i>>1],mean:[(i%2)*z,(i>>1)*z,z]}]:[]);
+ if(reverse)sc.splats.reverse();
+ const sourceProtection={sourceSha:sc.sourceSha,width:2,height:2,pixels:Uint8Array.from(mask)};
+ return renderGaussianScene(sc,{sourceProtection,...options});
+}
+test('native ownership counts unprotected occluders and contested protected winners',()=>{
+ const pose={translation:[2,0,0],shift:[1,0]},depth=[2,1,2,1];
+ for(const reverse of [false,true]){
+  const far=ownershipProbe([255,0,255,0],pose,depth,reverse);
+  assert.equal(far.nativeFraming.inFrame,2);
+  assert.deepEqual(far.nativeOwnership,{status:'REVIEW_ONLY_UNVERIFIED',retained:0,contested:0,collisionLoss:2});
+  const near=ownershipProbe([0,255,0,255],pose,depth,reverse);
+  assert.deepEqual(near.nativeOwnership,{status:'REVIEW_ONLY_UNVERIFIED',retained:2,contested:2,collisionLoss:0});
+  assert.ok(near.unverifiedMask.every(v=>v===255));
+ }
+});
+test('ties retain lowest source index, while clipped samples count only in framing',()=>{
+ const tie=ownershipProbe([255,255,255,255],{focalScale:.25});
+ assert.deepEqual(tie.nativeOwnership,{status:'REVIEW_ONLY_UNVERIFIED',retained:1,contested:1,collisionLoss:3});
+ assert.equal(ownershipProbe([0,255,0,0],{focalScale:.25}).nativeOwnership.retained,0);
+ const moved=ownershipProbe([255,255,255,255],{shift:[1,0]});
+ assert.equal(moved.nativeFraming.outside,2);
+ assert.equal(moved.nativeOwnership.retained,2);
+ assert.equal(moved.nativeOwnership.collisionLoss,0);
+});
+test('missing depth outside the protected mask cannot imply zero losses',()=>{
+ const r=ownershipProbe([255,0,0,0],{},[1,1,1,null]);
+ assert.equal(r.nativeFraming.inFrame,1);
+ assert.deepEqual(r.nativeOwnership,{status:'DEPTH_HOLD'});
+});
+test('large native map reports size hold without a zero-loss claim',()=>{
+ const pixels=new Uint8Array(3500*2400);pixels[0]=255;
+ const sourceProtection={sourceSha:scene([]).sourceSha,width:3500,height:2400,pixels};
+ assert.deepEqual(renderGaussianScene(scene([]),{sourceProtection}).nativeOwnership,{status:'SIZE_HOLD'});
+});
