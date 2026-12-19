@@ -135,6 +135,12 @@ test('actual worker requires complete revision-bound TIFF bundle, projects indep
    assert.equal((await load(changes)).error,error);
    assert.equal((await ask({type:'render',session,pose:initialPose()})).error,'SCENE_NOT_LOADED');
   }
+  const pixelEdit={schema:'mg4k-sign-pixel-edit-proof-v1',status:'REVIEW_ONLY_UNVERIFIED',handoffEligible:false,scope:'EXPLICIT_NATIVE_PIXELS_ONLY',patchSha:a,baseMaskSha:a,baseUncertaintySha:b,points:2,addedForeground:1,removedForeground:0,clearedUncertainty:1};
+  const edited=await load({masterReceipt:json({...proof,explicitPixelEdits:pixelEdit})});
+  assert.equal(edited.type,'loaded');assert.equal(edited.binding.status,'REVIEW_ONLY_UNVERIFIED');
+  for(const forged of [null,{...pixelEdit,points:0},{...pixelEdit,addedForeground:3},{...pixelEdit,baseMaskSha:maskSha},{...pixelEdit,handoffEligible:true}]){
+   assert.equal((await load({masterReceipt:json({...proof,explicitPixelEdits:forged})})).error,'MASTER_MASK_RECEIPT_LINEAGE_HOLD');
+  }
   const badBits=new Blob([Uint8Array.of(1,0,0,0)]);
   assert.equal((await load({uncertainty:badBits,masterReceipt:json({...proof,uncertaintySha:await fileSha256(badBits,4)})})).error,'MASTER_MASK_UNCERTAINTY_BINARY_HOLD');
   const overlap=new Blob([Uint8Array.of(0,255,0,0)]),overlapSha=await fileSha256(overlap,4);

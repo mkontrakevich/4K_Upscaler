@@ -53,6 +53,19 @@ class DirectMaster(unittest.TestCase):
         c['technical_qa']=[]
         with self.assertRaisesRegex(ValueError,'LINEAGE'):direct_mask(a,c,g)
         with self.assertRaisesRegex(ValueError,'CONTEXT'):direct_mask(a,None,g)
+    def test_explicit_native_edits_preserve_unedited_samples_and_transport(self):
+        from spatial.source_raster import native_tiff
+        a,c,g=fixture();m,u,*_=direct_mask(a,c,g);rgb=native_tiff(a)
+        row=lambda id,kind,x,y:dict(id=id,kind=kind,split='EDIT',x=x,y=y,rgb16=rgb[y,x].tolist())
+        g['pixelEdits']=dict(schema='mg4k-sign-pixel-edits-v1',baseMaskSha=sha(m.tobytes()),baseUncertaintySha=sha(u.tobytes()),
+            points=[row('letter','letter',40,51),row('wire','wire',40,31)])
+        out,unc,r,e,q=direct_mask(a,c,g)
+        expected=m.copy();expected[51,40]=255;expected[31,40]=0
+        self.assertTrue(np.array_equal(out,expected))
+        self.assertTrue(np.array_equal(out,transport_raster(e,r,(128,96))))
+        self.assertEqual(q['explicitPixelEdits']['addedForeground'],1)
+        self.assertEqual(q['explicitPixelEdits']['removedForeground'],1)
+        self.assertFalse(q['handoffEligible'])
     def test_reject_unrepresentable_empty_mask(self):
         a,c,g=fixture();g['regions'][0]['include']=[[[1,1],[9,1],[9,9],[1,9]]]
         with self.assertRaisesRegex(ValueError,'TILE_COUNT'):direct_mask(a,c,g)

@@ -19,6 +19,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from spatial.source_raster import read_bytes,native_tiff,is_tiff
 from spatial.reconstruct import MODEL_ID,MODEL_REVISION,MODEL_FILES
 from spatial.sign_mask import transport_raster
+from spatial.sign_witness_audit import valid_edit_proof
 
 MAX_AUDIT_PIXELS=8_000_000  # explicit bounded full-raster audit, never downsample silently
 EMPTY=np.uint32(0xffffffff)
@@ -70,8 +71,9 @@ def validate_bundle(master,scene_raw,context,manifest,transport,mask_raw,risk_ra
         and [mr.get('width'),mr.get('height')]==[w,h]
         and mr.get('foregroundPixels')==int(np.count_nonzero(mask)) and mr.get('uncertainPixels')==int(np.count_nonzero(risk))
         and (not direct or (mr.get('method')=='DIRECT_GUIDED_MASTER_GRID' and mr.get('fullRasterExactReplay') is False
-             and mr.get('guideSha') and is_sha(mr['guideSha']) and mr.get('transportSha')==manifest['transportSha'] and overlap==0))
-        and (not replay or (mr.get('fullRasterExactReplay') is True and is_sha(mr.get('sourceMaskSha')) and is_sha(mr.get('validSha'))
+             and mr.get('guideSha') and is_sha(mr['guideSha']) and mr.get('transportSha')==manifest['transportSha'] and overlap==0
+             and ('explicitPixelEdits' not in mr or valid_edit_proof(mr['explicitPixelEdits'],mask_sha,risk_sha))))
+        and (not replay or ('explicitPixelEdits' not in mr and mr.get('fullRasterExactReplay') is True and is_sha(mr.get('sourceMaskSha')) and is_sha(mr.get('validSha'))
              and mr.get('protectedUncertaintyOverlap')==overlap)),'AUDIT_MASK_RECEIPT_HOLD')
     scene=load_json(scene_raw);pr=load_json(pose_receipt_raw)
     require(pr.get('schema')=='mg4k-spatial-review-receipt-v2' and pr.get('status')=='REVIEW_ONLY_UNVERIFIED'

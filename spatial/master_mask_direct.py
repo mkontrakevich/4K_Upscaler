@@ -11,6 +11,7 @@ from PIL import Image
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from spatial.source_raster import read_bytes, native_tiff, is_tiff
 from spatial.sign_mask import guided_mask, encode_native, transport_raster, write_artifacts
+from spatial.sign_witness_audit import apply_explicit_edits
 
 def sha(b): return hashlib.sha256(b).hexdigest()
 
@@ -44,6 +45,9 @@ def direct_mask(master, context, guide):
     im=Image.fromarray(((a.astype(np.uint32)+128)//257).astype(np.uint8))
     g={**guide,'schema':'mg4k-sign-guide-v1','sourceSha':master_sha}
     mask,uncertain=guided_mask(im,g,master_sha)
+    edit_proof=None
+    if "pixelEdits" in guide:
+        mask,uncertain,edit_proof=apply_explicit_edits(a,mask,uncertain,guide["pixelEdits"])
     regions, encoded=encode_native(mask)
     if not np.array_equal(mask,transport_raster(encoded,regions,(w,h))):
         raise ValueError('DIRECT_MASTER_TRANSPORT_HOLD')
@@ -56,6 +60,7 @@ def direct_mask(master, context, guide):
         'foregroundPixels':int(np.count_nonzero(mask)), 'uncertainPixels':int(np.count_nonzero(uncertain)),
         'fullRasterExactReplay':False,'method':'DIRECT_GUIDED_MASTER_GRID',
         'limitation':'Local candidate using a rounded RGB16 display raster. No proof of original glyph identity, complete segmentation, server attestation or human approval.'}
+    if edit_proof is not None:receipt['explicitPixelEdits']=edit_proof
     return mask,uncertain,regions,encoded,receipt
 
 def main():

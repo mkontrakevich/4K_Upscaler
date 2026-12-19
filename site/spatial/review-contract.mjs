@@ -50,6 +50,15 @@ export function validateProtection(manifest,bytes,actualSha,sourceSha,sourceSize
    bytes.length>50_000_000||!bytes.every(x=>x===0||x===255))throw Error("PROTECTION_LINEAGE_HOLD");
  return {sourceSha,width:manifest.width,height:manifest.height,pixels:bytes};
 }
+// Manual pixel edits are review-only. Check the claimed count/hash contract,
+// never treat the optional local proof as independent authorisation.
+function validPixelEditProof(p,maskSha,riskSha){
+ const n=p?.points,a=p?.addedForeground,r=p?.removedForeground,u=p?.clearedUncertainty;
+ return p?.schema==="mg4k-sign-pixel-edit-proof-v1"&&p.status==="REVIEW_ONLY_UNVERIFIED"&&p.handoffEligible===false&&
+  p.scope==="EXPLICIT_NATIVE_PIXELS_ONLY"&&[p.patchSha,p.baseMaskSha,p.baseUncertaintySha].every(sha)&&
+  [n,a,r,u].every(v=>Number.isSafeInteger(v)&&v>=0)&&n>=1&&n<=4096&&a+r<=n&&u<=n&&
+  (p.baseMaskSha!==maskSha)===(a+r>0)&&(p.baseUncertaintySha!==riskSha)===(u>0);
+}
 // TIFF mask bundles are revision-bound and include an independent risk map.
 // Both producers emit local diagnostic receipts; neither is an approval.
 export function validateMasterProtection(receipt,context,manifest,protection,uncertainty,uncertaintySha,sourceBytes){
@@ -65,8 +74,9 @@ export function validateMasterProtection(receipt,context,manifest,protection,unc
   !sha(uncertaintySha)||receipt.uncertaintySha!==uncertaintySha||
   !(uncertainty instanceof Uint8Array)||uncertainty.length!==w*h||
   (direct&&(receipt.method!=="DIRECT_GUIDED_MASTER_GRID"||receipt.fullRasterExactReplay!==false||
-   !sha(receipt.guideSha)||receipt.transportSha!==manifest.transportSha))||
-  (replay&&(receipt.fullRasterExactReplay!==true||!sha(receipt.sourceMaskSha)||!sha(receipt.validSha))))
+   !sha(receipt.guideSha)||receipt.transportSha!==manifest.transportSha||
+   (Object.hasOwn(receipt,"explicitPixelEdits")&&!validPixelEditProof(receipt.explicitPixelEdits,manifest.maskSha,uncertaintySha))))||
+  (replay&&(Object.hasOwn(receipt,"explicitPixelEdits")||receipt.fullRasterExactReplay!==true||!sha(receipt.sourceMaskSha)||!sha(receipt.validSha))))
   throw Error("MASTER_MASK_RECEIPT_LINEAGE_HOLD");
  let foreground=0,risk=0,overlap=0;
  for(let i=0;i<uncertainty.length;i++){
