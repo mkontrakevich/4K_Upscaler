@@ -23,7 +23,18 @@ if(root){
   input.addEventListener("input",()=>{out.value=input.value;renderSoon()});
  }
  const pose=()=>{const v=n=>Number(inputs[n].input.value);return {yaw:v("yaw"),pitch:v("pitch"),roll:v("roll"),pivot:[0,0,v("pivot")],translation:[v("tx"),v("ty"),v("tz")],shift:[v("sx"),v("sy")],focalScale:v("focal")}};
- function disable(value){for(const {input} of Object.values(inputs))input.disabled=value;q("#spatial-reset").disabled=value;overlays.disabled=value;receipt.disabled=value;}
+ const optical=document.createElement("button");
+ optical.id="spatial-optical-center";optical.className="btn mutebtn";optical.type="button";
+ optical.textContent="Вращать из оптического центра";
+ optical.title="Обнулить орбиту и перенос камеры, сохранить углы, фокус и сдвиг проекции";
+ q("#spatial-reset").after(optical);
+ optical.addEventListener("click",()=>{
+  for(const key of ["pivot","tx","ty","tz"]){
+   inputs[key].input.value="0";inputs[key].out.value="0";
+  }
+  renderSoon();
+ });
+ function disable(value){optical.disabled=value;for(const {input} of Object.values(inputs))input.disabled=value;q("#spatial-reset").disabled=value;overlays.disabled=value;receipt.disabled=value;}
  function resetControls(){for(const {input,out,value} of Object.values(inputs)){input.value=value;out.value=value;}}
  function clearFrames(){legend.hidden=true;legend.textContent="";for(const c of canvases){c.width=1;c.height=1;c.hidden=true;}q("#spatial-meta").textContent="";}
  function stop(){session++;worker?.terminate();worker=null;busy=false;pending=false;baseline=null;latest=null;binding=null;disable(true);load.disabled=!context;clearFrames();resetControls();}
@@ -77,8 +88,12 @@ if(root){
    status.textContent=kind+" · REVIEW ONLY · не передаётся в MG4K";
    const f=d.meta.nativeFraming;
    const framing=f?` · Защищённые точки (${f.total}): за кадром ${f.outside}, за ближней плоскостью ${f.behind}, без однозначной проекции ${f.unresolved}. Перекрытия не проверены`:"";
+   const dZ=d.meta.depthSensitivity;
+   const sensitivity=dZ?` · На перепадах глубины смещение ≥1 пикселя исходника возможно для ${dZ.oneOrMore} из ${dZ.underOne+dZ.oneOrMore} точек. Без оценки: ${dZ.unresolved}`:"";
+   const suggestion=d.meta.framingShift;
+   const hint=suggestion?` · Чтобы вместить защищённые точки, задайте сдвиг центра X = ${suggestion[0]}, Y = ${suggestion[1]} px`:"";
    const uncertaintyCount=d.projectedUncertainty?.reduce((a,v)=>a+(v===255),0);
-   q("#spatial-meta").textContent="Геометрический риск: "+(d.meta.unseenFraction*100).toFixed(2)+"%"+framing+
+   q("#spatial-meta").textContent="Геометрический риск: "+(d.meta.unseenFraction*100).toFixed(2)+"%"+framing+sensitivity+hint+
     (uncertaintyCount!==undefined?" · "+(d.uncertaintyKind==="DIRECT_CONTOUR"?"Неопределённость контуров":"Риск переноса / заполнения")+": "+(uncertaintyCount*100/(d.meta.width*d.meta.height)).toFixed(2)+"%":" · карта неопределённости не загружена")+
     " · все пиксели пространственного результата не подтверждены";
    if(pending){pending=false;renderSoon();}

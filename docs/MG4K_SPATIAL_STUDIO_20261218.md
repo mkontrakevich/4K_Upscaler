@@ -345,3 +345,19 @@ Composite pose at 384×256, destination pixels with a projected protected contri
 | DSC03835 | 761 | 52 | 2987 | 1290 |
 
 Depth-edge contribution occurs in 8070/8343 flagged protected destinations (96.7%). Missing projections have no protected contribution and are excluded from this statistic. It cannot replace native ownership or contour checks. Visual inspection confirms roof and foreground tearing. Next compare depth support on both sides of roof silhouettes, keeping unknown geometry blocked. No external photo transfers, paid calls, handoff or deployment. Current approved-master regression, full semantic verification, DSC09818 and production gates remain open.
+
+## Iteration 25 — 2026-12-19 · depth sensitivity and optical-center comparison
+
+[PR #144](https://github.com/mkontrakevich/4K_Upscaler/pull/144) · [#145](https://github.com/mkontrakevich/4K_Upscaler/issues/145) · [previous Editorial CI](https://github.com/mkontrakevich/4K_Upscaler/actions/runs/50482522077). Baseline 1e653ef passed 3 workflows, existing production health ok (pid1-tini-r11b). **2/8, 25%, HOLD.**
+
+For each protected native ray compare its projected position at the extreme local depths across four-neighbour log-depth jumps exceeding 0.10. Report native-pixel sensitivity separately from unknown coverage, visibility and framing. Missing or duplicate neighbouring depths and near-plane conflicts stay unresolved. The local receipt includes the partition. No depth replacement or contour generation. A manual optical-center button zeros orbit pivot and camera translation, preserving angles, optical shift and focal scale. The full 3D Gaussian rasterizer is used in both modes. Integer shift hints are bounded by the sliders, withheld for unresolved, behind-camera or infeasible cases and never applied automatically.
+
+Replayed six local scenes from iteration 24 through the review worker at identity, mild and composite poses plus both optical-center comparisons. All 30 depth-jump and ≥1 px counts matched independent NumPy projection. At identical poses, RGBA and all four existing mask buffers matched iteration 24 byte-for-byte, as did framing counts. Composite at 384×256, with native displacement measured at 2048×1365:
+
+| Frame | Protected rays at depth jumps | Median / p95 sensitivity (px) | Protected preview risk, orbit → center | Outside frame, orbit → center |
+|---|---:|---:|---:|---:|
+| DSC03826 | 8753 | 42.39 / 85.43 | 2345 → 1371 | 2691 → 4099 |
+| DSC03800 | 6072 | 38.31 / 63.40 | 1669 → 1419 | 0 → 0 |
+| DSC03835 | 17533 | 30.86 / 41.29 | 4329 → 3599 | 0 → 0 |
+
+All jump rays moved by ≥1 px between depth hypotheses with the composite orbit. None did so from the optical center. This is a geometric sensitivity test, not a physical error estimate. Visual comparisons show less tearing but different framing. On DSC03826 replaying the suggested absolute shifts at 384 (6,21 centered or 6,18 orbit) and 192 (3,11 or 3,10) placed all 31,877 protected centers in bounds. No visibility or full semantic guarantee. 35 Node tests passed locally. Browser CI extended for control state and receipt checks. No external photo uploads, paid requests, handoff or deployment. Next verify actual ownership and crop tradeoffs after reframing, retain all existing manual approval and QA gates.

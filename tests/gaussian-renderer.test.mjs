@@ -80,3 +80,39 @@ test('coverage and depth flags stay independent before byte alpha rounding',()=>
   assert.ok(r.unverifiedMask.every(v=>v===255));
  }
 });
+test('same-ray depth sensitivity uses native units and ignores principal point shift',()=>{
+ const pixels=new Uint8Array(62*42);pixels[20*62+30]=255;
+ const sourceProtection={sourceSha:scene([]).sourceSha,width:62,height:42,pixels};
+ const splats=[[15,10,1],[14,10,1],[16,10,2],[15,9,1],[15,11,1]].map(([x,y,z])=>
+  ({...s((x-15)*z/20,z,[30,60,90]),mean:[(x-15)*z/20,(y-10)*z/20,z],sourcePixel:[x,y]}));
+ const probe=(opts={},gs=splats)=>renderGaussianScene(scene(gs),{sourceProtection,...opts}).depthSensitivity;
+ assert.equal(probe({yaw:8,roll:2,shift:[5,0]}).underOne,1);
+ assert.equal(probe({translation:[.06,0,0]}).oneOrMore,1);
+ assert.equal(probe({translation:[.06,0,0],width:62,height:42,shift:[-4,9]}).oneOrMore,1);
+ assert.equal(probe({translation:[.06,0,0],focalScale:.5}).underOne,1);
+ assert.equal(probe({yaw:8,pivot:[0,0,2]}).oneOrMore,1);
+ assert.equal(probe({translation:[0,0,1.1]}).unresolved,1);
+ assert.equal(probe({},splats.slice(0,4)).unresolved,1);
+ assert.equal(probe({},[...splats,splats[2]]).unresolved,1);
+});
+test('depth neighbourhood never wraps between rows',()=>{
+ const pixels=new Uint8Array(31*21);pixels[31]=255;
+ const splats=[[0,1,1],[0,0,1],[0,2,1],[1,1,1],[30,0,3]].map(([x,y,z])=>
+   ({...s(0,z,[1,2,3]),sourcePixel:[x,y]}));
+ const sourceProtection={sourceSha:scene([]).sourceSha,width:31,height:21,pixels};
+ assert.deepEqual(renderGaussianScene(scene(splats),{sourceProtection}).depthSensitivity,
+   {noJump:1,underOne:0,oneOrMore:0,unresolved:0});
+});
+test('framing hint uses absolute slider coordinates and withholds infeasible fits',()=>{
+ const pixels=new Uint8Array(31*21);pixels[325]=255;
+ const sourceProtection={sourceSha:scene([]).sourceSha,width:31,height:21,pixels};
+ const g={...s(0,1,[1,2,3]),sourcePixel:[15,10]};
+ const probe=(opts,gs=[g])=>renderGaussianScene(scene(gs),{sourceProtection,...opts});
+ const r=probe({shift:[25,-19]});
+ assert.deepEqual(r.framingShift,[15,-10]);
+ assert.equal(probe({shift:r.framingShift}).nativeFraming.outside,0);
+ assert.equal(probe({translation:[4,0,0]}).framingShift,null);
+ assert.equal(probe({translation:[0,0,2]}).framingShift,null);
+ pixels[0]=255;
+ assert.equal(probe({shift:[25,0]}).framingShift,null);
+});

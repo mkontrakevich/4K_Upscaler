@@ -118,6 +118,9 @@ test('actual worker requires complete revision-bound TIFF bundle, projects indep
   assert.equal(receipt.schema,'mg4k-spatial-review-receipt-v2');assert.equal(receipt.handoffEligible,false);
   assert.equal(receipt.sourceUncertaintySha,uncertaintySha);assert.equal(receipt.masterMaskReceiptSha,loaded.masterMaskReceiptSha);
   assert.match(receipt.bufferSha.riskCause,/^[a-f0-9]{64}$/);
+  assert.equal(Object.values(receipt.nativeDepthSensitivity).reduce((x,y)=>x+y),2);
+  const tampered={...rendered,meta:{...rendered.meta,depthSensitivity:{...rendered.meta.depthSensitivity,unresolved:999}}};
+  await assert.rejects(makeSpatialReceipt(ctx,loaded.binding,tampered),/DEPTH_COUNTS_HOLD/);
   const group=receipt.riskBreakdown.projectedProtection;
   assert.equal(group.coverageOnly+group.depthEdgeOnly+group.both,receipt.pixelCounts.protectionRiskOverlap);
   const broken=rendered.riskCause.slice();broken[0]=broken[0]?0:1;

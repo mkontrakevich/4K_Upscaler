@@ -41,7 +41,7 @@ export function renderGaussianScene(scene,{yaw=0,pitch=0,roll=0,pivot=[0,0,0],tr
       protectedSample=!!protectionGrid?.[idx];uncertainSample=!!uncertaintyGrid?.[idx];
     }
     const p=projectGaussian(g,pose,k,{minVariance:.04});
-    if(protectedSample){
+    if(depths){
       const i=g.sourcePixel[1]*scene.width+g.sourcePixel[0];
       depths[i]=depths[i]===0&&g.mean[2]>0?g.mean[2]:NaN;
     }
@@ -82,19 +82,59 @@ export function renderGaussianScene(scene,{yaw=0,pitch=0,roll=0,pivot=[0,0,0],tr
     // geometric disocclusion or clear unknown/unverified pixels based on it.
     if(projectedUncertainty&&uncertainWeight[i]>.001)projectedUncertainty[i]=255;
   }
-  return {riskCause,nativeFraming:depths?measureFraming(sourceProtection,depths,scene,pose,k,width,height):null,width,height,rgba,unknownMask,unverifiedMask,unseenFraction:unknown/n,projectedProtection,projectedUncertainty,protectionStatus:projectedProtection?"REVIEW_ONLY_UNVERIFIED":null,status:'REVIEW_ONLY',sourceSha:scene.sourceSha,pose,intrinsics:k};
+  const metrics=depths?measureFraming(sourceProtection,depths,scene,pose,k,width,height,shift):{nativeFraming:null,depthSensitivity:null};
+  return {riskCause,...metrics,width,height,rgba,unknownMask,unverifiedMask,unseenFraction:unknown/n,projectedProtection,projectedUncertainty,protectionStatus:projectedProtection?"REVIEW_ONLY_UNVERIFIED":null,status:'REVIEW_ONLY',sourceSha:scene.sourceSha,pose,intrinsics:k};
 }
 
-// Same pixel-center rays and near plane as native_projection. Only bounds
-// are measured here. No visibility, occlusion or contour acceptance.
-function measureFraming({pixels,width:w,height:h},depths,scene,{rotation:r,center:c},k,width,height){
+// Compare the SAME native ray at both ends of a local depth discontinuity.
+// This is a sensitivity probe, not a depth correction or visibility test.
+// Match the four-neighbour log-depth criterion in spatial/reconstruct.py.
+function depthInterval(depths,index,width){
+  const z=depths[index],x=index%width;
+  let lo=z,hi=z;
+  for(const j of [x?index-1:-1,x+1<width?index+1:-1,index-width,index+width]){
+    if(j<0||j>=depths.length)continue;
+    const other=depths[j];
+    if(!(other>0))return null;
+    if(Math.abs(Math.log(z)-Math.log(other))>.10){
+      lo=Math.min(lo,other);hi=Math.max(hi,other);
+    }
+  }
+  return [lo,hi];
+}
+
+function measureFraming({pixels,width:w,height:h},depths,scene,{rotation:r,center:c},k,width,height,shift){
   const src=scene.intrinsics;
+  const sensitivity={noJump:0,underOne:0,oneOrMore:0,unresolved:0};
+  const ranges=new Map();
+  // Camera center in the rotated basis. Principal point cancels out of
+  // differences, so optical shift cannot masquerade as parallax.
+  const C=[0,1,2].map(j=>c[0]*r[0][j]+c[1]*r[1][j]+c[2]*r[2][j]);
+  function probe(index,x,y){
+    if(!ranges.has(index))ranges.set(index,depthInterval(depths,index,scene.width));
+    const range=ranges.get(index);
+    if(!range)return "unresolved";
+    const [lo,hi]=range;
+    if(lo===hi)return "noJump";
+    const rx=(x-.5-src.cx)/src.fx,ry=(y-.5-src.cy)/src.fy;
+    const dx=rx*r[0][0]+ry*r[1][0]+r[2][0];
+    const dy=rx*r[0][1]+ry*r[1][1]+r[2][1];
+    const dz=rx*r[0][2]+ry*r[1][2]+r[2][2];
+    const a=lo*dz-C[2],b=hi*dz-C[2];
+    if(a<=1e-4||b<=1e-4)return "unresolved";
+    const du=k.fx*w/width*((lo*dx-C[0])/a-(hi*dx-C[0])/b);
+    const dv=k.fy*h/height*((lo*dy-C[1])/a-(hi*dy-C[1])/b);
+    const distance=Math.hypot(du,dv);
+    return !Number.isFinite(distance)?"unresolved":distance>=1?"oneOrMore":"underOne";
+  }
+  let minU=Infinity,minV=Infinity,maxU=-Infinity,maxV=-Infinity;
   const counts={total:0,outside:0,behind:0,unresolved:0,inFrame:0};
   for(let i=0;i<pixels.length;i++){
     if(!pixels[i])continue;
     counts.total++;
     const x=(2*(i%w)+1)*scene.width/(2*w),y=(2*Math.floor(i/w)+1)*scene.height/(2*h);
-    const z=depths[Math.floor(y)*scene.width+Math.floor(x)];
+    const index=Math.floor(y)*scene.width+Math.floor(x),z=depths[index];
+    sensitivity[z>0?probe(index,x,y):"unresolved"]++;
     if(!(z>0)){counts.unresolved++;continue;}
     const X=(x-.5-src.cx)*z/src.fx-c[0],Y=(y-.5-src.cy)*z/src.fy-c[1],Z=z-c[2];
     const d=X*r[0][2]+Y*r[1][2]+Z*r[2][2];
@@ -102,9 +142,23 @@ function measureFraming({pixels,width:w,height:h},depths,scene,{rotation:r,cente
     if(d<=1e-4){counts.behind++;continue;}
     const u=k.fx*(X*r[0][0]+Y*r[1][0]+Z*r[2][0])/d+k.cx;
     const v=k.fy*(X*r[0][1]+Y*r[1][1]+Z*r[2][1])/d+k.cy;
-    if(!Number.isFinite(u)||!Number.isFinite(v))counts.unresolved++;
-    else if(u<-.5||u>=width-.5||v<-.5||v>=height-.5)counts.outside++;
+    if(!Number.isFinite(u)||!Number.isFinite(v)){counts.unresolved++;continue;}
+    minU=Math.min(minU,u);maxU=Math.max(maxU,u);
+    minV=Math.min(minV,v);maxV=Math.max(maxV,v);
+    if(u<-.5||u>=width-.5||v<-.5||v>=height-.5)counts.outside++;
     else counts.inFrame++;
   }
-  return counts;
+  // Absolute integer slider positions, with half a preview pixel of margin.
+  // Never apply them automatically or infer visibility from framing alone.
+  function fit(min,max,size,current){
+    const lower=Math.max(-40,Math.ceil(current-min));
+    const upper=Math.min(40,Math.floor(current+size-1-max));
+    return lower<=upper?Math.max(lower,Math.min(upper,Math.round(current))):null;
+  }
+  let framingShift=null;
+  if(counts.outside&&!counts.unresolved&&!counts.behind){
+    const sx=fit(minU,maxU,width,shift[0]),sy=fit(minV,maxV,height,shift[1]);
+    if(sx!==null&&sy!==null)framingShift=[sx,sy];
+  }
+  return {nativeFraming:counts,depthSensitivity:sensitivity,framingShift};
 }

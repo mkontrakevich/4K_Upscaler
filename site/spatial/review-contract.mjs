@@ -147,6 +147,12 @@ export async function makeSpatialReceipt(context,binding,frame){
    ![m.intrinsics?.fx,m.intrinsics?.fy,m.intrinsics?.cx,m.intrinsics?.cy].every(Number.isFinite))
    throw Error("SPATIAL_RECEIPT_POSE_HOLD");
  const causes=summarizeRisk(frame);
+ const depths=m.depthSensitivity;
+ if(frame.protectionSha){
+  const values=["noJump","underOne","oneOrMore","unresolved"].map(k=>depths?.[k]);
+  if(!values.every(v=>Number.isSafeInteger(v)&&v>=0)||values.reduce((a,b)=>a+b,0)!==m.nativeFraming?.total)
+   throw Error("SPATIAL_DEPTH_COUNTS_HOLD");
+ }else if(depths!==null)throw Error("SPATIAL_DEPTH_COUNTS_HOLD");
  let unknown=0,protection=0,overlap=0,contour=0,contourProtection=0,contourUnknown=0;
  for(let i=0;i<n;i++){
   const u=frame.unknownMask[i]===255,q=frame.projectedProtection?.[i]===255,t=frame.projectedUncertainty?.[i]===255;
@@ -161,7 +167,7 @@ export async function makeSpatialReceipt(context,binding,frame){
   sourceUncertaintySha:frame.uncertaintySha,masterMaskReceiptSha:frame.masterMaskReceiptSha,
   uncertaintyKind:frame.uncertaintyKind,contextMasterApproved:binding.masterApproved===true,
   width:m.width,height:m.height,requestedPose:p,cameraPose:m.pose,intrinsics:m.intrinsics,
-  riskBreakdown:causes,
+  riskBreakdown:causes,nativeDepthSensitivity:depths,
   pixelCounts:{total:n,unknown,unverified:n,projectedProtection:frame.projectedProtection?protection:null,protectionRiskOverlap:frame.projectedProtection?overlap:null,
    projectedUncertainty:frame.projectedUncertainty?contour:null,uncertaintyProtectionOverlap:frame.projectedUncertainty?contourProtection:null,
    uncertaintyUnknownOverlap:frame.projectedUncertainty?contourUnknown:null},

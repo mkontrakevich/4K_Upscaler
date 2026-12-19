@@ -143,6 +143,12 @@ def run(files,browser_executable,private_screenshot=None,real=False,master_bundl
                 page.locator("#spatial-overlay").select_option("both")
             assert gates()==initial_gates
             if private_screenshot:panel.screenshot(path=str(private_screenshot))
+            page.locator("#spatial-optical-center").click()
+            optical=receipt()
+            assert optical["requestedPose"]==dict(pose_receipt["requestedPose"],pivot=[0,0,0],translation=[0,0,0])
+            assert optical["nativeDepthSensitivity"]["oneOrMore"]==0
+            assert sum(optical["nativeDepthSensitivity"].values())==mask.read_bytes().count(255)
+            assert frame("spatial-identity")==first and gates()==initial_gates
             # The fixed dock is intentionally preserved. Controls must remain
             # reachable at desktop and mobile using normal document scrolling.
             for viewport in ({"width":1440,"height":1080},{"width":390,"height":844}):
