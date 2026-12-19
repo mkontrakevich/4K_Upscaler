@@ -148,8 +148,29 @@ test('missing depth outside the protected mask cannot imply zero losses',()=>{
  assert.equal(r.nativeFraming.inFrame,1);
  assert.deepEqual(r.nativeOwnership,{status:'DEPTH_HOLD'});
 });
-test('large native map reports size hold without a zero-loss claim',()=>{
- const pixels=new Uint8Array(3500*2400);pixels[0]=255;
- const sourceProtection={sourceSha:scene([]).sourceSha,width:3500,height:2400,pixels};
- assert.deepEqual(renderGaussianScene(scene([]),{sourceProtection}).nativeOwnership,{status:'SIZE_HOLD'});
+function largeOwnership(pixels,options={},depth=[1,1,1,1]){
+ const sc={...scene([]),width:2,height:2,intrinsics:{fx:2,fy:2,cx:.5,cy:.5}};
+ sc.splats=depth.flatMap((z,i)=>z?[{...s(0,z,[50,50,50]),sourcePixel:[i%2,i>>1],
+  mean:[((i%2)-.5)*z/2,((i>>1)-.5)*z/2,z]}]:[]);
+ return renderGaussianScene(sc,{sourceProtection:{sourceSha:sc.sourceSha,width:3000,height:3000,pixels},...options});
+}
+test('9 MP sparse destination ranks handle bit 31, word boundaries and last pixel',()=>{
+ const pixels=new Uint8Array(9_000_000);
+ for(const i of [0,1,30,31,32,63,64,8_999_999])pixels[i]=255;
+ assert.deepEqual(largeOwnership(pixels).nativeOwnership,
+   {status:'REVIEW_ONLY_UNVERIFIED',retained:8,contested:0,collisionLoss:0});
+ assert.deepEqual(largeOwnership(pixels,{},[1,1,1,null]).nativeOwnership,{status:'DEPTH_HOLD'});
+});
+test('large sparse mask sees unmarked competitors and fully clipped selections',()=>{
+ const pixels=new Uint8Array(9_000_000);pixels[1125]=pixels[1500+3000]=255;
+ const r=largeOwnership(pixels,{translation:[-.25,0,0]},[1,2,1,2]);
+ assert.deepEqual(r.nativeOwnership,{status:'REVIEW_ONLY_UNVERIFIED',retained:1,contested:1,collisionLoss:1});
+ const off=largeOwnership(pixels,{shift:[4,0]});
+ assert.equal(off.nativeFraming.outside,2);
+ assert.deepEqual(off.nativeOwnership,{status:'REVIEW_ONLY_UNVERIFIED',retained:0,contested:0,collisionLoss:0});
+});
+test('dense 9 MP map reuses bounded buffers without dropping a second batch',()=>{
+ const pixels=new Uint8Array(9_000_000).fill(255);
+ assert.deepEqual(largeOwnership(pixels).nativeOwnership,
+   {status:'REVIEW_ONLY_UNVERIFIED',retained:pixels.length,contested:0,collisionLoss:0});
 });

@@ -379,3 +379,23 @@ Replayed six local scenes at two grids, five poses per scene and four additional
 DSC03826 with the suggested shifts: orbit (6,18) retained 30172 including 4967 contested and lost 1705. Center (6,21) retained all 31877 with zero contested. Both had zero outside. Mild centered rotation still lost 57/105/156 samples respectively, so rotation alone does not assure ownership. Even perfect integer retention cannot clear depth-edge flags, missing contours, unknown pixels or human approval.
 
 Local 39 Node and 44 Python tests passed. Browser CI extended for receipt and UI counts. Next address large-master review and verify protected semantic samples against the actual approved master and current pose. No deployment, private uploads, paid requests or handoff.
+
+## Iteration 27 — 2026-12-19 · native ownership above 8 MP
+
+[PR #144](https://github.com/mkontrakevich/4K_Upscaler/pull/144) · [Text Lock #145](https://github.com/mkontrakevich/4K_Upscaler/issues/145) · [baseline](https://github.com/mkontrakevich/4K_Upscaler/commit/55fb7b65f7fa419f70a0549ec4a4bb9f2694c034). **25% (2/8), visual HOLD.** Baseline CI green, production health reported pid1-tini-r11b.
+
+The worker now indexes destinations touched by protected native samples using a bitmap and prefix ranks above 8 MP. All samples compete for depth, including unprotected foreground. Reusable batches hold up to 6 million destinations each. Dense masks require repeated projection passes. The index and winner buffers use about 66.5 MB at 50 MP worst case, excluding inputs, column tables and rendering. Existing import and reconstruction limits still apply.
+
+Local Node suite passed 41 tests including 9 MP rank boundaries, ties/occlusion, clipping, incomplete depth and multi-batch coverage. Local Chromium exercised the 24 MP path with ten controls, desktop/mobile hit tests and stale lineage rejection. Zero page errors and zero requests after load. The original 144000528-byte RGB16 TIFF exceeded the 128 MiB browser cap. A private lossless TIFF copy (105165457 bytes) had identical decoded pixels and identical independently reconstructed splats. Fresh test context only, no inherited approval. Offline Depth Anything V2 Small, 192 × 128 scene, assumed focal 0.85 × width. Native audit resolution is 6000 × 4000. A guided mask round-tripped exactly at 34632 base64 characters, with 168538 protected samples and 38568 uncertain samples in the separate uncertainty layer.
+
+DSC03826 rerun, zero outside in all five views. Independent tiled NumPy audit matched all counts. All 25 preview buffers (five layers per pose) matched iteration 26.
+
+| Pose | Retained | Contested within retained | Lost |
+| --- | ---: | ---: | ---: |
+| Identity | 168538 | 0 | 0 |
+| Center mild | 168475 | 59 | 63 |
+| Center composite | 168538 | 0 | 0 |
+| Orbit mild | 164480 | 7741 | 4058 |
+| Orbit composite | 163783 | 12369 | 4755 |
+
+Roofline tearing remains visible. Even zero losses cannot establish full letters, waves and stars coverage or wire/background exclusion. Next verify those contours against independent annotations and the approved master at the exact pose. DSC09818 at 7028 × 4688 exceeds the 32 MP direct reconstruction limit. No new acceptance, transfer, paid call, private upload or deployment.
