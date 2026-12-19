@@ -313,3 +313,17 @@ Local display TIFF fixtures from iteration 17, five manually guided stars. Compa
 Prior SHA-checked native fate maps flagged all 64 additions for risk on at least one grid even at identity. Loss union for identity/mild/composite was 0/5/3 on DSC03800 and 0/7/5 on DSC03835. This is a retrospective intersection with old maps only. No fresh Gaussian inference or approved master in this check. Local torch unavailable. Next: fresh source-bound pose evidence, independent lettering/waves/tips and cable validation, DSC09818 and remaining release gates.
 
 Local 76 Node and 14 Python tests passed, including four new checks. OpenCV parity deferred to Editorial CI.
+
+### Iteration 23 follow-up · fresh offline reconstruction completed, visual HOLD
+
+Restored a separate local CPU environment (Torch 2.6.0+cpu, Transformers 4.51.3). The earlier missing Torch and OpenCV blockers are resolved. [Code 7cbfc0e](https://github.com/mkontrakevich/4K_Upscaler/commit/7cbfc0ec385d4aeaa263ad6d7dba164d2e47a46a) passed [Editorial CI](https://github.com/mkontrakevich/4K_Upscaler/actions/runs/50476865950), [Regression Guard](https://github.com/mkontrakevich/4K_Upscaler/actions/runs/50476865938) and [OCR](https://github.com/mkontrakevich/4K_Upscaler/actions/runs/50476865939). 57 local Python tests including OpenCV parity and 76 Node tests passed.
+
+Rebuilt six Gaussian scenes using the pinned SHA-checked Apache-2.0 Depth Anything V2 Small model offline on the same display TIFF fixtures. The local harness supplies test job context only. No actual technical approval or calibrated camera. The updated star and cable patches passed direct native mask generation and byte comparison. Exercised the actual review worker under Node, including both masks, receipt creation, frame hashes and native ownership checks at 192×128 and 384×256. All 18 framing counts matched native projection. All nine grid pairs matched native camera intrinsics without legacy mode. Assumed focal 0.85 × source width. Mild and composite poses as in iteration 17.
+
+| Frame | Protected | Lost identity | Lost mild | Lost composite | Composite risk incl. collisions and depth edges |
+|---|---:|---:|---:|---:|---:|
+| DSC03826 | 31877 | 0 | 2233 | 4626 | 15728 |
+| DSC03800 | 27099 | 0 | 2311 | 3229 | 14805 |
+| DSC03835 | 29877 | 0 | 3234 | 4010 | 26570 |
+
+Counts are source-sample unions across both grids. Native ownership loss includes frame exit and depth collisions. It does not measure physical occlusion. Visual inspection of nine 384-wide renders shows gaps and fragmentation along roof signs, sky and foreground objects even at mild orbit. No hole filling. Next isolate projected coverage from depth discontinuities at roof edges, retaining all uncertainty flags. Full semantic coverage, approved master, DSC09818, handoff and deployment remain open. **2/8, HOLD.**
