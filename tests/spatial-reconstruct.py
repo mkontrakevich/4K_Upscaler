@@ -1,9 +1,13 @@
 import sys
+import hashlib
+import tempfile
 import unittest
 from pathlib import Path
 import numpy as np
+from PIL import Image
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from spatial.reconstruct import scene_from_depth
+from spatial.source_raster import read_bytes, review_preview, review_raster
 
 class SceneTests(unittest.TestCase):
     def build(self, d):
@@ -25,5 +29,28 @@ class SceneTests(unittest.TestCase):
     def test_reject_flat_and_nonfinite_depth(self):
         for bad in (np.ones((3,4)),np.full((3,4),np.nan)):
             with self.assertRaises(ValueError): self.build(bad)
+    def test_dsc09818_size_class_uses_bounded_preview_and_full_lineage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'synthetic-7028x4688.jpg'
+            image=Image.new('RGB',(7028,4688),(17,31,47))
+            image.save(path,'JPEG',quality=82)
+            image.close()
+            preview,size,source_sha=review_preview(path,64)
+            self.assertEqual(size,(7028,4688))
+            self.assertEqual(preview.size,(64,43))
+            with path.open('rb') as stream:
+                self.assertEqual(source_sha,hashlib.file_digest(stream,'sha256').hexdigest())
+            self.assertLessEqual(preview.width*preview.height,64*64)
+    def test_existing_small_raster_preview_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'existing.jpg'
+            pixels=np.arange(320*240*3,dtype=np.uint8).reshape(240,320,3)
+            Image.fromarray(pixels).save(path,'JPEG',quality=91)
+            expected=review_raster(read_bytes(path))
+            expected.thumbnail((96,96),Image.Resampling.LANCZOS)
+            actual,size,_=review_preview(path,96)
+            self.assertEqual(size,(320,240))
+            self.assertEqual(actual.tobytes(),expected.tobytes())
 
 if __name__=='__main__': unittest.main()
+

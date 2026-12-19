@@ -399,3 +399,14 @@ DSC03826 rerun, zero outside in all five views. Independent tiled NumPy audit ma
 | Orbit composite | 163783 | 12369 | 4755 |
 
 Roofline tearing remains visible. Even zero losses cannot establish full letters, waves and stars coverage or wire/background exclusion. Next verify those contours against independent annotations and the approved master at the exact pose. DSC09818 at 7028 × 4688 exceeds the 32 MP direct reconstruction limit. No new acceptance, transfer, paid call, private upload or deployment.
+
+
+## Iteration 28 — 2026-12-19 · bounded reconstruction for DSC09818-size sources
+
+[PR #144](https://github.com/mkontrakevich/4K_Upscaler/pull/144) · [Text Lock #145](https://github.com/mkontrakevich/4K_Upscaler/issues/145) · baseline `1cb3baf`. **25% (2/8), visual HOLD.** Baseline CI is green. Production remains Worker version 276 (`78e718f7-a319-4e7a-b18d-a8bcba2bce7c`) at 100%; this iteration is not deployed.
+
+The licensed offline Depth Anything V2 Small reconstruction input now has a separate bounded preview path. It hashes the complete local file by streaming, records its EXIF-oriented native dimensions, and gives the model only the exact scene grid at or below 512 px. Existing files up to 32M pixels retain the prior full decode plus Lanczos path. Larger JPEG sources use the decoder's lower native DCT scale before the final bounded Lanczos resize. Single-frame raster and strict memmappable RGB16 TIFF inputs are capped at 48M pixels, matching the tiled native audit ceiling. TIFF conversion remains the exact full-range `(value + 128) // 257` mapping in bounded conversion blocks. No tone recovery, hidden-surface claim, remote inference, source rewrite or approval change was introduced.
+
+A generated 7028 × 4688 JPEG fixture, the exact DSC09818 pixel-size class (32,947,264 pixels), produced a 64 × 43 preview while retaining the complete file SHA and native dimensions. An additional regression proves byte-identical preview output for the existing under-32M raster path. Four Python tests and Python compilation passed locally. The actual DSC09818 private RAW/TIFF was not present in this fresh workspace, so this is a code-path regression, not a new visual acceptance or reconstruction receipt.
+
+This removes the integrated 32M reconstruction blocker without relaxing `REVIEW_ONLY`, source fidelity, human approval, billing or handoff gates. It does not resolve roofline tearing, full letter/wave/star coverage, wire/background exclusion, face lock, `container_dispatch_failed`, DSC09818 visual QA or production acceptance. Next require the new CI to pass, then rerun the real private DSC09818 source and approved-master lineage locally before any deployment.

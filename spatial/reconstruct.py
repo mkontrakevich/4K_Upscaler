@@ -9,9 +9,9 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 try:
-    from .source_raster import read_bytes, review_raster
+    from .source_raster import review_preview
 except ImportError:  # direct CLI
-    from source_raster import read_bytes, review_raster
+    from source_raster import review_preview
 
 MODEL_ID = 'depth-anything/Depth-Anything-V2-Small-hf'
 MODEL_REVISION = '5426e4f0f36572d16453bbda7a8389317b1bef99'
@@ -71,7 +71,6 @@ def reconstruct(source, model, max_side, focal_px):
     from transformers import AutoImageProcessor, AutoModelForDepthEstimation
     if not 16 <= max_side <= 512 or not np.isfinite(focal_px) or focal_px <= 0:
         raise ValueError('INVALID_PREVIEW_PARAMETERS')
-    raw = read_bytes(source)
     model = Path(model)
     for filename, expected in MODEL_FILES.items():
         with (model/filename).open('rb') as f:
@@ -84,17 +83,14 @@ def reconstruct(source, model, max_side, focal_px):
     net = AutoModelForDepthEstimation.from_pretrained(model, local_files_only=True, trust_remote_code=False, use_safetensors=True).eval()
     if getattr(net.config, 'model_type', '') != 'depth_anything' or getattr(net.config, 'depth_estimation_type', '') != 'relative':
         raise ValueError('WRONG_DEPTH_MODEL')
-    im = review_raster(raw)
-    sw, sh = im.size
-    if sw*sh > 32_000_000 or max(sw/sh, sh/sw) > 4:
-        raise ValueError('SOURCE_IMAGE_LIMIT')
-    grid = im.copy()
-    grid.thumbnail((max_side,max_side), Image.Resampling.LANCZOS)
+    grid,(sw,sh),source_sha = review_preview(source,max_side)
     w, h = grid.size
     with torch.inference_mode():
-        pred = net(**processor(images=im,return_tensors='pt')).predicted_depth
+        # Inference is bounded to the exact scene grid. The full-resolution
+        # source remains represented by its file SHA and native dimensions.
+        pred = net(**processor(images=grid,return_tensors='pt')).predicted_depth
         d = torch.nn.functional.interpolate(pred[:,None], size=(h,w), mode='bicubic', align_corners=False)[0,0].cpu().numpy()
-    scene=scene_from_depth(np.asarray(grid),d,dict(fx=focal_px*w/sw,fy=focal_px*h/sh,cx=(w-1)/2,cy=(h-1)/2),hashlib.sha256(raw).hexdigest(),model_sha)
+    scene=scene_from_depth(np.asarray(grid),d,dict(fx=focal_px*w/sw,fy=focal_px*h/sh,cx=(w-1)/2,cy=(h-1)/2),source_sha,model_sha)
     scene['sourceSize']=[sw,sh]  # native oriented raster; never infer from preview aspect
     return scene
 
@@ -108,3 +104,4 @@ if __name__ == '__main__':
     scene = reconstruct(a.source,a.model_dir,a.max_side,a.focal_px)
     with open(a.output,'x',encoding='utf-8') as f:
         json.dump(scene,f,separators=(',',':'),allow_nan=False)
+
