@@ -73,6 +73,7 @@ on:
       - 'tests/spatial-native-pose-audit.py'
       - 'tests/spatial-pose-loss.py'
       - 'tests/spatial-pose-multiscale.py'
+      - 'tests/spatial-pose-transition.py'
       - 'tests/spatial-tiled-pose-audit.py'
       - 'tests/studio-primary-route.test.mjs'
       - 'site/unified-workflow.js'
@@ -175,6 +176,7 @@ jobs:
           python tests/spatial-native-pose-audit.py
           python tests/spatial-pose-loss.py
           python tests/spatial-pose-multiscale.py
+          python tests/spatial-pose-transition.py
           python tests/spatial-tiled-pose-audit.py
           python tests/text-mask-transport.py
           python tests/editorial-raster-tech.py

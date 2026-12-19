@@ -257,3 +257,25 @@ Exact sample provenance ≠ accurate geometry or complete protection. Lost lette
 | DSC03835 | composite | 26494 | 19871 | 6623 | 4003 | 444 | 3307/29801 |
 - Finding: across the three composite views, risk union is 15,659 / 31,810 (49.23%), 14,792 / 27,086 (54.61%), and 26,494 / 29,801 (88.90%) of current source foreground. A denser grid alone would hide risk on some samples; the union prevents that unsafe choice. Composite lost union 4,534 / 3,235 / 4,003. None of the clean samples has verified geometry; all nine pairs HOLD. Source-coordinate diagnostic visual inspected, signs and waves demonstrate the mixed risk distribution, not full contour acceptance. Private report and chart updated locally; only aggregate data in repository.
 - Local tests: new multiscale 3, loss 4, native audit 7, direct mask 6, contour 2, witness 6, transport 2 and Node 31 PASS; syntax and diff check PASS. New CI pending. No new inference, production photo upload, paid calls or deployment. **2/8 = 25%** unchanged. Next: fresh matched native-intrinsics multiscale run on exact current contour-reviewed master, independent wire/star/tip holdouts, optics/horizon, DSC09818, human/geometry QA and handoff remain HOLD.
+
+## Iteration 19 — 2026-12-19, identity-to-pose risk transition (review-only)
+
+- Added offline `spatial/pose_transition_review.py` with independent validation of both multiscale pairs, matching job/revision/master/mask, ordered scene hashes and grids, explicit identity pose/no native sample loss, and native intrinsics checks when present. Partitions all samples into persistent, new, disappeared-but-unverified and clean-but-unverified risk; separately attributes losses to previously flagged/unflagged samples. Conservative union retains identity and pose risk plus source uncertainty. No automated pose selection, rendering change, threshold relaxation or handoff. Five new contract tests; wired to Editorial CI.
+- Replayed six actual paired identity-to-pose transitions from the earlier native source-grid audits using the original same-grid RGB16 display fixtures, source guide and exact SHA checks. Explicit LEGACY mode because earlier receipts lack native intrinsics. No new reconstruction, corrected-contour master or approved TECH master. No physical calibration claim.
+
+| Frame | Pose | Persistent risk | New risk | Disappeared (not cleared) | Lost previously unflagged | Lost previously risky | Conservative risk incl. source uncertainty |
+|---|---|---:|---:|---:|---:|---:|---:|
+| DSC03826 | mild | 13272 | 810 | 0 | 291 | 1930 | 14082/31810 |
+| DSC03826 | composite | 13272 | 2387 | 0 | 733 | 3801 | 15659/31810 |
+| DSC03800 | mild | 10365 | 1835 | 0 | 752 | 1559 | 12200/27086 |
+| DSC03800 | composite | 10365 | 4427 | 0 | 1191 | 2044 | 14792/27086 |
+| DSC03835 | mild | 25385 | 648 | 0 | 240 | 2987 | 26033/29801 |
+| DSC03835 | composite | 25385 | 1109 | 0 | 168 | 3835 | 26494/29801 |
+- Finding: for the composite pose, 733 / 1,191 / 168 protected sample losses had no local risk in the paired identity views. Identity clean is not sufficient for choosing a free camera pose. Existing inferred-depth risk remains dominant on some scenes; no flags cleared. All six comparisons remain HOLD. No private images, native pixel data, external API calls or production deploy.
+- Local tests: transition 5, multiscale 3, pose loss 4, native audit 7 PASS; diff check PASS. **2/8 = 25%** unchanged. Next: restore exact source-contour-bound TIFF/reconstruction environment and repeat with fresh matched native intrinsics; independent semantic and physical geometry validation remains required.
+
+## Iteration 20 — native pixel centers in the Gaussian preview
+
+The browser renderer mapped native samples by their top-left corners. Native ownership uses pixel centers. Both protection and uncertainty now use the same integer center mapping as native_projection. A regression test covers nonintegral grid ratios, boundary samples and rejection of the old adjacent cell. RGB composition and approval logic are unchanged.
+
+Three earlier source-grid mask pairs were checked on two grid sizes with a synthetic one-point-per-cell renderer probe. All twelve grid comparisons matched the independent native mapping exactly. This isolates pooling only. It does not certify physical depth, final glyph contours or visibility. Local checks passed (24 Node, 19 Python). Review only, 2/8 milestones.

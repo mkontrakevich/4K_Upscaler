@@ -21,7 +21,8 @@ export function renderGaussianScene(scene,{yaw=0,pitch=0,roll=0,pivot=[0,0,0],tr
     // cell. Such a preview cannot constitute a pixel-exact approval.
     for(let y=0;y<mh;y++)for(let x=0;x<mw;x++){
       const v=pixels[y*mw+x];if(v!==0&&v!==255)throw Error(label+'_NOT_BINARY');
-      if(v)grid[Math.floor(y*scene.height/mh)*scene.width+Math.floor(x*scene.width/mw)]=1;
+      // Match native_projection: assign each sample by its pixel center.
+      if(v)grid[Math.floor((2*y+1)*scene.height/(2*mh))*scene.width+Math.floor((2*x+1)*scene.width/(2*mw))]=1;
     }
     return grid;
   }

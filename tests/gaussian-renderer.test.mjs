@@ -34,3 +34,18 @@ test('separate native uncertainty follows depth, cannot remove geometric risk, a
  b[0]=1;assert.throws(()=>renderGaussianScene(sc,{sourceUncertainty:map(b)}),/UNCERTAINTY_NOT_BINARY/);
  assert.throws(()=>renderGaussianScene(sc,{sourceUncertainty:{...map(b),sourceSha:'b'.repeat(64)}}),/UNCERTAINTY_SOURCE_MISMATCH/);
 });
+test('noninteger grid ratios assign thin strokes by pixel center on both axes',()=>{
+ const sc={...scene([]),sourceSize:[47,32]};
+ for(const [x,y] of [[0,0],[1,1],[3,2],[2,3],[23,16],[46,31]]){
+  const gx=Math.floor((x+.5)*31/47),gy=Math.floor((y+.5)*21/32);
+  sc.splats=[{...s(0,1,[1,2,3]),sourcePixel:[gx,gy]}];
+  const pixels=new Uint8Array(47*32);pixels[y*47+x]=255;
+  const map={pixels,width:47,height:32,sourceSha:sc.sourceSha};
+  const r=renderGaussianScene(sc,{sourceProtection:map,sourceUncertainty:map});
+  assert.equal(r.projectedProtection[325],255);assert.equal(r.projectedUncertainty[325],255);
+  if(x===3&&y===2){
+   sc.splats[0].sourcePixel=[1,1];
+   assert.ok(renderGaussianScene(sc,{sourceProtection:map}).projectedProtection.every(v=>v===0));
+  }
+ }
+});
