@@ -34,6 +34,11 @@ jobs:
       - name: Worker syntax
         run: node --check src/worker.js
 
+      - name: Durable dispatch claim and real local HTTP admission (no generation)
+        run: |
+          node --test tests/processor-dispatch.test.mjs
+          python tests/processor-dispatch-http.py
+
       - name: Container application naming contract
         run: |
           python - <<'PY'
@@ -104,6 +109,8 @@ jobs:
 
       - name: Existing V8 fidelity offline checks
         run: |
+          node --test tests/text-mask-transport.test.mjs tests/gaussian-renderer.test.mjs
+          python tests/text-mask-transport.py
           python tests/portrait-source-lock.py
           python canvas_integrity_self_test.py
           python material_identity_self_test.py

@@ -50,6 +50,18 @@ export function dispatchFailureDiagnostic(message, attempted) {
     code:"PROCESSOR_ACTIVE_JOB_HOLD",summary:"Контейнер занят сохранением или обработкой другого задания.",
     action:"Дождитесь освобождения процессора и повторите запуск. Генератор ещё не вызывался.",retryable:true,route:"processor/prestart"
   };
+  if (/Maximum number of running container instances exceeded|capacity_recovery/i.test(raw)) return {
+    code:"PROCESSOR_CAPACITY_HOLD",summary:"Доступная ёмкость контейнеров исчерпана.",
+    action:"Дождитесь освобождения существующего контейнера; генератор не вызывался.",retryable:true,route:"processor/capacity"
+  };
+  if (/text_mask_artifact_lineage_failed/i.test(raw)) return {
+    code:"PROCESSOR_TEXT_MASK_LINEAGE_HOLD",summary:"Маска защиты не соответствует сохранённому исходнику.",
+    action:"Повторно проверьте исходную маску и её SHA; генератор не вызывался.",retryable:false,route:"r2/text-mask"
+  };
+  if (/PROCESSOR_SHARED_SECRET|OPENROUTER_API_KEY.*not configured/.test(raw)) return {
+    code:"PROCESSOR_CONFIGURATION_HOLD",summary:"Не настроена обязательная конфигурация процессора.",
+    action:"Администратор должен проверить привязки и секреты без вывода их значений.",retryable:false,route:"processor/configuration"
+  };
   if (/container_build_mismatch|health_mismatch/.test(raw)) return {
     code:"PROCESSOR_HEALTH_MISMATCH",summary:"Контейнер не прошёл проверку версии или готовности.",
     action:"Повторите запуск после восстановления контейнера. Генератор ещё не вызывался.",retryable:true,route:"processor/healthz"
@@ -61,3 +73,4 @@ export function dispatchFailureDiagnostic(message, attempted) {
   return {code:"PROCESSOR_PRESTART_FAILED",summary:"Не удалось подготовить облачный процессор.",
     action:"Повторите запуск. Запрос к генератору не отправлялся.",retryable:true,route:"processor/prestart"};
 }
+
