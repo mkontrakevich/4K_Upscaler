@@ -50,6 +50,39 @@ class Wire(unittest.TestCase):
             self.reg[polarity].append(dict(x=10,y=10,rgb16=[12000]*3))
             with self.assertRaisesRegex(ValueError,'SEED_SCOPE|WIRE_NEGATIVE'):self.run_patch()
             self.reg[polarity]=before
+    def tip(self,x,y):
+        self.reg['sampleSha']=sha(self.rgb[1:23,1:31].astype('<u2').tobytes())
+        self.reg['tipSamples']=[dict(x=x,y=y,rgb16=self.rgb[y,x].tolist())]
+    def test_local_sample_keeps_wire_and_distance_limits(self):
+        self.rgb[7,10:21]=20000
+        self.tip(11,7)
+        m,u,p=self.run_patch()
+        self.assertEqual((m[7,15],m[7,16],u[7,16]),(255,0,255))
+        self.assertEqual((m[10,11],u[10,11]),(0,255))
+        self.assertFalse(p['handoffEligible'])
+        self.reg['tipSamples'][0]['rgb16'][0]+=1
+        with self.assertRaisesRegex(ValueError,'SEED_SOURCE'):self.run_patch()
+    def test_tip_must_reach_core(self):
+        self.rgb[5:9,19:23]=60000
+        self.rgb[6,20]=20000
+        self.tip(20,6)
+        with self.assertRaisesRegex(ValueError,'TIP_DISCONNECTED'):self.run_patch()
+    def test_tip_exclusions(self):
+        self.tip(12,10)
+        with self.assertRaisesRegex(ValueError,'TIP_SCOPE'):self.run_patch()
+        self.tip(7,6)
+        with self.assertRaisesRegex(ValueError,'TIP_DUPLICATE'):self.run_patch()
+        self.rgb[7,11]=40000
+        self.tip(11,7)
+        with self.assertRaisesRegex(ValueError,'TIP_SCOPE'):self.run_patch()
+        self.reg['kind']='wave'
+        with self.assertRaisesRegex(ValueError,'TIP_KIND'):self.run_patch()
+    def test_tip_cannot_promote_background_nearer_than_core(self):
+        self.rgb[7,11:13]=[35000,35000,35000]
+        self.rgb[7,12]=38000
+        self.tip(11,7)
+        m,u,_=self.run_patch()
+        self.assertEqual((m[7,11],m[7,12],u[7,12]),(255,0,255))
     def test_no_diagonal_bridge(self):
         a=np.eye(10,dtype=bool)
         self.assertEqual(_seed_connected(a,[(2,2)]).sum(),1)

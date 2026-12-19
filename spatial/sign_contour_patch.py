@@ -60,9 +60,9 @@ def _seed_connected(classified,seeds):
             stack.extend(((x-1,y),(x+1,y),(x,y-1),(x,y+1)))
     return selected
 
-def _seed_rows(rgb,rows,box):
+def _seed_rows(rgb,rows,box,minimum=3,maximum=64):
     l,t,r,b=box;seen=set();coords=[];colors=[]
-    require(isinstance(rows,list) and 3<=len(rows)<=64,'CONTOUR_SEED_COUNT_HOLD')
+    require(isinstance(rows,list) and minimum<=len(rows)<=maximum,'CONTOUR_SEED_COUNT_HOLD')
     for s in rows:
         require(isinstance(s,dict) and type(s.get('x')) is int and type(s.get('y')) is int,'CONTOUR_SEED_COORD_HOLD')
         x,y=s['x'],s['y'];v=s.get('rgb16')
@@ -75,6 +75,28 @@ def _nearest(rgb,seeds):
     for col in seeds:
         best=np.minimum(best,np.sum((rgb-col)**2,axis=2))
     return np.sqrt(best)
+def _tip_evidence(rgb,reg,box,envelope,unknown,pos,neg,dp,dn,classified):
+    """Local source samples for soft star tips. They never start a component."""
+    require(reg.get('kind')=='star','CONTOUR_TIP_KIND_HOLD')
+    tips,colors=_seed_rows(rgb,reg['tipSamples'],box,minimum=1,maximum=10)
+    require(not set(tips).intersection(pos+neg),'CONTOUR_TIP_DUPLICATE_HOLD')
+    l,t,_,_=box
+    h,w=envelope.shape
+    for (x,y),color in zip(tips,colors):
+        require(envelope[y,x] and not unknown[y,x] and dn[y,x]-dp[y,x]>=MIN_MARGIN,
+                'CONTOUR_TIP_SCOPE_OR_CONTRAST_HOLD')
+        # A local colour must satisfy the same distance threshold. Also retain
+        # the original core-vs-background margin and every ambiguity exclusion.
+        ys=slice(max(0,y-4),min(h,y+5))
+        xs=slice(max(0,x-4),min(w,x+5))
+        v,u=np.ogrid[ys,xs]
+        tile=rgb[t+ys.start:t+ys.stop,l+xs.start:l+xs.stop].astype(np.float32)
+        distance=np.linalg.norm(tile-color,axis=2)
+        classified[ys,xs]|=(((u-x)**2+(v-y)**2<=16) & envelope[ys,xs] &
+            ~unknown[ys,xs] & (distance<=MAX_DISTANCE) &
+            (dn[ys,xs]-np.maximum(dp[ys,xs],distance)>=MIN_MARGIN))
+    return tips
+
 def apply_contour_patch(rgb,mask,risk,patch,master_sha,job,rev):
     validate_masks(rgb,mask,risk);h,w=mask.shape
     require(isinstance(patch,dict) and patch.get('schema')=='mg4k-sign-contour-patch-v1'
@@ -111,7 +133,10 @@ def apply_contour_patch(rgb,mask,risk,patch,master_sha,job,rev):
         # separating colour evidence; conflicting visual seeds fail closed.
         for x,y in neg:classified[y,x]=False
         require(all(classified[y,x] for x,y in pos),'CONTOUR_SEED_CLASS_CONFLICT_HOLD')
+        tips=(_tip_evidence(rgb,reg,box,envelope,unknown,pos,neg,dp,dn,classified)
+              if 'tipSamples' in reg else [])
         selected=_seed_connected(classified,pos)
+        require(all(selected[y,x] for x,y in tips),'CONTOUR_TIP_DISCONNECTED_HOLD')
         # No hole fill/dilation. Every unsupported/ambiguous envelope pixel
         # becomes uncertainty, including former foreground; outside unchanged.
         new_m=m[t:b,l:r];new_u=u[t:b,l:r]

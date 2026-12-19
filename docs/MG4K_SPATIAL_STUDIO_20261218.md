@@ -301,3 +301,15 @@ Local DSC03826 replay on the previous 2048×1365 display TIFF fixture and SHA-ch
 Intersecting 237 newly protected pixels with previously recorded source-indexed loss maps (matching TIFF, job and fate hashes, union of 192 and 384 grids) flagged 0 identity, 53 mild and 173 composite losses. This is diagnostic reuse only. A fresh pose receipt with the updated mask is still required. No claim of visibility or full semantic coverage.
 
 Local: 4 new tests and 6 witness tests passed, 76 Node tests passed. OpenCV parity test deferred to Editorial CI (local cv2 unavailable). Next: independent star-tip, cable and background holdouts on all three current masters, fresh bound reconstruction and pose audit, DSC09818 and remaining production gates.
+
+## Iteration 23 — 2026-12-19 · local RGB16 evidence for soft star tips
+
+[PR #144](https://github.com/mkontrakevich/4K_Upscaler/pull/144) · [#145](https://github.com/mkontrakevich/4K_Upscaler/issues/145) · [previous Editorial CI](https://github.com/mkontrakevich/4K_Upscaler/actions/runs/50471520528). **2/8 (25%), HOLD.** Previous head c7ad9d1 passed three workflows. Existing /editorial-photo HTTP 200 and /api/health ok (pid1-tini-r11b). No deployment, photo upload, paid requests or approval changes.
+
+Optional star-only tipSamples bind up to ten local RGB16 observations to the existing patch digest, crop, master, job and revision. Within four native pixels a matching local sample can support a softer edge colour outside the core colour cluster. The original core-vs-negative margin and local distance limit both apply. Impossible to start a new disconnected component, cross an excluded wire or promote an ambiguous pixel. Missing evidence stays uncertain. No shape synthesis.
+
+Local display TIFF fixtures from iteration 17, five manually guided stars. Compared to iteration 22, added 16 foreground samples on DSC03800 and 48 on DSC03835, removed none. Earlier probes improved 14/15 to 15/15 and 5/12 to 12/12. The second frame first reached 11/12 and was refined after inspection. These are development samples. Additional same-image offsets excluding previous probes and seeds measured 13/13 and 10/10 with 0/20 background hits. No independent full-contour ground truth. DSC03826 retained 0/61 cable-core hits. Lossless native transport round trips passed (7452, 6868, 9396 base64 characters respectively).
+
+Prior SHA-checked native fate maps flagged all 64 additions for risk on at least one grid even at identity. Loss union for identity/mild/composite was 0/5/3 on DSC03800 and 0/7/5 on DSC03835. This is a retrospective intersection with old maps only. No fresh Gaussian inference or approved master in this check. Local torch unavailable. Next: fresh source-bound pose evidence, independent lettering/waves/tips and cable validation, DSC09818 and remaining release gates.
+
+Local 76 Node and 14 Python tests passed, including four new checks. OpenCV parity deferred to Editorial CI.
