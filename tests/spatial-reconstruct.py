@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from spatial.reconstruct import scene_from_depth
+from spatial.reconstruct import bind_reconstruction_lineage, scene_from_depth
 from spatial.source_raster import read_bytes, preview_information, require_informative_preview, review_preview, review_raster
 
 class SceneTests(unittest.TestCase):
@@ -59,6 +59,37 @@ class SceneTests(unittest.TestCase):
             require_informative_preview(low)
         visible=Image.fromarray(np.full((64,96,3),(17,31,47),dtype=np.uint8))
         self.assertEqual(require_informative_preview(visible)['blackFraction'],0.0)
+    def test_source_bound_display_lineage_stays_review_only(self):
+        import json
+        import tifffile
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);display=root/'display.png';original=root/'source.arw';tech=root/'tech.tif';receipt=root/'lineage.json'
+            Image.new('RGB',(12,8),(20,30,40)).save(display)
+            original.write_bytes(b'local raw fixture')
+            tifffile.imwrite(tech,np.full((8,12,3),1024,dtype=np.uint16),photometric='rgb',compression=None)
+            def sha(path):
+                with path.open('rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
+            data={'schema':'mg4k-reconstruction-lineage-v1','originalSha':sha(original),'technicalMasterSha':sha(tech),
+                'displaySha':sha(display),'displaySize':[12,8],'technicalMasterSize':[12,8],
+                'displayPolicy':'MANUAL_SOURCE_BOUND_DISPLAY_V1','approval':{'decision':'PENDING','scope':'RECONSTRUCTION_DISPLAY_ONLY','artifactSha':None,'approvedBy':None,'approvedAt':None}}
+            receipt.write_text(json.dumps(data))
+            scene={'sourceSha':sha(display),'sourceSize':[12,8]}
+            bound=bind_reconstruction_lineage(scene,display,original,tech,receipt)
+            self.assertEqual(bound['inputApproval'],'PENDING');self.assertFalse(bound['handoffEligible'])
+            self.assertFalse(bound['reconstructionLineage']['approvalIdentityVerified'])
+            data['approval']={'decision':'APPROVED','scope':'RECONSTRUCTION_DISPLAY_ONLY','artifactSha':'b'*64,
+                'approvedBy':'manual-review-fixture','approvedAt':'2026-12-20T00:00:00Z'};receipt.write_text(json.dumps(data))
+            approved=bind_reconstruction_lineage({'sourceSha':sha(display),'sourceSize':[12,8]},display,original,tech,receipt)
+            self.assertEqual(approved['inputApproval'],'APPROVED');self.assertFalse(approved['handoffEligible'])
+            data['approval']['approvedAt']='2026-19-39T99:00:00Z';receipt.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError,'RECON_LINEAGE_MISMATCH_HOLD'):
+                bind_reconstruction_lineage({'sourceSha':sha(display),'sourceSize':[12,8]},display,original,tech,receipt)
+            data['approval']={'decision':'PENDING','scope':'RECONSTRUCTION_DISPLAY_ONLY','artifactSha':None,'approvedBy':None,'approvedAt':None}
+            data['displaySha']='a'*64;receipt.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError,'RECON_LINEAGE_MISMATCH_HOLD'):
+                bind_reconstruction_lineage({'sourceSha':sha(display),'sourceSize':[12,8]},display,original,tech,receipt)
+            with self.assertRaisesRegex(ValueError,'RECON_LINEAGE_TRIPLET_REQUIRED'):
+                bind_reconstruction_lineage({},display,original,None,receipt)
 
 if __name__=='__main__': unittest.main()
 
