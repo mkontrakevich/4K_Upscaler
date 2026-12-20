@@ -1,5 +1,6 @@
 import {readTechnicalCandidate,diagnosticStatus} from "./editorial_diagnostic_protocol.js";
 import {spatialHandoffGate} from "./spatial_handoff_gate.mjs";
+import {validateSpatialArtifactHeads,buildSpatialCandidate,buildSpatialApproval} from "./spatial_candidate_transaction.mjs";
 import {geometryExperienceStatus,geometryExperiencePreview,recordGeometryExperienceFeedback,acceptGeometryCandidate,readCandidateReview} from "./editorial_geometry_experience.js";
 import {fullExtentProof} from "./editorial_full_extent_proof.js";
 // Per-upload Editorial Photo records. Historical DSC09818/V9/V10 artifacts are never mutated.
@@ -51,7 +52,7 @@ async function owned(request,env,url,authorizeSession,id) {
   const tokenOK=/^[a-f0-9]{64}$/.test(bearer)&&!!job.access_hash&&
     (await hash(new TextEncoder().encode(bearer)))===job.access_hash;
   if(!sameSession&&!tokenOK)return null;
-  return {job,session:session&&sameSession?session:{id:job.owner_session_id}};
+  return {job,session:session&&sameSession?session:{id:job.owner_session_id},auth_mode:sameSession?"SESSION":"JOB_TOKEN"};
 }
 
 // Only a trusted technical processor with R2 write access can publish QA evidence.
@@ -429,6 +430,17 @@ async function availability(env,job) {
   const canvas=await readCanvasState(env,job);
   const output=approved?finalMaster(job,q,canvas):null;
   const projectSaved=await projectResultExists(env,job,output);
+  const [spatialCandidateObject,spatialApprovalObject]=await Promise.all([
+    env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"spatial/candidate.json")),
+    env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"spatial/approval.json"))
+  ]);
+  let spatialCandidate=null,spatialApproval=null;
+  try{
+    spatialCandidate=spatialCandidateObject?await spatialCandidateObject.json():null;
+    spatialApproval=spatialApprovalObject?await spatialApprovalObject.json():null;
+  }catch{}
+  const spatialCandidateSha=SHA.test(String(spatialCandidateObject?.customMetadata?.sha256||""))?
+    spatialCandidateObject.customMetadata.sha256:null;
   let imported=null;
   if(output&&env.TEMP_BUFFER_R7){
     const record=await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,output.handoff_record));
@@ -457,7 +469,8 @@ async function availability(env,job) {
     previewHead.customMetadata?.sha256===previewState.preview_sha256&&
     previewHead.customMetadata?.source_sha256===job.source_sha256&&
     previewHead.checksums?.sha256&&hex(previewHead.checksums.sha256)===previewState.preview_sha256);
-  return {q,d,approved,imported,processing,revision,autoHold,previewReady,previewState,canvas,output,projectSaved,canAcceptCanvasWarning,canvasWarning};
+  return {q,d,approved,imported,processing,revision,autoHold,previewReady,previewState,canvas,output,projectSaved,
+    spatialCandidate,spatialCandidateSha,spatialApproval,canAcceptCanvasWarning,canvasWarning};
 }
 // A successful TIFF readback is not proof of corrected camera geometry.
 function measuredGeometryHold(q){
@@ -838,6 +851,8 @@ function state(job,a) {
     handoff_output_kind:a.output?.output_kind||null,
     mg4k_imported:!!a.imported,
     mg4k_import_url:a.imported?"/?editorial_import="+encodeURIComponent(job.job_id):null,
+    spatial_handoff:{registered:!!a.spatialCandidate,approved:!!(a.spatialCandidate&&a.spatialApproval),
+      candidate_sha256:a.spatialCandidateSha||null,status:a.spatialApproval?"APPROVED":a.spatialCandidate?"MANUAL_APPROVAL_REQUIRED":"NOT_REGISTERED"},
     auto_generation:false
   };
 }
@@ -954,9 +969,61 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       {onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
     return result?json({ok:true}):json({error:"canvas_warning_conflict"},409);
   }
+  if(path==="/api/editorial/job/spatial-candidate"&&method==="POST"){
+    if(owner.auth_mode!=="SESSION")return json({error:"authenticated_session_required"},403);
+    if(!a.approved||!a.output||a.imported)return json({error:"approved_current_output_required"},409);
+    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
+    const fields=["scene","poseReceipt","protectionReceipt","uncertainty"];
+    const objects=await Promise.all(fields.map(name=>typeof input?.[name]?.key==="string"?
+      env.TROPICANA_EDITORIAL_R2.head(input[name].key):null));
+    const heads=Object.fromEntries(fields.map((name,i)=>[name==="poseReceipt"?"pose":name==="protectionReceipt"?"protection":name,
+      objects[i]?{size:objects[i].size,nativeSha256:objects[i].checksums?.sha256?hex(objects[i].checksums.sha256):null,
+        httpMetadata:objects[i].httpMetadata,customMetadata:objects[i].customMetadata}:null]));
+    const context={jobId:id,revision:job.revision_num||1,sourceSha:job.source_sha256,
+      techMasterSha:a.q.master_sha256,masterSha:a.output.master_sha256,width:a.q.width,height:a.q.height,
+      artifactPrefix:key(id,"spatial/artifacts/")};
+    if(!validateSpatialArtifactHeads(input,heads,context))return json({error:"SPATIAL_ARTIFACT_LINEAGE_HOLD"},409);
+    const candidate=buildSpatialCandidate(input,context,new Date().toISOString());
+    const raw=JSON.stringify(candidate),candidateSha=await hash(new TextEncoder().encode(raw));
+    if(a.spatialCandidate){
+      return a.spatialCandidateSha===candidateSha?json({ok:true,idempotent:true,candidate_sha256:candidateSha,status:"MANUAL_APPROVAL_REQUIRED"}):
+        json({error:"spatial_candidate_already_registered"},409);
+    }
+    const written=await env.TROPICANA_EDITORIAL_R2.put(key(id,"spatial/candidate.json"),raw,{
+      onlyIf:new Headers({"If-None-Match":"*"}),sha256:shaBytes(candidateSha),
+      httpMetadata:{contentType:"application/json"},customMetadata:{sha256:candidateSha,job_id:id,
+        revision:String(job.revision_num||1),source_sha256:job.source_sha256,
+        tech_master_sha256:a.q.master_sha256,master_sha256:a.output.master_sha256}});
+    if(!written)return json({error:"spatial_candidate_race_conflict"},409);
+    return json({ok:true,candidate_sha256:candidateSha,status:"MANUAL_APPROVAL_REQUIRED"},201);
+  }
+  if(path==="/api/editorial/job/spatial-approval"&&method==="POST"){
+    if(owner.auth_mode!=="SESSION")return json({error:"authenticated_session_required"},403);
+    if(!a.approved||!a.output||!a.spatialCandidate||!a.spatialCandidateSha||a.imported)
+      return json({error:"registered_current_spatial_candidate_required"},409);
+    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
+    const reviewerSessionSha=await hash(new TextEncoder().encode(owner.session.id));
+    const context={jobId:id,revision:job.revision_num||1,sourceSha:job.source_sha256,
+      techMasterSha:a.q.master_sha256,masterSha:a.output.master_sha256,
+      candidateSha:a.spatialCandidateSha,reviewerSessionSha};
+    const approval=buildSpatialApproval(input,a.spatialCandidate,context,new Date().toISOString());
+    if(!approval)return json({error:"SPATIAL_MANUAL_APPROVAL_HOLD"},409);
+    if(a.spatialApproval)return a.spatialApproval.candidateSha===a.spatialCandidateSha?
+      json({ok:true,idempotent:true,status:"APPROVED"}):json({error:"spatial_approval_conflict"},409);
+    const raw=JSON.stringify(approval),approvalSha=await hash(new TextEncoder().encode(raw));
+    const written=await env.TROPICANA_EDITORIAL_R2.put(key(id,"spatial/approval.json"),raw,{
+      onlyIf:new Headers({"If-None-Match":"*"}),sha256:shaBytes(approvalSha),
+      httpMetadata:{contentType:"application/json"},customMetadata:{sha256:approvalSha,
+        candidate_sha256:a.spatialCandidateSha,job_id:id,revision:String(job.revision_num||1)}});
+    if(!written)return json({error:"spatial_approval_race_conflict"},409);
+    return json({ok:true,status:"APPROVED",approval_sha256:approvalSha},201);
+  }
   if(path==="/api/editorial/job/project-save"&&method==="POST"){
     let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
     if(!a.output||input?.master_sha256!==a.output.master_sha256)return json({error:"approved_final_output_required"},409);
+    const spatialGate=spatialHandoffGate({job,tech:a.q,decision:a.d,output:a.output,
+      candidate:a.spatialCandidate,candidateRecordSha:a.spatialCandidateSha,approval:a.spatialApproval});
+    if(!spatialGate.allowed)return json({error:spatialGate.code,spatial_handoff_required:true},409);
     const saved=await trySaveProjectResult(env,job,a.output);
     return json(saved,saved.ok?200:409);
   }
@@ -1710,21 +1777,10 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     if(!a.approved)return json({error:"human_QA_approval_required"},409);
     const output=a.output;
     if(!output)return json({error:"canvas_visual_review_required_before_handoff"},409);
-    // A browser-local Spatial receipt is evidence only. Once a durable Spatial
-    // candidate exists, require an independently stored, exact server approval
-    // before project save or MG4K import.
-    const [candidateObject,approvalObject]=await Promise.all([
-      env.TROPICANA_EDITORIAL_R2.get(key(id,"spatial/candidate.json")),
-      env.TROPICANA_EDITORIAL_R2.get(key(id,"spatial/approval.json"))
-    ]);
-    let spatialCandidate=null,spatialApproval=null;
-    try{
-      spatialCandidate=candidateObject?await candidateObject.json():null;
-      spatialApproval=approvalObject?await approvalObject.json():null;
-    }catch{return json({error:"SPATIAL_APPROVAL_RECORD_HOLD"},409)}
-    const spatialGate=spatialHandoffGate({
-      job,tech:a.q,decision:a.d,output,candidate:spatialCandidate,approval:spatialApproval
-    });
+    // A browser-local Spatial receipt is evidence only. Registration and
+    // approval are separate immutable server records.
+    const spatialGate=spatialHandoffGate({job,tech:a.q,decision:a.d,output,
+      candidate:a.spatialCandidate,candidateRecordSha:a.spatialCandidateSha,approval:a.spatialApproval});
     if(!spatialGate.allowed)return json({
       error:spatialGate.code,spatial_handoff_required:spatialGate.required,
       message:"Spatial-кандидат требует отдельного серверного source-bound утверждения."
@@ -1743,7 +1799,8 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       locks:LOCKS,mg4k_locks:{camera:"hard",composition:"hard",geometry:"hard",architecture:"hard",facade_details:"hard",textures:"hard",text_signage:"hard",interior:"hard",furniture:"hard"},
       mg4k_master_key:transfer.dest,mg4k_master_bytes:transfer.size,
       spatial_approval:spatialGate.required?{
-        schema:spatialGate.approval.schema,approved_at:spatialGate.approval.approvedAt,
+        schema:spatialGate.approval.schema,candidate_sha256:spatialGate.approval.candidateSha,
+        approved_at:spatialGate.approval.approvedAt,
         scene_sha256:spatialGate.approval.sceneSha,pose_receipt_sha256:spatialGate.approval.poseReceiptSha,
         protection_receipt_sha256:spatialGate.approval.protectionReceiptSha,
         uncertainty_sha256:spatialGate.approval.uncertaintySha,

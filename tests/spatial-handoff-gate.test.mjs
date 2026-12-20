@@ -8,10 +8,11 @@ const tech={master_sha256:b};
 const decision={decision:'APPROVED',source_sha256:a,master_sha256:b};
 const output={master_sha256:b};
 const candidate={schema:'mg4k-spatial-candidate-v1',status:'REVIEW_ONLY_UNVERIFIED',handoffEligible:false,
- jobId:'one',revision:3,sourceSha:a,masterSha:b,sceneSha:c,poseReceiptSha:d,protectionReceiptSha:e,
+ jobId:'one',revision:3,sourceSha:a,techMasterSha:b,masterSha:b,sceneSha:c,poseReceiptSha:d,protectionReceiptSha:e,
  uncertaintySha:f,hiddenGeometryVerified:false,metricScaleVerified:false,opticsVerified:false};
 const approval={schema:'mg4k-spatial-server-approval-v1',status:'APPROVED',handoffEligible:true,identityVerified:true,
- jobId:'one',revision:3,sourceSha:a,masterSha:b,sceneSha:c,poseReceiptSha:d,protectionReceiptSha:e,uncertaintySha:f,
+ candidateSha:'1'.repeat(64),
+ jobId:'one',revision:3,sourceSha:a,techMasterSha:b,masterSha:b,sceneSha:c,poseReceiptSha:d,protectionReceiptSha:e,uncertaintySha:f,
  semanticProtectionVerified:true,visibleContourCoverageVerified:true,backgroundExclusionVerified:true,
  unknownPixelsPolicy:'RETAIN_UNVERIFIED',hiddenGeometryVerified:false,unknownPixels:7,approvedAt:'2026-12-20T12:00:00.000Z'};
 
@@ -20,22 +21,22 @@ test('ordinary non-spatial TECH handoff remains governed by existing gates',()=>
 });
 
 test('local review receipt or missing independent approval cannot authorize handoff',()=>{
- assert.equal(spatialHandoffGate({job,tech,decision,output,candidate,approval:null}).code,'SPATIAL_MANUAL_APPROVAL_HOLD');
- assert.equal(spatialHandoffGate({job,tech,decision,output,candidate,approval:{...approval,schema:'mg4k-spatial-review-receipt-v2',handoffEligible:false}}).allowed,false);
+ assert.equal(spatialHandoffGate({job,tech,decision,output,candidate,candidateRecordSha:'1'.repeat(64),approval:null}).code,'SPATIAL_MANUAL_APPROVAL_HOLD');
+ assert.equal(spatialHandoffGate({job,tech,decision,output,candidate,candidateRecordSha:'1'.repeat(64),approval:{...approval,schema:'mg4k-spatial-review-receipt-v2',handoffEligible:false}}).allowed,false);
 });
 
 test('every job, revision, source, master, scene, pose, mask and uncertainty binding is exact',()=>{
  for(const [where,key] of [['candidate','revision'],['candidate','sourceSha'],['candidate','masterSha'],['candidate','sceneSha'],['candidate','poseReceiptSha'],['candidate','protectionReceiptSha'],['candidate','uncertaintySha'],['approval','sceneSha'],['approval','poseReceiptSha'],['approval','protectionReceiptSha'],['approval','uncertaintySha']]){
   const value=key==='revision'?4:'9'.repeat(64);
-  const args={job,tech,decision,output,candidate:{...candidate},approval:{...approval}};args[where][key]=value;
+  const args={job,tech,decision,output,candidate:{...candidate},candidateRecordSha:'1'.repeat(64),approval:{...approval}};args[where][key]=value;
   assert.equal(spatialHandoffGate(args).allowed,false,where+'.'+key);
  }
 });
 
 test('approval preserves unknown pixels and never certifies hidden geometry',()=>{
- assert.equal(spatialHandoffGate({job,tech,decision,output,candidate,approval}).allowed,true);
+ assert.equal(spatialHandoffGate({job,tech,decision,output,candidate,candidateRecordSha:'1'.repeat(64),approval}).allowed,true);
  for(const forged of [{...approval,unknownPixelsPolicy:'FILLED'}, {...approval,hiddenGeometryVerified:true},
    {...approval,semanticProtectionVerified:false},{...approval,visibleContourCoverageVerified:false},
    {...approval,backgroundExclusionVerified:false},{...approval,identityVerified:false}])
-  assert.equal(spatialHandoffGate({job,tech,decision,output,candidate,approval:forged}).allowed,false);
+  assert.equal(spatialHandoffGate({job,tech,decision,output,candidate,candidateRecordSha:'1'.repeat(64),approval:forged}).allowed,false);
 });
