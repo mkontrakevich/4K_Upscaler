@@ -1,0 +1,312 @@
+{
+  "schema_version": 2,
+  "source": {
+    "name": "загруженное11.png",
+    "sha256": "2a308e051676e4ad817d12db129f7a92ce0e7a4710db304ae4a2bbe90851a39c",
+    "width": 2048,
+    "height": 1041,
+    "provenance": "User-supplied panorama test raster; no source uploaded to GitHub."
+  },
+  "annotation": {
+    "kind": "human_visual_review_region_inventory",
+    "coordinate_space": "source_xyxy_pixels",
+    "scope": "Whole-frame visible signage identity: text, brand logos, stars, decorative waves, emblems and pictograms. Rectangles are review windows only, never masks or inference hints.",
+    "pixel_ground_truth_status": "pending_independent_pixel_annotation",
+    "acceptance_eligible": false,
+    "notes": "Preserve the visible graphic identity of each sign, including Marins waves and all three HOTEL stars. Never classify a graphic as structural solely because it is long or linear. Exclude roof cornices, mounting posts, brackets, cables and rails that are not part of the sign artwork. Do not invent occluded or unresolved details."
+  },
+  "regions": [
+    {
+      "id": "roof_marins",
+      "label": "Marins",
+      "box": [
+        512,
+        218,
+        806,
+        289
+      ],
+      "status": "required",
+      "kind": "text"
+    },
+    {
+      "id": "roof_park",
+      "label": "Park",
+      "box": [
+        807,
+        215,
+        1002,
+        289
+      ],
+      "status": "required",
+      "kind": "text"
+    },
+    {
+      "id": "roof_hotel_script",
+      "label": "Hotel",
+      "box": [
+        1005,
+        216,
+        1235,
+        290
+      ],
+      "status": "required",
+      "kind": "text"
+    },
+    {
+      "id": "tower_hotel",
+      "label": "HOTEL",
+      "box": [
+        1400,
+        233,
+        1545,
+        266
+      ],
+      "status": "required",
+      "kind": "text"
+    },
+    {
+      "id": "facade_vkusno",
+      "label": "ВКУСНО — И ТОЧКА",
+      "box": [
+        322,
+        573,
+        409,
+        588
+      ],
+      "status": "required",
+      "kind": "text"
+    },
+    {
+      "id": "facade_shashlykoff",
+      "label": "ШашлыкоFF (partially occluded)",
+      "box": [
+        1018,
+        574,
+        1118,
+        598
+      ],
+      "status": "required",
+      "kind": "text"
+    },
+    {
+      "id": "facade_yellow",
+      "label": "жёлтая надпись, частично перекрытая деревом",
+      "box": [
+        1190,
+        599,
+        1353,
+        616
+      ],
+      "status": "required",
+      "kind": "text"
+    },
+    {
+      "id": "facade_24_7",
+      "label": "24/7",
+      "box": [
+        1353,
+        599,
+        1388,
+        615
+      ],
+      "status": "required",
+      "kind": "text"
+    },
+    {
+      "id": "car_delta",
+      "label": "DELTA",
+      "box": [
+        1662,
+        755,
+        1737,
+        781
+      ],
+      "status": "required",
+      "kind": "text"
+    },
+    {
+      "id": "facade_left_other",
+      "label": "мелкая вывеска рядом с круглым знаком",
+      "box": [
+        607,
+        556,
+        641,
+        577
+      ],
+      "status": "uncertain",
+      "kind": "text"
+    },
+    {
+      "id": "facade_central_left",
+      "label": "мелкая надпись на светлой полосе фасада",
+      "box": [
+        932,
+        577,
+        1010,
+        598
+      ],
+      "status": "uncertain",
+      "kind": "text"
+    },
+    {
+      "id": "facade_central_right",
+      "label": "надпись справа от ШашлыкоFF",
+      "box": [
+        1143,
+        576,
+        1185,
+        595
+      ],
+      "status": "uncertain",
+      "kind": "text"
+    },
+    {
+      "id": "facade_right_strip",
+      "label": "несколько мелких надписей на серой полосе",
+      "box": [
+        1580,
+        569,
+        1737,
+        590
+      ],
+      "status": "uncertain",
+      "kind": "text"
+    },
+    {
+      "id": "facade_right_dark_1",
+      "label": "надпись над витриной слева",
+      "box": [
+        1550,
+        599,
+        1615,
+        615
+      ],
+      "status": "uncertain",
+      "kind": "text"
+    },
+    {
+      "id": "facade_right_dark_2",
+      "label": "надпись над центральной витриной",
+      "box": [
+        1657,
+        599,
+        1735,
+        616
+      ],
+      "status": "uncertain",
+      "kind": "text"
+    },
+    {
+      "id": "facade_right_dark_3",
+      "label": "надпись над правой витриной",
+      "box": [
+        1830,
+        583,
+        1999,
+        605
+      ],
+      "status": "uncertain",
+      "kind": "text"
+    },
+    {
+      "id": "right_poster",
+      "label": "текст афиши справа",
+      "box": [
+        1915,
+        629,
+        2021,
+        677
+      ],
+      "status": "uncertain",
+      "kind": "text"
+    },
+    {
+      "id": "roof_marins_waves",
+      "kind": "brand_graphic",
+      "label": "Фирменные волны под Marins Park Hotel",
+      "box": [
+        510,
+        279,
+        1241,
+        305
+      ],
+      "status": "required",
+      "note": "Both visible wave contours; exclude vertical mounting posts and roof edge. Approximate review window, not a mask."
+    },
+    {
+      "id": "tower_hotel_stars",
+      "kind": "sign_graphic",
+      "label": "Три звезды над HOTEL",
+      "box": [
+        1430,
+        211,
+        1522,
+        237
+      ],
+      "status": "required",
+      "note": "Preserve all three star silhouettes; exclude support rods and sky."
+    },
+    {
+      "id": "facade_vkusno_logo",
+      "kind": "brand_graphic",
+      "label": "Графический знак Вкусно — и точка",
+      "box": [
+        406,
+        564,
+        445,
+        602
+      ],
+      "status": "required",
+      "note": "Preserve visible brand mark, not unrelated frame or facade."
+    }
+  ],
+  "negative_review_windows": [
+    {
+      "id": "roof_edge",
+      "box": [
+        515,
+        303,
+        1237,
+        317
+      ],
+      "note": "roof cornice and supports; not letters"
+    },
+    {
+      "id": "sky_wire",
+      "box": [
+        363,
+        0,
+        515,
+        155
+      ],
+      "note": "wire; not text"
+    },
+    {
+      "id": "tower_roof_edge",
+      "box": [
+        1380,
+        269,
+        1553,
+        282
+      ],
+      "note": "edge of roof; not text"
+    }
+  ],
+  "criteria": {
+    "required_sign_recall": 1,
+    "foreground_precision": 0.98,
+    "foreground_recall": 0.98,
+    "structural_false_positive_pixels": 0,
+    "per_sign_results_required": true,
+    "unresolved_regions_must_report": true,
+    "synthetic_only_cannot_pass": true,
+    "required_graphic_component_recall": 1,
+    "per_graphic_component_results_required": true,
+    "semantic_identity_classes": [
+      "text",
+      "brand_graphic",
+      "sign_graphic"
+    ],
+    "structural_exclusion_must_not_remove_brand_artwork": true
+  }
+}

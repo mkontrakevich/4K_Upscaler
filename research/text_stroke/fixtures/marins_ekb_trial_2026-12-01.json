@@ -1,0 +1,61 @@
+{
+  "date": "2026-12-01",
+  "source_sha256": "2a308e051676e4ad817d12db129f7a92ce0e7a4710db304ae4a2bbe90851a39c",
+  "source_size": [
+    2048,
+    1041
+  ],
+  "model": {
+    "repository": "inference4j/craft-mlt-25k",
+    "revision": "290e4d5e3abcaf319e20289816ae75532b4556a6",
+    "sha256": "28c05f8b5e97f3c5765d00bca556ec2397c86c954d4ac5ef73aa10043db16388",
+    "runtime": "onnxruntime 1.23.2 CPU",
+    "license": "MIT per model card"
+  },
+  "actual_photo": {
+    "overview": 1,
+    "coarse_tiles": 10,
+    "weak_tiles": 9,
+    "dense_tiles": 49,
+    "additional_visual_review_windows": 6,
+    "automatic_candidates": 19,
+    "after_directed_search": 21,
+    "visual_review": {
+      "rejected_nontext": 8,
+      "ambiguous_logo": 1,
+      "retained_text_candidates": 12,
+      "fully_automatic": false
+    },
+    "remaining": [
+      "Unlocated fine signage",
+      "Small letter contours and tower support pixels",
+      "Independent pixel truth unavailable"
+    ]
+  },
+  "synthetic_refinement": {
+    "method": "CRAFT region maps + local foreground contrast + structural tail rejection",
+    "results": [
+      {
+        "id": "roof_cursive",
+        "precision": 0.99545,
+        "recall": 0.99744,
+        "structural_fp": 0
+      },
+      {
+        "id": "facade_small",
+        "precision": 0.99913,
+        "recall": 0.97049,
+        "structural_fp": 0
+      },
+      {
+        "id": "thin_sign",
+        "precision": 0.99605,
+        "recall": 1,
+        "structural_fp": 0
+      }
+    ],
+    "notes": "Tuned on these fixtures; not independent validation. CRAFT maps from completed CI artifact."
+  },
+  "production_eligible": false,
+  "production_version_unchanged": 205
+}
