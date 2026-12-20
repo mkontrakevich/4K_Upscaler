@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {spatialContext,contextKey,validateSceneSource,validateProtection,validateMasterProtection,fileSha256,initialPose,makeSpatialReceipt,summarizeRisk} from '../site/spatial/review-contract.mjs';
+import {spatialContext,contextKey,validateSceneSource,validateProtection,validateMasterProtection,validateReconstructionUncertainty,fileSha256,initialPose,makeSpatialReceipt,summarizeRisk} from '../site/spatial/review-contract.mjs';
 import {renderGaussianScene} from '../src/gaussian_renderer.mjs';
 const a='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64);
 const data={job_id:'one',revision_num:1,source_sha256:a,technical_master_ready:true,technical_qa:{master_sha256:b},approval:{decision:'APPROVED'}};
@@ -63,6 +63,8 @@ test('TECH UI uses a local-only worker and cannot approve/submit from settings',
  assert.match(html,/technical_qa:q\?\{master_sha256:q.master_sha256,master_bytes:q.master_bytes,job_id:q.job_id,source_sha256:q.source_sha256/);
  assert.match(html,/master_bit_depth:q.master_bit_depth,width:q.width,height:q.height,technical_status:q.technical_status/);
  assert.doesNotMatch(panel+worker,/\bfetch\s*\(|XMLHttpRequest|sendBeacon|\/job\//);
+ assert.doesNotMatch(panel,/uncertainty&&!mask/);assert.match(panel,/RECONSTRUCTION_DEPTH_EDGE/);
+ assert.match(panel,/source-bound display допустима отдельная reconstruction uncertainty/);
  assert.match(panel,/worker\?\.terminate\(\)/);assert.match(panel,/active!==session/);
 });
 
@@ -108,12 +110,28 @@ test('actual review-worker load/render protocol transfers local masks and reject
    originalSha:a,technicalMasterSha:b,displaySha:sourceSha,displayPolicy:'MANUAL_SOURCE_BOUND_DISPLAY_V1',technicalMasterSize:[2,2],
    manualDisplayApproval:'PENDING',approvalArtifactSha:null,approvalIdentityVerified:false};
   const boundScene={...scene(sourceSha),sourceSize:[2,2],reconstructionLineage:lineage,inputApproval:'PENDING',handoffEligible:false};
-  const bound=await request({type:'load',id:6,session:3,context:boundContext,source,scene:new Blob([JSON.stringify(boundScene)])});
+  const boundSceneFile=new Blob([JSON.stringify(boundScene)]),boundSceneSha=await fileSha256(boundSceneFile,16384);
+  const boundRisk=new Blob([Uint8Array.of(255,0,0,255)]),boundRiskSha=await fileSha256(boundRisk,4);
+  const riskReceipt={schema:'mg4k-reconstruction-uncertainty-v1',status:'REVIEW_ONLY_UNVERIFIED',handoffEligible:false,
+   semanticProtectionVerified:false,hiddenGeometryVerified:false,method:'NEAREST_SOURCE_CELL_DEPTH_EDGE_V1',sceneSha:boundSceneSha,
+   sourceSha,reconstructionLineageSha:'d'.repeat(64),inputApproval:'PENDING',width:2,height:2,gridWidth:2,gridHeight:2,
+   uncertaintySha:boundRiskSha,uncertainPixels:2};
+  const bound=await request({type:'load',id:6,session:3,context:boundContext,source,scene:boundSceneFile,
+   uncertainty:boundRisk,masterReceipt:new Blob([JSON.stringify(riskReceipt)])});
   assert.equal(bound.type,'loaded');assert.equal(bound.binding.kind,'BOUND_DISPLAY');assert.equal(bound.binding.inputApproval,'PENDING');
   assert.equal(boundContext.masterGrid,null);assert.equal(boundContext.masterMetadata.bytes,197_684_640);
+  assert.equal(bound.uncertaintyKind,'RECONSTRUCTION_DEPTH_EDGE');assert.equal(bound.uncertaintySha,boundRiskSha);
+  assert.ok(bound.projectedUncertainty.some(v=>v===255));assert.equal(bound.projectedProtection,null);
   const boundReceipt=await makeSpatialReceipt(boundContext,bound.binding,bound);
   assert.equal(boundReceipt.reconstructionLineageSha,'d'.repeat(64));assert.equal(boundReceipt.inputApproval,'PENDING');
+  assert.equal(boundReceipt.sourceUncertaintySha,boundRiskSha);assert.equal(boundReceipt.uncertaintyKind,'RECONSTRUCTION_DEPTH_EDGE');
   assert.equal(boundReceipt.handoffEligible,false);
+  const forged={...riskReceipt,semanticProtectionVerified:true};
+  assert.throws(()=>validateReconstructionUncertainty(forged,boundContext,bound.binding,boundScene,
+   new Uint8Array([255,0,0,255]),boundRiskSha,boundSceneSha),/LINEAGE_HOLD/);
+  const invalid=await request({type:'load',id:7,session:4,context:boundContext,source,scene:boundSceneFile,
+   uncertainty:new Blob([Uint8Array.of(255,1,0,255)]),masterReceipt:new Blob([JSON.stringify({...riskReceipt,uncertaintySha:await fileSha256(new Blob([Uint8Array.of(255,1,0,255)]),4)})])});
+  assert.equal(invalid.error,'RECONSTRUCTION_UNCERTAINTY_BINARY_HOLD');
  }finally{await worker.terminate();}
 });
 

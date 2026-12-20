@@ -72,8 +72,8 @@ if(root){
  function renderSoon(){if(!worker||!baseline)return;if(busy){pending=true;return;}busy=true;receipt.disabled=true;worker.postMessage({type:"render",session,id:++id,pose:pose()});}
  function start(){
   if(!context)return;const source=file("spatial-source"),scene=file("spatial-scene"),mask=file("spatial-mask"),manifest=file("spatial-mask-meta"),uncertainty=file("spatial-uncertainty"),masterReceipt=file("spatial-master-receipt");
-  if(!source||!scene||!!mask!==!!manifest||!!uncertainty!==!!masterReceipt||uncertainty&&!mask){
-   status.textContent="Выберите источник, сцену и полный комплект маски. Для TIFF: foreground, манифест, uncertainty и receipt текущей ревизии.";return;
+  if(!source||!scene||!!mask!==!!manifest||!!uncertainty!==!!masterReceipt){
+   status.textContent="Выберите источник, сцену и полный комплект доказательств. Для TIFF: foreground + манифест + uncertainty + receipt; для source-bound display допустима отдельная reconstruction uncertainty + receipt.";return;
   }
   stop();load.disabled=true;busy=true;status.textContent="Проверка SHA и 3D-растеризация локально…";
   const active=session;
@@ -99,7 +99,7 @@ if(root){
    const hint=suggestion?` · Чтобы вместить защищённые точки, задайте сдвиг центра X = ${suggestion[0]}, Y = ${suggestion[1]} px`:"";
    const uncertaintyCount=d.projectedUncertainty?.reduce((a,v)=>a+(v===255),0);
    q("#spatial-meta").textContent="Геометрический риск: "+(d.meta.unseenFraction*100).toFixed(2)+"%"+framing+overlap+sensitivity+hint+
-    (uncertaintyCount!==undefined?" · "+(d.uncertaintyKind==="DIRECT_CONTOUR"?"Неопределённость контуров":"Риск переноса / заполнения")+": "+(uncertaintyCount*100/(d.meta.width*d.meta.height)).toFixed(2)+"%":" · карта неопределённости не загружена")+
+    (uncertaintyCount!==undefined?" · "+(d.uncertaintyKind==="DIRECT_CONTOUR"?"Неопределённость контуров":d.uncertaintyKind==="RECONSTRUCTION_DEPTH_EDGE"?"Неопределённость глубины Gaussian":"Риск переноса / заполнения")+": "+(uncertaintyCount*100/(d.meta.width*d.meta.height)).toFixed(2)+"%":" · карта неопределённости не загружена")+
     " · все пиксели пространственного результата не подтверждены";
    if(pending){pending=false;renderSoon();}
   };

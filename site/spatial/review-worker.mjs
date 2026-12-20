@@ -1,5 +1,5 @@
 import {renderGaussianScene} from "./gaussian_renderer.mjs";
-import {validateSceneSource,validateProtection,validateMasterProtection,fileSha256,contextKey,MAX_SOURCE_BYTES,MAX_SCENE_BYTES,initialPose} from "./review-contract.mjs";
+import {validateSceneSource,validateProtection,validateMasterProtection,validateReconstructionUncertainty,fileSha256,contextKey,MAX_SOURCE_BYTES,MAX_SCENE_BYTES,initialPose} from "./review-contract.mjs";
 let active=null,loadEpoch=0;
 function render(state,pose){
  const {yaw,pitch,roll,pivot,translation,shift,focalScale}=pose;
@@ -20,7 +20,7 @@ self.onmessage=async({data:d})=>{
    const candidate=JSON.parse(await d.scene.text());
    const binding=validateSceneSource(candidate,sourceSha,d.context);
    let protection=null,uncertainty=null,protectionSha=null,uncertaintySha=null,masterMaskReceiptSha=null,uncertaintyKind=null;
-   if(d.mask||d.manifest||d.uncertainty||d.masterReceipt){
+   if(d.mask||d.manifest){
     if(!d.mask||!d.manifest||d.manifest.size>16384)throw Error("PROTECTION_PAIR_REQUIRED");
     protectionSha=await fileSha256(d.mask,50_000_000);
     const manifest=JSON.parse(await d.manifest.text());
@@ -33,6 +33,14 @@ self.onmessage=async({data:d})=>{
       new Uint8Array(await d.uncertainty.arrayBuffer()),uncertaintySha,d.source.size);
      uncertainty=validated.map;uncertaintyKind=validated.kind;
     }else if(d.uncertainty||d.masterReceipt)throw Error("MASTER_MASK_ON_ORIGINAL_HOLD");
+   }else if(d.uncertainty||d.masterReceipt){
+    if(binding.kind!=="BOUND_DISPLAY"||!d.uncertainty||!d.masterReceipt||d.masterReceipt.size>16384)
+     throw Error("RECONSTRUCTION_UNCERTAINTY_BUNDLE_HOLD");
+    uncertaintySha=await fileSha256(d.uncertainty,50_000_000);
+    masterMaskReceiptSha=await fileSha256(d.masterReceipt,16384);
+    const validated=validateReconstructionUncertainty(JSON.parse(await d.masterReceipt.text()),d.context,binding,candidate,
+     new Uint8Array(await d.uncertainty.arrayBuffer()),uncertaintySha,sceneSha);
+    uncertainty=validated.map;uncertaintyKind=validated.kind;
    }
    const state={session:d.session,scene:candidate,binding,sceneSha,protection,uncertainty,protectionSha,uncertaintySha,
     masterMaskReceiptSha,uncertaintyKind,reviewContextKey:contextKey(d.context)};
@@ -46,3 +54,4 @@ self.onmessage=async({data:d})=>{
   }
  }catch(e){self.postMessage({type:"error",id:d.id,session:d.session,error:String(e?.message||e).slice(0,160)});}
 };
+

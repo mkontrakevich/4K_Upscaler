@@ -134,6 +134,30 @@ export function validateMasterProtection(receipt,context,manifest,protection,unc
   kind:direct?"DIRECT_CONTOUR":"TECH_REPLAY_MIXED_OR_PADDING"};
 }
 
+export function validateReconstructionUncertainty(receipt,context,binding,scene,bytes,actualSha,sceneSha){
+ const size=scene?.sourceSize,w=size?.[0],h=size?.[1],lineage=scene?.reconstructionLineage;
+ if(binding?.kind!=="BOUND_DISPLAY"||receipt?.schema!=="mg4k-reconstruction-uncertainty-v1"||
+  receipt.status!=="REVIEW_ONLY_UNVERIFIED"||receipt.handoffEligible!==false||
+  receipt.semanticProtectionVerified!==false||receipt.hiddenGeometryVerified!==false||
+  receipt.method!=="NEAREST_SOURCE_CELL_DEPTH_EDGE_V1"||receipt.sceneSha!==sceneSha||
+  receipt.sourceSha!==binding.sceneSourceSha||receipt.sourceSha!==scene?.sourceSha||
+  receipt.reconstructionLineageSha!==binding.reconstructionLineageSha||
+  receipt.reconstructionLineageSha!==lineage?.receiptSha||receipt.inputApproval!==binding.inputApproval||
+  !sha(actualSha)||receipt.uncertaintySha!==actualSha||
+  ![w,h,receipt.width,receipt.height,receipt.gridWidth,receipt.gridHeight,receipt.uncertainPixels].every(Number.isSafeInteger)||
+  w<1||h<1||w*h>50_000_000||receipt.width!==w||receipt.height!==h||
+  receipt.gridWidth!==scene.width||receipt.gridHeight!==scene.height||
+  !(bytes instanceof Uint8Array)||bytes.length!==w*h)
+  throw Error("RECONSTRUCTION_UNCERTAINTY_LINEAGE_HOLD");
+ let uncertain=0;
+ for(const value of bytes){
+  if(value!==0&&value!==255)throw Error("RECONSTRUCTION_UNCERTAINTY_BINARY_HOLD");
+  uncertain+=value===255;
+ }
+ if(uncertain!==receipt.uncertainPixels)throw Error("RECONSTRUCTION_UNCERTAINTY_COUNTS_HOLD");
+ return {map:{sourceSha:binding.sceneSourceSha,width:w,height:h,pixels:bytes},kind:"RECONSTRUCTION_DEPTH_EDGE"};
+}
+
 export const initialPose=()=>({yaw:0,pitch:0,roll:0,pivot:[0,0,0],translation:[0,0,0],shift:[0,0],focalScale:1});
 
 // A replayable local QA receipt. It documents the rendered pose, not technical
@@ -148,8 +172,9 @@ export async function makeSpatialReceipt(context,binding,frame){
    (frame.uncertaintySha!==null&&!sha(frame.uncertaintySha))||
    (frame.masterMaskReceiptSha!==null&&!sha(frame.masterMaskReceiptSha))||
    (!!frame.uncertaintySha!==!!frame.masterMaskReceiptSha)||
-   (frame.uncertaintySha&&(binding.kind!=="TECH_MASTER"||!frame.protectionSha||
-      !["DIRECT_CONTOUR","TECH_REPLAY_MIXED_OR_PADDING"].includes(frame.uncertaintyKind)))||
+   (frame.uncertaintySha&&(
+      binding.kind==="TECH_MASTER"?(!frame.protectionSha||!["DIRECT_CONTOUR","TECH_REPLAY_MIXED_OR_PADDING"].includes(frame.uncertaintyKind)):
+      binding.kind==="BOUND_DISPLAY"?(frame.protectionSha||frame.uncertaintyKind!=="RECONSTRUCTION_DEPTH_EDGE"):true))||
    (binding.kind==="TECH_MASTER"&&frame.protectionSha&&!frame.uncertaintySha))throw Error("SPATIAL_RECEIPT_LINEAGE_HOLD");
  const n=m.width*m.height;
  if(![m.width,m.height].every(v=>Number.isInteger(v)&&v>0&&v<=1024)||
