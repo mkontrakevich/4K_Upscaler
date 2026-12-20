@@ -1,6 +1,7 @@
 import {readTechnicalCandidate,diagnosticStatus} from "./editorial_diagnostic_protocol.js";
 import {spatialHandoffGate} from "./spatial_handoff_gate.mjs";
 import {validateSpatialArtifactHeads,buildSpatialCandidate,buildSpatialApproval} from "./spatial_candidate_transaction.mjs";
+import {SPATIAL_UPLOAD_POLICY,SPATIAL_UPLOAD_TTL_MS,SPATIAL_UPLOAD_ARTIFACTS,validateSpatialUploadIntentRequest,buildSpatialUploadIntent,spatialUploadDescriptor,constantTimeHexEqual} from "./spatial_artifact_upload.mjs";
 import {geometryExperienceStatus,geometryExperiencePreview,recordGeometryExperienceFeedback,acceptGeometryCandidate,readCandidateReview} from "./editorial_geometry_experience.js";
 import {fullExtentProof} from "./editorial_full_extent_proof.js";
 // Per-upload Editorial Photo records. Historical DSC09818/V9/V10 artifacts are never mutated.
@@ -18,6 +19,7 @@ const LOCKS = Object.freeze({geometry:"HARD",perspective:"HARD",composition:"HAR
 const hash = async bytes => [...new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))].map(v=>v.toString(16).padStart(2,"0")).join("");
 const shaBytes=hex=>Uint8Array.from(String(hex).match(/.{2}/g)||[],h=>parseInt(h,16)).buffer;
 const hex=bytes=>[...new Uint8Array(bytes)].map(v=>v.toString(16).padStart(2,"0")).join("");
+const randomHex=length=>{const bytes=new Uint8Array(length);crypto.getRandomValues(bytes);return hex(bytes.buffer)};
 
 
 export async function createEditorialIntakeJob(env,session,{filename,mime,source_key,source_sha256,bytes,
@@ -968,6 +970,80 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     const result=await env.TROPICANA_EDITORIAL_R2.put(key(id,"technical/canvas-warning.json"),JSON.stringify(consent),
       {onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
     return result?json({ok:true}):json({error:"canvas_warning_conflict"},409);
+  }
+  if(path==="/api/editorial/job/spatial-upload-intent"&&method==="POST"){
+    if(env.SPATIAL_UPLOAD_POLICY!==SPATIAL_UPLOAD_POLICY)return json({error:"spatial_upload_disabled"},403);
+    if(owner.auth_mode!=="SESSION")return json({error:"authenticated_session_required"},403);
+    if(!a.approved||!a.output||a.spatialCandidate||a.imported)return json({error:"approved_unregistered_current_output_required"},409);
+    const length=Number(request.headers.get("content-length"));
+    if(!Number.isSafeInteger(length)||length<1||length>2*1024*1024)return json({error:"spatial_intent_body_length_required"},413);
+    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
+    const context={jobId:id,revision:job.revision_num||1,sourceSha:job.source_sha256,
+      techMasterSha:a.q.master_sha256,masterSha:a.output.master_sha256,width:a.q.width,height:a.q.height,
+      artifactPrefix:key(id,"spatial/artifacts/")};
+    if(!validateSpatialUploadIntentRequest(input,context))return json({error:"SPATIAL_UPLOAD_AUTHORIZATION_HOLD"},409);
+    const intentId=crypto.randomUUID(),token=randomHex(32),tokenSha=await hash(new TextEncoder().encode(token));
+    const createdAt=new Date(),expiresAt=new Date(createdAt.getTime()+SPATIAL_UPLOAD_TTL_MS);
+    const intent=buildSpatialUploadIntent(input,context,{intentId,tokenSha,
+      createdAt:createdAt.toISOString(),expiresAt:expiresAt.toISOString()});
+    if(!intent)return json({error:"SPATIAL_UPLOAD_AUTHORIZATION_HOLD"},409);
+    const raw=JSON.stringify(intent),intentSha=await hash(new TextEncoder().encode(raw));
+    const written=await env.TROPICANA_EDITORIAL_R2.put(key(id,"spatial/upload-intents/"+intentId+".json"),raw,{
+      onlyIf:new Headers({"If-None-Match":"*"}),sha256:shaBytes(intentSha),
+      httpMetadata:{contentType:"application/json"},customMetadata:{sha256:intentSha,job_id:id,
+        revision:String(job.revision_num||1),source_sha256:job.source_sha256,
+        tech_master_sha256:a.q.master_sha256,master_sha256:a.output.master_sha256}});
+    if(!written)return json({error:"spatial_upload_intent_conflict"},409);
+    return json({ok:true,status:"AUTHORIZED_NOT_UPLOADED",upload_intent_id:intentId,
+      upload_token:token,expires_at:intent.expiresAt,allowed_artifacts:Object.keys(SPATIAL_UPLOAD_ARTIFACTS),
+      approval_authorized:false,handoff_authorized:false},201);
+  }
+  if(path==="/api/editorial/job/spatial-artifact"&&method==="PUT"){
+    if(env.SPATIAL_UPLOAD_POLICY!==SPATIAL_UPLOAD_POLICY)return json({error:"spatial_upload_disabled"},403);
+    if(owner.auth_mode!=="SESSION")return json({error:"authenticated_session_required"},403);
+    if(!a.approved||!a.output||a.spatialCandidate||a.imported)return json({error:"approved_unregistered_current_output_required"},409);
+    const intentId=String(url.searchParams.get("intent")||""),kind=String(url.searchParams.get("kind")||"");
+    if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(intentId)||
+      !Object.prototype.hasOwnProperty.call(SPATIAL_UPLOAD_ARTIFACTS,kind))return json({error:"invalid_spatial_upload_target"},400);
+    const intentObject=await env.TROPICANA_EDITORIAL_R2.get(key(id,"spatial/upload-intents/"+intentId+".json"));
+    if(!intentObject)return json({error:"spatial_upload_intent_not_found"},404);
+    const intentNativeSha=intentObject.checksums?.sha256?hex(intentObject.checksums.sha256):null;
+    if(intentObject.httpMetadata?.contentType!=="application/json"||!SHA.test(String(intentNativeSha||""))||
+      intentObject.customMetadata?.sha256!==intentNativeSha||intentObject.customMetadata?.job_id!==id||
+      Number(intentObject.customMetadata?.revision)!==(job.revision_num||1)||
+      intentObject.customMetadata?.source_sha256!==job.source_sha256||
+      intentObject.customMetadata?.tech_master_sha256!==a.q.master_sha256||
+      intentObject.customMetadata?.master_sha256!==a.output.master_sha256)
+      return json({error:"spatial_upload_intent_integrity_HOLD"},409);
+    let intent;try{intent=await intentObject.json()}catch{return json({error:"spatial_upload_intent_integrity_HOLD"},409)}
+    const token=String(request.headers.get("x-spatial-upload-token")||"");
+    const tokenSha=await hash(new TextEncoder().encode(token));
+    if(!constantTimeHexEqual(tokenSha,intent.tokenSha))return json({error:"spatial_upload_token_invalid"},403);
+    const context={jobId:id,revision:job.revision_num||1,sourceSha:job.source_sha256,
+      techMasterSha:a.q.master_sha256,masterSha:a.output.master_sha256,width:a.q.width,height:a.q.height,
+      artifactPrefix:key(id,"spatial/artifacts/")};
+    const descriptor=spatialUploadDescriptor(intent,kind,context,new Date().toISOString());
+    if(!descriptor)return json({error:"SPATIAL_UPLOAD_INTENT_LINEAGE_HOLD"},409);
+    const length=Number(request.headers.get("content-length"));
+    if(length!==descriptor.bytes||request.headers.get("content-type")!==descriptor.contentType||!request.body)
+      return json({error:"SPATIAL_ARTIFACT_TRANSPORT_HOLD"},409);
+    const matches=head=>!!head&&head.size===descriptor.bytes&&head.httpMetadata?.contentType===descriptor.contentType&&
+      head.customMetadata?.sha256===descriptor.sha256&&head.customMetadata?.job_id===id&&
+      Number(head.customMetadata?.revision)===(job.revision_num||1)&&head.customMetadata?.source_sha256===job.source_sha256&&
+      head.customMetadata?.tech_master_sha256===a.q.master_sha256&&head.customMetadata?.master_sha256===a.output.master_sha256&&
+      head.customMetadata?.upload_intent_id===intentId&&head.checksums?.sha256&&hex(head.checksums.sha256)===descriptor.sha256;
+    const existing=await env.TROPICANA_EDITORIAL_R2.head(descriptor.key);
+    if(existing)return matches(existing)?json({ok:true,idempotent:true,kind,sha256:descriptor.sha256}):json({error:"spatial_artifact_conflict"},409);
+    let stored;try{
+      stored=await env.TROPICANA_EDITORIAL_R2.put(descriptor.key,request.body,{
+        onlyIf:new Headers({"If-None-Match":"*"}),sha256:shaBytes(descriptor.sha256),
+        httpMetadata:{contentType:descriptor.contentType},customMetadata:{sha256:descriptor.sha256,kind,
+          job_id:id,revision:String(job.revision_num||1),source_sha256:job.source_sha256,
+          tech_master_sha256:a.q.master_sha256,master_sha256:a.output.master_sha256,upload_intent_id:intentId}});
+    }catch{return json({error:"SPATIAL_ARTIFACT_HASH_HOLD"},409)}
+    const head=await env.TROPICANA_EDITORIAL_R2.head(descriptor.key);
+    if(!matches(head))return json({error:"SPATIAL_ARTIFACT_PERSISTENCE_HOLD"},409);
+    return json({ok:true,idempotent:!stored,kind,sha256:descriptor.sha256},stored?201:200);
   }
   if(path==="/api/editorial/job/spatial-candidate"&&method==="POST"){
     if(owner.auth_mode!=="SESSION")return json({error:"authenticated_session_required"},403);
