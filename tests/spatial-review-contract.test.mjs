@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {spatialContext,contextKey,validateSceneSource,validateProtection,validateMasterProtection,fileSha256,initialPose,makeSpatialReceipt,summarizeRisk} from '../site/spatial/review-contract.mjs';
 import {renderGaussianScene} from '../src/gaussian_renderer.mjs';
-const a='a'.repeat(64),b='b'.repeat(64);
+const a='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64);
 const data={job_id:'one',revision_num:1,source_sha256:a,technical_master_ready:true,technical_qa:{master_sha256:b},approval:{decision:'APPROVED'}};
 const scene=(sourceSha=a)=>({schema:'mg4k-gaussian-visible-v1',status:'REVIEW_ONLY',sourceSha,metricScaleVerified:false,opticsVerified:false,
  model:{id:'depth-anything/Depth-Anything-V2-Small-hf',revision:'5426e4f0f36572d16453bbda7a8389317b1bef99',weightsSha:'3152477ce0d8d6978d76b995120de97cb5b928701fd0f817769f59e249a16b70',license:'Apache-2.0'},
@@ -24,6 +24,25 @@ test('invalid model and missing or displaced source sample fail closed',()=>{
  assert.throws(()=>validateSceneSource({...s,model:{...s.model,license:'unknown'}},a,c),/MODEL_HOLD/);
  s.splats[1].sourcePixel=[0,0];assert.throws(()=>validateSceneSource(s,a,c),/SAMPLE_HOLD/);
  const t=scene();t.splats[0].mean[0]+=1;assert.throws(()=>validateSceneSource(t,a,c),/SAMPLE_HOLD/);
+});
+test('source-bound display inherits original and TECH lineage but never handoff authority',()=>{
+ const q={job_id:'one',source_sha256:a,master_sha256:b,master_bit_depth:16,technical_status:'TECHNICAL_QA_PASS',HDR_applied:false,generative_processing:false,width:2,height:2,master_bytes:197_684_640};
+ const ctx=spatialContext({...data,technical_qa:q});
+ assert.deepEqual(ctx.masterMetadata,{width:2,height:2,bytes:197_684_640});assert.equal(ctx.masterGrid,null);
+ const lineage={schema:'mg4k-reconstruction-lineage-v1',receiptSha:'d'.repeat(64),originalSha:a,technicalMasterSha:b,displaySha:c,
+  displayPolicy:'MANUAL_SOURCE_BOUND_DISPLAY_V1',technicalMasterSize:[2,2],manualDisplayApproval:'PENDING',approvalArtifactSha:null,
+  approvalIdentityVerified:false};
+ const pending={...scene(c),sourceSize:[2,2],reconstructionLineage:lineage,inputApproval:'PENDING',handoffEligible:false};
+ const binding=validateSceneSource(pending,c,ctx);
+ assert.deepEqual(binding,{kind:'BOUND_DISPLAY',status:'REVIEW_ONLY_UNVERIFIED',masterApproved:true,sceneSourceSha:c,
+  reconstructionLineageSha:'d'.repeat(64),inputApproval:'PENDING'});
+ const approved={...pending,inputApproval:'APPROVED',reconstructionLineage:{...lineage,manualDisplayApproval:'APPROVED',approvalArtifactSha:'e'.repeat(64)}};
+ assert.equal(validateSceneSource(approved,c,ctx).inputApproval,'APPROVED');assert.equal(approved.handoffEligible,false);
+ for(const bad of [{...pending,handoffEligible:true},{...pending,reconstructionLineage:{...lineage,originalSha:b}},
+  {...pending,reconstructionLineage:{...lineage,approvalArtifactSha:'e'.repeat(64)}},
+  {...approved,reconstructionLineage:{...approved.reconstructionLineage,approvalIdentityVerified:true}}])
+  assert.throws(()=>validateSceneSource(bad,c,ctx),/RECONSTRUCTION_LINEAGE_HOLD/);
+ assert.throws(()=>validateSceneSource(pending,c,{...ctx,masterMetadata:null}),/RECONSTRUCTION_LINEAGE_HOLD/);
 });
 test('mask hashes, polarity and source binding checked; projected pixels remain unverified',async()=>{
  const pixels=Uint8Array.of(0,255,0,255),hash=await fileSha256(new Blob([pixels]),4),manifest={schema:'mg4k-source-protection-v1',status:'REVIEW_ONLY_UNVERIFIED',coordinateSpace:'exif-oriented-source-pixels',foreground:255,transportSha:b,sourceSha:a,maskSha:hash,width:2,height:2};
@@ -84,6 +103,17 @@ test('actual review-worker load/render protocol transfers local masks and reject
   const bad=await request({...payload,id:4,session:2,scene:new Blob([JSON.stringify({...scene(sourceSha),sourceSize:[4,4]})])});
   assert.equal(bad.type,'error');assert.equal(bad.error,'PROTECTION_LINEAGE_HOLD');
   assert.equal((await request({type:'render',id:5,session:2,pose:initialPose()})).error,'SCENE_NOT_LOADED');
+  const q={job_id:'one',source_sha256:a,master_sha256:b,master_bit_depth:16,technical_status:'TECHNICAL_QA_PASS',HDR_applied:false,generative_processing:false,width:2,height:2,master_bytes:197_684_640};
+  const boundContext=spatialContext({...data,technical_qa:q}),lineage={schema:'mg4k-reconstruction-lineage-v1',receiptSha:'d'.repeat(64),
+   originalSha:a,technicalMasterSha:b,displaySha:sourceSha,displayPolicy:'MANUAL_SOURCE_BOUND_DISPLAY_V1',technicalMasterSize:[2,2],
+   manualDisplayApproval:'PENDING',approvalArtifactSha:null,approvalIdentityVerified:false};
+  const boundScene={...scene(sourceSha),sourceSize:[2,2],reconstructionLineage:lineage,inputApproval:'PENDING',handoffEligible:false};
+  const bound=await request({type:'load',id:6,session:3,context:boundContext,source,scene:new Blob([JSON.stringify(boundScene)])});
+  assert.equal(bound.type,'loaded');assert.equal(bound.binding.kind,'BOUND_DISPLAY');assert.equal(bound.binding.inputApproval,'PENDING');
+  assert.equal(boundContext.masterGrid,null);assert.equal(boundContext.masterMetadata.bytes,197_684_640);
+  const boundReceipt=await makeSpatialReceipt(boundContext,bound.binding,bound);
+  assert.equal(boundReceipt.reconstructionLineageSha,'d'.repeat(64));assert.equal(boundReceipt.inputApproval,'PENDING');
+  assert.equal(boundReceipt.handoffEligible,false);
  }finally{await worker.terminate();}
 });
 
@@ -191,3 +221,4 @@ test('risk counts partition visible contributions and reject unknown codes',()=>
  frame.riskCause[3]=4;
  assert.throws(()=>summarizeRisk(frame),/RISK_CAUSE_HOLD/);
 });
+

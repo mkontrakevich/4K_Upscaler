@@ -7,22 +7,41 @@ export function spatialContext(data){
  const masterSha=data.technical_master_ready===true&&sha(q?.master_sha256)?q.master_sha256:null;
  // These fields are published read-only from verifiedTech. Local copies are
  // lineage checks, never independent server attestations.
- const masterGrid=masterSha&&q.job_id===data.job_id&&q.source_sha256===data.source_sha256&&
+ const masterMetadata=masterSha&&q.job_id===data.job_id&&q.source_sha256===data.source_sha256&&
   q.master_bit_depth===16&&q.technical_status==="TECHNICAL_QA_PASS"&&q.HDR_applied===false&&q.generative_processing===false&&
-  [q.width,q.height,q.master_bytes].every(n=>Number.isSafeInteger(n)&&n>0)&&q.width*q.height<=50_000_000&&q.master_bytes<=MAX_SOURCE_BYTES
+  [q.width,q.height,q.master_bytes].every(n=>Number.isSafeInteger(n)&&n>0)&&q.width*q.height<=50_000_000&&q.master_bytes<=MAX_MASTER_BYTES
   ?{width:q.width,height:q.height,bytes:q.master_bytes}:null;
- return {jobId:data.job_id,revision,sourceSha:data.source_sha256,masterSha,masterGrid,
+ // Keep verified dimensions and byte count for a source-bound display even
+ // when the RGB16 TECH file itself is too large to load into the browser.
+ // Pixel masks still require masterGrid and therefore retain the lower cap.
+ const masterGrid=masterMetadata&&masterMetadata.bytes<=MAX_SOURCE_BYTES?masterMetadata:null;
+ return {jobId:data.job_id,revision,sourceSha:data.source_sha256,masterSha,masterMetadata,masterGrid,
   masterApproved:!!masterSha&&data.approval?.decision==="APPROVED"};
 }
-export const contextKey=c=>c?JSON.stringify([c.jobId,c.revision,c.sourceSha,c.masterSha,c.masterGrid,c.masterApproved]):"";
-export const MAX_SOURCE_BYTES=128*1024*1024,MAX_SCENE_BYTES=96*1024*1024;
+export const contextKey=c=>c?JSON.stringify([c.jobId,c.revision,c.sourceSha,c.masterSha,c.masterMetadata,c.masterGrid,c.masterApproved]):"";
+export const MAX_SOURCE_BYTES=128*1024*1024,MAX_MASTER_BYTES=256*1024*1024,MAX_SCENE_BYTES=96*1024*1024;
 export async function fileSha256(file,max){
  if(!file||!Number.isInteger(file.size)||file.size<1||file.size>max)throw Error("FILE_SIZE_HOLD");
  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await file.arrayBuffer())),b=>b.toString(16).padStart(2,"0")).join("");
 }
 export function validateSceneSource(scene,sourceSha,context){
  if(!context||!sha(sourceSha)||scene?.sourceSha!==sourceSha)throw Error("SCENE_SOURCE_MISMATCH");
- const kind=sourceSha===context.masterSha?"TECH_MASTER":sourceSha===context.sourceSha?"ORIGINAL":null;
+ let kind=sourceSha===context.masterSha?"TECH_MASTER":sourceSha===context.sourceSha?"ORIGINAL":null;
+ const lineage=scene?.reconstructionLineage;
+ if(!kind&&lineage){
+  const size=scene.sourceSize,g=context.masterMetadata,approval=lineage.manualDisplayApproval;
+  if(lineage.schema!=="mg4k-reconstruction-lineage-v1"||!sha(lineage.receiptSha)||lineage.originalSha!==context.sourceSha||
+    lineage.technicalMasterSha!==context.masterSha||lineage.displaySha!==sourceSha||
+    !["MANUAL_SOURCE_BOUND_DISPLAY_V1","GLOBAL_DISPLAY_GAMMA_V1"].includes(lineage.displayPolicy)||
+    !Array.isArray(size)||size.length!==2||!size.every(Number.isSafeInteger)||!g||
+    size[0]!==g.width||size[1]!==g.height||!Array.isArray(lineage.technicalMasterSize)||
+    lineage.technicalMasterSize[0]!==g.width||lineage.technicalMasterSize[1]!==g.height||
+    !["PENDING","APPROVED"].includes(approval)||scene.inputApproval!==approval||scene.handoffEligible!==false||
+    lineage.approvalIdentityVerified!==false||
+    (approval==="PENDING"?lineage.approvalArtifactSha!==null:!sha(lineage.approvalArtifactSha)))
+    throw Error("SCENE_RECONSTRUCTION_LINEAGE_HOLD");
+  kind="BOUND_DISPLAY";
+ }
  if(!kind)throw Error("ACTIVE_REVISION_SOURCE_MISMATCH");
  if(scene.schema!=="mg4k-gaussian-visible-v1"||scene.status!=="REVIEW_ONLY"||scene.metricScaleVerified!==false||scene.opticsVerified!==false||
   scene.model?.id!=="depth-anything/Depth-Anything-V2-Small-hf"||scene.model?.revision!=="5426e4f0f36572d16453bbda7a8389317b1bef99"||
@@ -39,6 +58,8 @@ export function validateSceneSource(scene,sourceSha,context){
      Math.abs(k.fx*X/Z+k.cx-x)>1e-4||Math.abs(k.fy*Y/Z+k.cy-y)>1e-4)throw Error("SCENE_SOURCE_SAMPLE_HOLD");
   occupied[y*w+x]=1;
  }
+ if(kind==="BOUND_DISPLAY")return {kind,status:"REVIEW_ONLY_UNVERIFIED",masterApproved:context.masterApproved,
+  sceneSourceSha:sourceSha,reconstructionLineageSha:lineage.receiptSha,inputApproval:lineage.manualDisplayApproval};
  return {kind,status:"REVIEW_ONLY_UNVERIFIED",masterApproved:kind==="TECH_MASTER"&&context.masterApproved};
 }
 export function validateProtection(manifest,bytes,actualSha,sourceSha,sourceSize){
@@ -120,8 +141,9 @@ export const initialPose=()=>({yaw:0,pitch:0,roll:0,pivot:[0,0,0],translation:[0
 export async function makeSpatialReceipt(context,binding,frame){
  const m=frame?.meta;
  if(!context||frame?.reviewContextKey!==contextKey(context)||binding?.status!=="REVIEW_ONLY_UNVERIFIED"||!sha(frame?.sceneSha)||
-   m?.status!=="REVIEW_ONLY"||m.sourceSha!==(binding.kind==="TECH_MASTER"?context.masterSha:context.sourceSha)||
-   !["ORIGINAL","TECH_MASTER"].includes(binding.kind)||!sha(m.sourceSha)||
+   m?.status!=="REVIEW_ONLY"||m.sourceSha!==(binding.sceneSourceSha??(binding.kind==="TECH_MASTER"?context.masterSha:context.sourceSha))||
+   !["ORIGINAL","TECH_MASTER","BOUND_DISPLAY"].includes(binding.kind)||!sha(m.sourceSha)||
+   (binding.kind==="BOUND_DISPLAY"&&(!sha(binding.reconstructionLineageSha)||!["PENDING","APPROVED"].includes(binding.inputApproval)))||
    (frame.protectionSha!==null&&!sha(frame.protectionSha))||
    (frame.uncertaintySha!==null&&!sha(frame.uncertaintySha))||
    (frame.masterMaskReceiptSha!==null&&!sha(frame.masterMaskReceiptSha))||
@@ -180,6 +202,7 @@ export async function makeSpatialReceipt(context,binding,frame){
   sceneSourceKind:binding.kind,sceneSourceSha:m.sourceSha,sceneSha:frame.sceneSha,sourceProtectionSha:frame.protectionSha,
   sourceUncertaintySha:frame.uncertaintySha,masterMaskReceiptSha:frame.masterMaskReceiptSha,
   uncertaintyKind:frame.uncertaintyKind,contextMasterApproved:binding.masterApproved===true,
+  reconstructionLineageSha:binding.reconstructionLineageSha??null,inputApproval:binding.inputApproval??"UNAVAILABLE",
   width:m.width,height:m.height,requestedPose:p,cameraPose:m.pose,intrinsics:m.intrinsics,
   nativeFraming:framing,nativeOwnership:ownership??null,
   riskBreakdown:causes,nativeDepthSensitivity:depths,
@@ -205,3 +228,4 @@ export function summarizeRisk({riskCause,unknownMask,projectedProtection}){
  const groups=([unflagged,coverageOnly,depthEdgeOnly,both])=>({unflagged,coverageOnly,depthEdgeOnly,both});
  return {all:groups(all),projectedProtection:projectedProtection?groups(protectedPixels):null};
 }
+

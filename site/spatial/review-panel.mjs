@@ -84,7 +84,8 @@ if(root){
    if(d.type==="error"){stop();status.textContent="HOLD: "+d.error;return;}
    if(d.type==="loaded"){baseline=d;binding=d.binding;disable(false);load.disabled=false;}
    latest=d;repaint();receipt.disabled=false;
-   const kind=binding?.kind==="TECH_MASTER"?"TIFF текущей версии"+(binding.masterApproved?" · утверждён отдельно":" · не утверждён"):"Оригинал · оптика не подтверждена";
+   const kind=binding?.kind==="TECH_MASTER"?"TIFF текущей версии"+(binding.masterApproved?" · утверждён отдельно":" · не утверждён"):
+    binding?.kind==="BOUND_DISPLAY"?"Source-bound display · ручное утверждение "+binding.inputApproval.toLowerCase():"Оригинал · оптика не подтверждена";
    status.textContent=kind+" · REVIEW ONLY · не передаётся в MG4K";
    const f=d.meta.nativeFraming;
    const framing=f?` · Защищённые точки (${f.total}): за кадром ${f.outside}, за ближней плоскостью ${f.behind}, без однозначной проекции ${f.unresolved}. Перекрытия не проверены`:"";
@@ -127,3 +128,4 @@ if(root){
  setContext(window.MG4KSpatialContext||null);
  disable(true);
 }
+
