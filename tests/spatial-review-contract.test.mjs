@@ -114,6 +114,7 @@ test('actual review-worker load/render protocol transfers local masks and reject
   const boundRisk=new Blob([Uint8Array.of(255,0,0,255)]),boundRiskSha=await fileSha256(boundRisk,4);
   const riskReceipt={schema:'mg4k-reconstruction-uncertainty-v1',status:'REVIEW_ONLY_UNVERIFIED',handoffEligible:false,
    semanticProtectionVerified:false,hiddenGeometryVerified:false,method:'NEAREST_SOURCE_CELL_DEPTH_EDGE_V1',sceneSha:boundSceneSha,
+   jobId:'one',revision:1,contextSourceSha:a,contextMasterSha:b,
    sourceSha,reconstructionLineageSha:'d'.repeat(64),inputApproval:'PENDING',width:2,height:2,gridWidth:2,gridHeight:2,
    uncertaintySha:boundRiskSha,uncertainPixels:2};
   const bound=await request({type:'load',id:6,session:3,context:boundContext,source,scene:boundSceneFile,
@@ -239,4 +240,5 @@ test('risk counts partition visible contributions and reject unknown codes',()=>
  frame.riskCause[3]=4;
  assert.throws(()=>summarizeRisk(frame),/RISK_CAUSE_HOLD/);
 });
+
 

@@ -455,3 +455,12 @@ Applied locally to the actual bound DSC09818 scene: 7028×4688 native map, 3,192
 
 Local visual inspection shows the expected uncertainty following balcony rails, roof/ceiling transitions, people and disocclusion boundaries; it also exposes broad coarse-grid bands. This is a conservative depth-edge diagnostic, not precise physical occlusion or text/face segmentation. Local checks: 2 Python producer tests, 35 Node camera/rasterizer/Worker/contract tests and syntax pass. No private bytes, paid call, production request, approval or deployment. **2/8 = 25%, unchanged.** Next: independent full-resolution geometry/semantic annotations and text/face protection where present; EKB mask acceptance remains separate and open.
 
+## Iteration 33 — 2026-12-20 · revision-bound uncertainty and BOUND_DISPLAY browser gate
+
+The reconstruction uncertainty receipt now binds the active job, revision, original-source SHA and technical-master SHA in addition to the complete scene and uncertainty bytes. The offline producer requires the exact read-only TECH QA context: RGB16, TECHNICAL_QA_PASS, no HDR/generative processing, matching job/source/master and native dimensions. A changed revision, source, master, dimensions or readiness state fails closed before a map is emitted. Spatial Review independently verifies the same four context fields, so a valid old uncertainty file cannot be replayed after the job revision changes.
+
+The Chromium regression now includes an uncertainty-only BOUND_DISPLAY bundle with no foreground/text/face mask inputs. It requires the real page and Web Worker to load the source-bound scene, label Gaussian depth uncertainty, alter the rendered canvas through camera controls, download a receipt with all pixels unverified and handoff disabled, and reject the identical artifacts after a revision increment with RECONSTRUCTION_UNCERTAINTY_LINEAGE_HOLD. It also checks that no production/API request is made. Local contract checks pass: Python 3/3 and Node 9/9. The container's local Chromium wrapper is incomplete, so the browser scenario is delegated to the unchanged mandatory CI browser gate; this is a test-environment limitation, not acceptance evidence.
+
+No DSC09818 or EKB source bytes, masks or visuals were added to GitHub or sent to production/third-party APIs. No paid call, billing mutation, approval change or deployment. The exact DSC09818 receipt must be regenerated locally against its current revision before its uncertainty layer can be reloaded. **2/8 = 25%, unchanged; HOLD.**
+
+

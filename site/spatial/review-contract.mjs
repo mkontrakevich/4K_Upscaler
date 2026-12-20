@@ -140,6 +140,8 @@ export function validateReconstructionUncertainty(receipt,context,binding,scene,
   receipt.status!=="REVIEW_ONLY_UNVERIFIED"||receipt.handoffEligible!==false||
   receipt.semanticProtectionVerified!==false||receipt.hiddenGeometryVerified!==false||
   receipt.method!=="NEAREST_SOURCE_CELL_DEPTH_EDGE_V1"||receipt.sceneSha!==sceneSha||
+  receipt.jobId!==context.jobId||receipt.revision!==context.revision||
+  receipt.contextSourceSha!==context.sourceSha||receipt.contextMasterSha!==context.masterSha||
   receipt.sourceSha!==binding.sceneSourceSha||receipt.sourceSha!==scene?.sourceSha||
   receipt.reconstructionLineageSha!==binding.reconstructionLineageSha||
   receipt.reconstructionLineageSha!==lineage?.receiptSha||receipt.inputApproval!==binding.inputApproval||
@@ -253,4 +255,5 @@ export function summarizeRisk({riskCause,unknownMask,projectedProtection}){
  const groups=([unflagged,coverageOnly,depthEdgeOnly,both])=>({unflagged,coverageOnly,depthEdgeOnly,both});
  return {all:groups(all),projectedProtection:projectedProtection?groups(protectedPixels):null};
 }
+
 

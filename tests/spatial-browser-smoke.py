@@ -45,6 +45,88 @@ def master_fixture(directory):
     proof=directory/"synthetic.direct.json";proof.write_text(json.dumps(dict(schema="mg4k-master-direct-mask-v1",status="REVIEW_ONLY_UNVERIFIED",handoffEligible=False,jobId=job,revision=1,jobSourceSha=original_sha,masterSha=master_sha,width=w,height=h,maskSha=sha(mask.read_bytes()),uncertaintySha=sha(uncertainty.read_bytes()),guideSha="a"*64,transportSha=manifest["transportSha"],foregroundPixels=32,uncertainPixels=32,fullRasterExactReplay=False,method="DIRECT_GUIDED_MASTER_GRID")))
     return (master,scene,mask,meta),(context,uncertainty,proof)
 
+def bound_fixture(directory):
+    # Synthetic stand-in for a locally produced source-bound display. It
+    # exercises the exact BOUND_DISPLAY contract without a private photograph.
+    source,scene,mask,meta=fixture(directory)
+    w,h=24,16;display_sha=sha(source.read_bytes());original_sha="c"*64;master_sha="d"*64
+    job="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";revision=3
+    data=json.loads(scene.read_text())
+    data.update(handoffEligible=False,inputApproval="PENDING",reconstructionLineage=dict(
+        schema="mg4k-reconstruction-lineage-v1",receiptSha="e"*64,originalSha=original_sha,
+        technicalMasterSha=master_sha,displaySha=display_sha,displayPolicy="MANUAL_SOURCE_BOUND_DISPLAY_V1",
+        technicalMasterSize=[w,h],manualDisplayApproval="PENDING",approvalArtifactSha=None,
+        approvalIdentityVerified=False))
+    scene.write_text(json.dumps(data,separators=(",",":")))
+    context=directory/"bound.context.json"
+    context.write_text(json.dumps(dict(job_id=job,revision_num=revision,source_sha256=original_sha,
+        technical_master_ready=True,technical_qa=dict(job_id=job,source_sha256=original_sha,
+        master_sha256=master_sha,master_bit_depth=16,technical_status="TECHNICAL_QA_PASS",
+        HDR_applied=False,generative_processing=False,width=w,height=h,master_bytes=197_684_640))))
+    risk=directory/"bound.uncertainty.bin"
+    risk.write_bytes(bytes(255 if x==w//2 else 0 for y in range(h) for x in range(w)))
+    receipt=directory/"bound.uncertainty.json"
+    receipt.write_text(json.dumps(dict(schema="mg4k-reconstruction-uncertainty-v1",
+        status="REVIEW_ONLY_UNVERIFIED",handoffEligible=False,semanticProtectionVerified=False,
+        hiddenGeometryVerified=False,method="NEAREST_SOURCE_CELL_DEPTH_EDGE_V1",
+        sceneSha=sha(scene.read_bytes()),jobId=job,revision=revision,
+        contextSourceSha=original_sha,contextMasterSha=master_sha,sourceSha=display_sha,
+        reconstructionLineageSha="e"*64,inputApproval="PENDING",width=w,height=h,
+        gridWidth=w,gridHeight=h,uncertaintySha=sha(risk.read_bytes()),uncertainPixels=h)))
+    return (source,scene,mask,meta),(context,risk,receipt)
+
+def run_bound(files,bundle,browser_executable):
+    source,scene,_,_=map(Path,files);context_path,risk,receipt=map(Path,bundle)
+    ctx=json.loads(context_path.read_text());scene_data=json.loads(scene.read_text())
+    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(QuietServer,directory=str(ROOT/"site")))
+    thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+    base=f"http://127.0.0.1:{server.server_port}";blocked=[];errors=[]
+    try:
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=browser_executable,args=["--no-sandbox","--disable-dev-shm-usage"])
+            bc=browser.new_context(viewport={"width":1440,"height":1080},service_workers="block")
+            bc.route("**/*",lambda route: route.continue_() if route.request.url.startswith(base+"/") and route.request.method=="GET" and not route.request.url.startswith(base+"/api/") else (blocked.append((route.request.method,route.request.url)),route.abort()))
+            page=bc.new_page();page.on("pageerror",lambda e:errors.append(str(e)))
+            page.goto(base+"/editorial-photo.html")
+            page.evaluate("(d)=>window.dispatchEvent(new CustomEvent('mg4k-spatial-context',{detail:d}))",ctx)
+            panel=page.locator("#spatial-review");expect(panel).to_be_visible();panel.locator("summary").click()
+            def select():
+                for id,path in (("spatial-source",source),("spatial-scene",scene),
+                                ("spatial-uncertainty",risk),("spatial-master-receipt",receipt)):
+                    page.locator("#"+id).set_input_files(str(path))
+                assert page.locator("#spatial-mask").evaluate("(e)=>e.files.length")==0
+                assert page.locator("#spatial-mask-meta").evaluate("(e)=>e.files.length")==0
+            select();start=len(blocked);page.locator("#spatial-load").click()
+            expect(page.locator("#spatial-status")).to_contain_text("Source-bound display",timeout=60000)
+            expect(page.locator("#spatial-meta")).to_contain_text("Неопределённость глубины Gaussian")
+            expect(page.locator("#spatial-camera")).to_be_visible()
+            first=page.locator("#spatial-camera").evaluate("(c)=>c.toDataURL()")
+            page.locator('[data-pose="yaw"]').fill("8")
+            page.wait_for_function("(old)=>document.getElementById('spatial-camera').toDataURL()!==old",arg=first,timeout=60000)
+            page.locator('[data-pose="pivot"]').fill("2");page.locator('[data-pose="focal"]').fill("1.12")
+            expect(page.locator("#spatial-receipt")).to_be_enabled(timeout=60000)
+            with page.expect_download() as downloaded:page.locator("#spatial-receipt").click()
+            result=json.loads(Path(downloaded.value.path()).read_text())
+            assert result["sceneSourceKind"]=="BOUND_DISPLAY" and result["inputApproval"]=="PENDING"
+            assert result["handoffEligible"] is False and result["sourceProtectionSha"] is None
+            assert result["sourceUncertaintySha"]==sha(risk.read_bytes())
+            assert result["uncertaintyKind"]=="RECONSTRUCTION_DEPTH_EDGE"
+            assert result["pixelCounts"]["unverified"]==result["pixelCounts"]["total"]
+            assert result["pixelCounts"]["projectedUncertainty"]>0
+            # Same bytes become invalid as soon as the job revision changes.
+            stale={**ctx,"revision_num":ctx["revision_num"]+1}
+            page.evaluate("(d)=>window.dispatchEvent(new CustomEvent('mg4k-spatial-context',{detail:d}))",stale)
+            panel.locator("summary").click();select();page.locator("#spatial-load").click()
+            expect(page.locator("#spatial-status")).to_contain_text("RECONSTRUCTION_UNCERTAINTY_LINEAGE_HOLD",timeout=60000)
+            expect(page.locator("#spatial-camera")).to_be_hidden()
+            assert not blocked[start:] and not errors
+            print(json.dumps({"result":"PASS","fixture":"synthetic-bound-display","revision_bound":True,
+                "mask_inputs_empty":True,"camera_changed":True,"projected_uncertainty":result["pixelCounts"]["projectedUncertainty"],
+                "handoff_eligible":result["handoffEligible"],"network_requests_after_load":len(blocked[start:]),
+                "page_errors":len(errors)},ensure_ascii=False))
+            browser.close()
+    finally:server.shutdown();server.server_close();thread.join(timeout=3)
+
 def run(files,browser_executable,private_screenshot=None,real=False,master_bundle=None):
     source,scene,mask,meta=map(Path,files)
     source_sha=sha(source.read_bytes());scene_data=json.loads(scene.read_text())
@@ -225,3 +307,6 @@ if __name__=="__main__":
             folder=Path(td);run(fixture(folder),a.browser_executable)
             master_dir=folder/"master";master_dir.mkdir()
             mf,mb=master_fixture(master_dir);run(mf,a.browser_executable,master_bundle=mb)
+            bound_dir=folder/"bound";bound_dir.mkdir()
+            bf,bb=bound_fixture(bound_dir);run_bound(bf,bb,a.browser_executable)
+
