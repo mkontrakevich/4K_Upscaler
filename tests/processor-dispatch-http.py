@@ -91,11 +91,15 @@ class DispatchHTTP(unittest.TestCase):
         self.assertEqual((status,payload["error"]),(409,"job_admission_already_exists"))
         self.assertEqual(self.received.count(id),1)
     def test_mismatch_and_missing_hash_reject_before_runner(self):
-        id=str(uuid.uuid4());h=self.headers();h["x-mg4k-source-sha256"]="f"*64
-        self.assertEqual(self.request(id,self.source,h)[0],409)
-        self.assertNotIn(id,self.svc._JOBS);self.assertNotIn(id,self.received)
-        self.assertFalse(list((Path(self.tmp.name)/"jobs"/id).rglob("*.upload-partial")))
+        for _ in range(12):
+            id=str(uuid.uuid4());h=self.headers();h["x-mg4k-source-sha256"]="f"*64
+            self.assertEqual(self.request(id,self.source,h)[0],409)
+            self.assertNotIn(id,self.svc._JOBS);self.assertNotIn(id,self.received)
+            # Cleanup is part of the HTTP admission contract: once the error
+            # response is observable no partial source may remain on disk.
+            self.assertFalse(list((Path(self.tmp.name)/"jobs"/id).rglob("*.upload-partial")))
         h=self.headers();del h["x-mg4k-source-sha256"]
         self.assertEqual(self.request(id,self.source,h)[0],400)
         self.assertNotIn(id,self.received)
 if __name__=="__main__":unittest.main()
+

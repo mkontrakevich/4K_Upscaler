@@ -836,6 +836,7 @@ class ProcessorHandler(BaseHTTPRequestHandler):
         remaining = length
         source_hash = hashlib.sha256()
         staging_path = source_path.with_name(source_path.name + ".upload-partial")
+        upload_failure = None
         try:
             with staging_path.open("wb") as fh:
                 while remaining > 0:
@@ -846,17 +847,22 @@ class ProcessorHandler(BaseHTTPRequestHandler):
                     source_hash.update(chunk)
                     remaining -= len(chunk)
             if remaining != 0:
-                self._json(400, {"error": "incomplete_source_upload"})
-                return
-            if source_hash.hexdigest()!=expected_sha:
-                self._json(409, {"error": "text_mask_source_mismatch" if transport else "source_integrity_mismatch"})
-                return
-            staging_path.replace(source_path)
+                upload_failure = (400, "incomplete_source_upload")
+            elif source_hash.hexdigest()!=expected_sha:
+                upload_failure = (409, "text_mask_source_mismatch" if transport else "source_integrity_mismatch")
+            else:
+                staging_path.replace(source_path)
         except (TimeoutError, ConnectionError):
-            self._json(408, {"error": "source_upload_interrupted"})
-            return
+            upload_failure = (408, "source_upload_interrupted")
         finally:
+            # Do not publish an error response before the staging file is
+            # removed: the HTTP client can observe the response while this
+            # request thread is still unwinding its finally block.
             staging_path.unlink(missing_ok=True)
+        if upload_failure:
+            status, error = upload_failure
+            self._json(status, {"error": error})
+            return
 
         with _STATE_LOCK:
             _JOBS[job_id] = {
@@ -907,3 +913,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
