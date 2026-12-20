@@ -1267,7 +1267,8 @@ async function dispatchJobToContainer(env, job, origin) {
     Object.assign(current,{status:attempted?"processing":"failed",stage:attempted?"container_dispatch_confirmation":"container_dispatch_failed",
       error:diagnostic.summary,diagnostic_code:diagnostic.code,diagnostic_layer:"processor_dispatch",
       diagnostic_summary:diagnostic.summary,diagnostic_action:diagnostic.action,
-      diagnostic_retryable:diagnostic.retryable,diagnostic_routing_step:diagnostic.route});
+      diagnostic_retryable:diagnostic.retryable,diagnostic_routing_step:diagnostic.route,
+      diagnostic_excerpt:diagnostic.evidence,diagnostic_http_status:diagnostic.httpStatus});
     if(attempted){
       current.container_dispatch_attempted_at=current.container_dispatch_attempted_at||job.container_dispatch_attempted_at;
       current.container_instance_name=CONTAINER_INSTANCE_NAME;
@@ -2507,4 +2508,5 @@ export default {
     ctx.waitUntil(cleanupOrphanedR2(env));
   },
 };
+
 

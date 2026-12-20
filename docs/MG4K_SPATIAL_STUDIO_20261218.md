@@ -465,4 +465,12 @@ CI for commit `ec27ac47a0ee38e09d5d453e26faf21fdd42a0e9`: [Editorial Photo CI #4
 
 No DSC09818 or EKB source bytes, masks or visuals were added to GitHub or sent to production/third-party APIs. No paid call, billing mutation, approval change or deployment. The exact DSC09818 receipt must be regenerated locally against its current revision before its uncertainty layer can be reloaded. **2/8 = 25%, unchanged; HOLD.**
 
+## Iteration 34 — 2026-12-20 · container prestart diagnostics without paid redispatch
+
+The historical DSC09818 process log establishes only a bounded fact: the job failed at `container_dispatch_failed` with 0 OpenRouter requests and no billing evidence, before a recorded dispatch confirmation. Its empty diagnostic fields came from the older generic prestart path. The surviving log does not contain the original Container exception, so an exact historical root cause (port readiness, health, capacity, build or configuration) cannot be asserted.
+
+Future failures in that path now produce a complete sanitized diagnostic contract. `dispatchFailureDiagnostic` distinguishes active-job hold, exhausted Container capacity, missing configuration, port-ready timeout, unavailable health endpoint, build/capability mismatch, source integrity and text-mask lineage. Every result has code, layer, summary, operator action, retryability, route, safe evidence class and parsed HTTP status where available. Raw vendor messages, identifiers, hosts, tokens and secret values are not copied into the job or downloadable process log. Unknown causes remain explicit as `PROCESSOR_PRESTART_FAILED / PRESTART_UNCLASSIFIED`, never blank. Once a durable dispatch intent exists, the stricter `CONTAINER_DISPATCH_UNCERTAIN` path remains non-retryable and automatic paid redispatch stays blocked.
+
+Local regression: 5/5 processor review/dispatch tests plus Worker/module syntax PASS. The test matrix covers port, health, build, capacity, configuration, source integrity, unclassified failure and an HTTP 503 after dispatch intent, including no raw-detail leakage. Production was inspected read-only and remains deployment `498447c1-02b6-4efa-abf8-caed93f19bb1`, version `78e718f7-a319-4e7a-b18d-a8bcba2bce7c` at 100%; no deploy or production request was made. Remote CI for this change is pending. This closes the missing-diagnostic engineering defect, not the historical root cause or the container milestone. **2/8 = 25%, unchanged; HOLD.**
+
 
