@@ -41,7 +41,7 @@ def master_fixture(directory):
     manifest=json.loads(meta.read_text());manifest["sourceSha"]=master_sha;meta.write_text(json.dumps(manifest))
     uncertainty=directory/"synthetic.uncertain.bin";uncertainty.write_bytes(bytes(255 if 12<=x<16 and 4<=y<12 else 0 for y in range(h) for x in range(w)))
     context=directory/"synthetic.context.json";job="11111111-2222-4333-8444-555555555555";original_sha=sha(source.read_bytes())
-    context.write_text(json.dumps(dict(job_id=job,revision_num=1,source_sha256=original_sha,technical_master_ready=True,technical_qa=dict(job_id=job,source_sha256=original_sha,master_sha256=master_sha,master_bit_depth=16,technical_status="TECHNICAL_QA_PASS",HDR_applied=False,generative_processing=False,width=w,height=h,master_bytes=master.stat().st_size))))
+    context.write_text(json.dumps(dict(job_id=job,revision_num=1,source_sha256=original_sha,technical_master_ready=True,approval=dict(decision="APPROVED"),technical_qa=dict(job_id=job,source_sha256=original_sha,master_sha256=master_sha,master_bit_depth=16,technical_status="TECHNICAL_QA_PASS",HDR_applied=False,generative_processing=False,width=w,height=h,master_bytes=master.stat().st_size))))
     proof=directory/"synthetic.direct.json";proof.write_text(json.dumps(dict(schema="mg4k-master-direct-mask-v1",status="REVIEW_ONLY_UNVERIFIED",handoffEligible=False,jobId=job,revision=1,jobSourceSha=original_sha,masterSha=master_sha,width=w,height=h,maskSha=sha(mask.read_bytes()),uncertaintySha=sha(uncertainty.read_bytes()),guideSha="a"*64,transportSha=manifest["transportSha"],foregroundPixels=32,uncertainPixels=32,fullRasterExactReplay=False,method="DIRECT_GUIDED_MASTER_GRID")))
     return (master,scene,mask,meta),(context,uncertainty,proof)
 
@@ -135,6 +135,7 @@ def run(files,browser_executable,private_screenshot=None,real=False,master_bundl
     job_id=ctx["job_id"] if ctx else "local-browser-fixture"
     revision=ctx["revision_num"] if ctx else 1
     original_sha=ctx["source_sha256"] if ctx else source_sha
+    spatial_approved=bool(ctx and ctx.get("approval",{}).get("decision")=="APPROVED")
     server=http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(QuietServer,directory=str(ROOT/"site")))
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     base=f"http://127.0.0.1:{server.server_port}"
@@ -189,7 +190,7 @@ def run(files,browser_executable,private_screenshot=None,real=False,master_bundl
                 assert len(result["bufferSha"]["riskCause"])==64
                 assert result["jobId"]==job_id and result["revision"]==revision
                 if ctx:
-                    assert result["sceneSourceKind"]=="TECH_MASTER" and not result["contextMasterApproved"]
+                    assert result["sceneSourceKind"]=="TECH_MASTER" and result["contextMasterApproved"]==spatial_approved
                     assert result["sourceUncertaintySha"]==sha(uncertainty.read_bytes())
                     assert result["masterMaskReceiptSha"]==sha(proof.read_bytes())
                     assert result["uncertaintyKind"]=="DIRECT_CONTOUR"
@@ -230,6 +231,20 @@ def run(files,browser_executable,private_screenshot=None,real=False,master_bundl
                 risk_frame=frame()
                 page.locator("#spatial-overlay").select_option("none");assert frame()!=risk_frame
                 page.locator("#spatial-overlay").select_option("both")
+                if spatial_approved:
+                    expect(page.locator("#spatial-bundle")).to_be_enabled()
+                    with page.expect_download() as downloaded:page.locator("#spatial-bundle").click()
+                    staging=json.loads(Path(downloaded.value.path()).read_text())
+                    assert staging["status"]=="LOCAL_ONLY_NOT_UPLOADED"
+                    assert not staging["uploadAuthorized"] and not staging["handoffEligible"] and not staging["approvalRequested"]
+                    assert staging["jobId"]==job_id and staging["revision"]==revision
+                    assert staging["registrationRequest"]["scene"]["sha256"]==sha(scene.read_bytes())
+                    assert staging["registrationRequest"]["protectionReceipt"]["sha256"]==sha(proof.read_bytes())
+                    assert staging["registrationRequest"]["uncertainty"]["sha256"]==sha(uncertainty.read_bytes())
+                    assert staging["registrationRequest"]["unknownPixels"]==pose_receipt["pixelCounts"]["unknown"]
+                    assert staging["generated"]["poseReceipt"]["bufferSha"]["rgba"]==pose_receipt["bufferSha"]["rgba"]
+                    expect(page.locator("#spatial-status")).to_contain_text("Файлы не загружены")
+                else:expect(page.locator("#spatial-bundle")).to_be_disabled()
             assert gates()==initial_gates
             if private_screenshot:panel.screenshot(path=str(private_screenshot))
             page.locator("#spatial-optical-center").click()
@@ -291,7 +306,7 @@ def run(files,browser_executable,private_screenshot=None,real=False,master_bundl
             assert gates()==initial_gates
             assert not blocked[start:],f"Unexpected nonlocal/API requests after load: {blocked[start:]}"
             assert not errors,errors
-            print(json.dumps({"result":"PASS","fixture":"private-real" if real else "synthetic","master_bundle":bool(ctx),"width":scene_data["width"],"height":scene_data["height"],"source_sha":source_sha,"controls":10,"camera_changed":True,"identity_unchanged":True,"stale_revision_cleared":True,"invalid_source_and_native_mask_rejected":True,"approval_handoff_unchanged":True,"desktop_mobile_controls_hit_test":True,"network_requests_after_load":len(blocked[start:]),"page_errors":len(errors),"receipt_identity_counts":identity_receipt["pixelCounts"],"receipt_pose_counts":pose_receipt["pixelCounts"],"receipt_scene_sha":pose_receipt["sceneSha"],"receipt_pose_sha":pose_receipt["bufferSha"]["rgba"]},ensure_ascii=False))
+            print(json.dumps({"result":"PASS","fixture":"private-real" if real else "synthetic","master_bundle":bool(ctx),"local_staging_bundle":spatial_approved,"width":scene_data["width"],"height":scene_data["height"],"source_sha":source_sha,"controls":10,"camera_changed":True,"identity_unchanged":True,"stale_revision_cleared":True,"invalid_source_and_native_mask_rejected":True,"approval_handoff_unchanged":True,"desktop_mobile_controls_hit_test":True,"network_requests_after_load":len(blocked[start:]),"page_errors":len(errors),"receipt_identity_counts":identity_receipt["pixelCounts"],"receipt_pose_counts":pose_receipt["pixelCounts"],"receipt_scene_sha":pose_receipt["sceneSha"],"receipt_pose_sha":pose_receipt["bufferSha"]["rgba"]},ensure_ascii=False))
             browser.close()
     finally:server.shutdown();server.server_close();thread.join(timeout=3)
 

@@ -1,11 +1,12 @@
 import {spatialContext,contextKey,makeSpatialReceipt,summarizeRisk} from "./review-contract.mjs";
+import {buildLocalStagingBundle} from "./staging-bundle.mjs";
 const root=document.getElementById("spatial-review");
 if(root){
  const q=x=>root.querySelector(x);
  const file=id=>q("#"+id).files[0]||null;
  const controls=q("#spatial-controls"),status=q("#spatial-status"),load=q("#spatial-load");
  const canvases=[q("#spatial-identity"),q("#spatial-camera")];
- const overlays=q("#spatial-overlay"),receipt=q("#spatial-receipt");let context=null,key="",worker=null,session=0,id=0,busy=false,pending=false,baseline=null,latest=null,binding=null;
+ const overlays=q("#spatial-overlay"),receipt=q("#spatial-receipt"),bundle=q("#spatial-bundle");let context=null,key="",worker=null,session=0,id=0,busy=false,pending=false,baseline=null,latest=null,binding=null;
  overlays.add(new Option("Причины риска","causes"));
  const legend=document.createElement("div");
  legend.hidden=true;
@@ -34,7 +35,7 @@ if(root){
   }
   renderSoon();
  });
- function disable(value){optical.disabled=value;for(const {input} of Object.values(inputs))input.disabled=value;q("#spatial-reset").disabled=value;overlays.disabled=value;receipt.disabled=value;}
+ function disable(value){optical.disabled=value;for(const {input} of Object.values(inputs))input.disabled=value;q("#spatial-reset").disabled=value;overlays.disabled=value;receipt.disabled=value;bundle.disabled=true;}
  function resetControls(){for(const {input,out,value} of Object.values(inputs)){input.value=value;out.value=value;}}
  function clearFrames(){legend.hidden=true;legend.textContent="";for(const c of canvases){c.width=1;c.height=1;c.hidden=true;}q("#spatial-meta").textContent="";}
  function stop(){session++;worker?.terminate();worker=null;busy=false;pending=false;baseline=null;latest=null;binding=null;disable(true);load.disabled=!context;clearFrames();resetControls();}
@@ -83,7 +84,7 @@ if(root){
    busy=false;
    if(d.type==="error"){stop();status.textContent="HOLD: "+d.error;return;}
    if(d.type==="loaded"){baseline=d;binding=d.binding;disable(false);load.disabled=false;}
-   latest=d;repaint();receipt.disabled=false;
+   latest=d;repaint();receipt.disabled=false;bundle.disabled=!(binding?.kind==="TECH_MASTER"&&binding.masterApproved===true&&d.protectionSha&&d.uncertaintySha&&d.masterMaskReceiptSha);
    const kind=binding?.kind==="TECH_MASTER"?"TIFF текущей версии"+(binding.masterApproved?" · утверждён отдельно":" · не утверждён"):
     binding?.kind==="BOUND_DISPLAY"?"Source-bound display · ручное утверждение "+binding.inputApproval.toLowerCase():"Оригинал · оптика не подтверждена";
    status.textContent=kind+" · REVIEW ONLY · не передаётся в MG4K";
@@ -123,9 +124,26 @@ if(root){
   }catch(e){if(active===session)status.textContent="HOLD: "+String(e.message||e);}
   finally{if(active===session&&frame===latest&&!busy&&!pending)receipt.disabled=false;}
  });
+ bundle.addEventListener("click",async()=>{
+  if(!latest||!context||busy||pending||bundle.disabled)return;
+  const active=session,frame=latest,ctx=context,bind=binding;
+  bundle.disabled=true;
+  try{
+   const proof=await makeSpatialReceipt(ctx,bind,frame);
+   const pack=await buildLocalStagingBundle({context:ctx,binding:bind,frame,poseReceipt:proof,
+    sceneFile:file("spatial-scene"),protectionReceiptFile:file("spatial-master-receipt"),uncertaintyFile:file("spatial-uncertainty")});
+   if(active!==session||frame!==latest||busy||pending)return;
+   const url=URL.createObjectURL(new Blob([JSON.stringify(pack,null,2)],{type:"application/json"}));
+   const link=document.createElement("a");link.href=url;link.download="mg4k-spatial-local-staging-bundle.json";
+   document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+   status.textContent="Локальный staging bundle подготовлен. Файлы не загружены; утверждение и handoff не выполнены.";
+  }catch(e){if(active===session)status.textContent="HOLD: "+String(e.message||e);}
+  finally{if(active===session&&frame===latest&&!busy&&!pending)bundle.disabled=!(binding?.kind==="TECH_MASTER"&&binding.masterApproved===true&&frame.protectionSha&&frame.uncertaintySha&&frame.masterMaskReceiptSha);}
+ });
  root.addEventListener("toggle",()=>{if(!root.open&&worker){stop();status.textContent="Предпросмотр остановлен. Для продолжения загрузите сцену.";}});
  window.addEventListener("mg4k-spatial-context",event=>setContext(event.detail));
  setContext(window.MG4KSpatialContext||null);
  disable(true);
 }
+
 
