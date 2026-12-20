@@ -1,6 +1,6 @@
 import {readTechnicalCandidate,diagnosticStatus} from "./editorial_diagnostic_protocol.js";
 import {spatialHandoffGate} from "./spatial_handoff_gate.mjs";
-import {validateSpatialArtifactHeads,buildSpatialCandidate,buildSpatialApproval} from "./spatial_candidate_transaction.mjs";
+import {validateSpatialArtifactHeads,validateSpatialReceiptSemantics,buildSpatialCandidate,buildSpatialApproval} from "./spatial_candidate_transaction.mjs";
 import {SPATIAL_UPLOAD_POLICY,SPATIAL_UPLOAD_TTL_MS,SPATIAL_UPLOAD_ARTIFACTS,validateSpatialUploadIntentRequest,buildSpatialUploadIntent,spatialUploadDescriptor,constantTimeHexEqual} from "./spatial_artifact_upload.mjs";
 import {geometryExperienceStatus,geometryExperiencePreview,recordGeometryExperienceFeedback,acceptGeometryCandidate,readCandidateReview} from "./editorial_geometry_experience.js";
 import {fullExtentProof} from "./editorial_full_extent_proof.js";
@@ -1059,6 +1059,21 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
       techMasterSha:a.q.master_sha256,masterSha:a.output.master_sha256,width:a.q.width,height:a.q.height,
       artifactPrefix:key(id,"spatial/artifacts/")};
     if(!validateSpatialArtifactHeads(input,heads,context))return json({error:"SPATIAL_ARTIFACT_LINEAGE_HOLD"},409);
+    // Only the two bounded receipts are read. The potentially 128 MiB scene
+    // remains streaming/R2-resident and is bound by its SHA in the pose receipt.
+    const receiptObjects=await Promise.all([input.poseReceipt,input.protectionReceipt].map(x=>
+      env.TROPICANA_EDITORIAL_R2.get(x.key)));
+    if(receiptObjects.some(x=>!x))return json({error:"SPATIAL_RECEIPT_CONTENT_HOLD"},409);
+    const receiptBytes=await Promise.all(receiptObjects.map(x=>x.arrayBuffer()));
+    const receiptHashes=await Promise.all(receiptBytes.map(x=>hash(x)));
+    if(receiptHashes[0]!==input.poseReceipt.sha256||receiptHashes[1]!==input.protectionReceipt.sha256)
+      return json({error:"SPATIAL_RECEIPT_CONTENT_HOLD"},409);
+    let receipts;try{
+      const decoder=new TextDecoder("utf-8",{fatal:true});
+      receipts={pose:JSON.parse(decoder.decode(receiptBytes[0])),protection:JSON.parse(decoder.decode(receiptBytes[1]))};
+    }catch{return json({error:"SPATIAL_RECEIPT_CONTENT_HOLD"},409)}
+    if(!validateSpatialReceiptSemantics(input,receipts,context))
+      return json({error:"SPATIAL_RECEIPT_SEMANTICS_HOLD"},409);
     const candidate=buildSpatialCandidate(input,context,new Date().toISOString());
     const raw=JSON.stringify(candidate),candidateSha=await hash(new TextEncoder().encode(raw));
     if(a.spatialCandidate){

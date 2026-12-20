@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateSpatialArtifactHeads,buildSpatialCandidate,buildSpatialApproval} from '../src/spatial_candidate_transaction.mjs';
+import {readFileSync} from 'node:fs';
+import {validateSpatialArtifactHeads,validateSpatialReceiptSemantics,buildSpatialCandidate,buildSpatialApproval} from '../src/spatial_candidate_transaction.mjs';
 
 const a='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64),d='d'.repeat(64),e='e'.repeat(64),f='f'.repeat(64),g='1'.repeat(64);
 const context={jobId:'one',revision:3,sourceSha:a,techMasterSha:'2'.repeat(64),masterSha:b,width:200,height:100,artifactPrefix:'tropicana-park/editorial-jobs/one/spatial/artifacts/'};
@@ -8,12 +9,56 @@ const artifact=(name,sha,bytes,type)=>({key:context.artifactPrefix+name,sha256:s
 const input={schema:'mg4k-spatial-registration-request-v1',scene:artifact('scene.json',c,1000,'application/json'),poseReceipt:artifact('pose.json',d,500,'application/json'),protectionReceipt:artifact('protection.json',e,600,'application/json'),uncertainty:artifact('uncertainty.bin',f,20000,'application/octet-stream'),unknownPixels:700};
 const head=x=>({size:x.bytes,nativeSha256:x.sha256,httpMetadata:{contentType:x.contentType},customMetadata:{sha256:x.sha256,job_id:'one',revision:'3',source_sha256:a,tech_master_sha256:'2'.repeat(64),master_sha256:b}});
 const heads={scene:head(input.scene),pose:head(input.poseReceipt),protection:head(input.protectionReceipt),uncertainty:head(input.uncertainty)};
+const pose={schema:'mg4k-spatial-review-receipt-v2',status:'REVIEW_ONLY_UNVERIFIED',handoffEligible:false,
+ metricScaleVerified:false,opticsVerified:false,jobId:'one',revision:3,jobSourceSha:a,contextMasterSha:b,
+ sceneSourceKind:'TECH_MASTER',sceneSourceSha:b,sceneSha:c,sourceProtectionSha:g,sourceUncertaintySha:f,
+ masterMaskReceiptSha:e,uncertaintyKind:'DIRECT_CONTOUR',contextMasterApproved:true,pixelCounts:{unknown:700}};
+const direct={schema:'mg4k-master-direct-mask-v1',status:'REVIEW_ONLY_UNVERIFIED',handoffEligible:false,
+ jobId:'one',revision:3,jobSourceSha:a,masterSha:b,width:200,height:100,maskSha:g,uncertaintySha:f,
+ foregroundPixels:900,uncertainPixels:300,fullRasterExactReplay:false,method:'DIRECT_GUIDED_MASTER_GRID'};
 
 test('registration accepts only exact pre-staged R2 artifact lineage',()=>{
  assert.equal(validateSpatialArtifactHeads(input,heads,context),true);
  for(const bad of [{...input,unknownPixels:20001},{...input,scene:{...input.scene,key:'other/scene.json'}},{...input,uncertainty:{...input.uncertainty,bytes:19999}}])
   assert.equal(validateSpatialArtifactHeads(bad,heads,context),false);
  assert.equal(validateSpatialArtifactHeads(input,{...heads,pose:{...heads.pose,customMetadata:{...heads.pose.customMetadata,revision:'2'}}},context),false);
+});
+
+test('registration parses exact semantic receipt lineage and rejects substituted claims',()=>{
+ assert.equal(validateSpatialReceiptSemantics(input,{pose,protection:direct},context),true);
+ const poseBad=[
+  {...pose,jobId:'other'}, {...pose,revision:2}, {...pose,contextMasterSha:'3'.repeat(64)},
+  {...pose,sceneSha:'4'.repeat(64)}, {...pose,sourceUncertaintySha:'5'.repeat(64)},
+  {...pose,masterMaskReceiptSha:'6'.repeat(64)}, {...pose,pixelCounts:{unknown:699}},
+  {...pose,metricScaleVerified:true}, {...pose,opticsVerified:true}, {...pose,hiddenGeometryVerified:true}
+ ];
+ for(const bad of poseBad)assert.equal(validateSpatialReceiptSemantics(input,{pose:bad,protection:direct},context),false);
+ for(const bad of [
+  {...direct,jobSourceSha:'7'.repeat(64)}, {...direct,maskSha:'8'.repeat(64)},
+  {...direct,uncertaintySha:'9'.repeat(64)}, {...direct,width:199},
+  {...direct,fullRasterExactReplay:true}, {...direct,handoffEligible:true}
+ ])assert.equal(validateSpatialReceiptSemantics(input,{pose,protection:bad},context),false);
+});
+
+test('exact replay receipt is accepted but cannot overclaim',()=>{
+ const replayPose={...pose,uncertaintyKind:'TECH_REPLAY_MIXED_OR_PADDING'};
+ const replay={schema:'mg4k-master-mask-replay-v1',status:'REVIEW_ONLY_UNVERIFIED',handoffEligible:false,
+  jobId:'one',revision:3,sourceSha:a,masterSha:b,width:200,height:100,masterMaskSha:g,
+  sourceMaskSha:'7'.repeat(64),validSha:'8'.repeat(64),uncertaintySha:f,foregroundPixels:900,
+  uncertainPixels:300,unknownPixels:20,protectedUncertaintyOverlap:10,fullRasterExactReplay:true};
+ assert.equal(validateSpatialReceiptSemantics(input,{pose:replayPose,protection:replay},context),true);
+ assert.equal(validateSpatialReceiptSemantics(input,{pose:replayPose,protection:{...replay,opticsVerified:true}},context),false);
+ assert.equal(validateSpatialReceiptSemantics(input,{pose:replayPose,protection:{...replay,protectedUncertaintyOverlap:20001}},context),false);
+});
+
+test('server buffers receipts only, never the Gaussian scene',()=>{
+ const source=readFileSync(new URL('../src/editorial_jobs.js',import.meta.url),'utf8');
+ const start=source.indexOf('path==="/api/editorial/job/spatial-candidate"');
+ const end=source.indexOf('path==="/api/editorial/job/spatial-approval"');
+ const route=source.slice(start,end);
+ assert.match(route,/input\.poseReceipt,input\.protectionReceipt/);
+ assert.match(route,/validateSpatialReceiptSemantics/);
+ assert.doesNotMatch(route,/R2\.get\(input\.scene\.key\)/);
 });
 
 test('candidate is review-only and binds all four artifacts',()=>{

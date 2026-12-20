@@ -6,6 +6,9 @@ const DESCRIPTORS=Object.freeze({
  protection:{field:"protectionReceipt",contentType:"application/json",max:2*1024*1024},
  uncertainty:{field:"uncertainty",contentType:"application/octet-stream",max:50_000_000}
 });
+const plainObject=x=>!!x&&typeof x==="object"&&!Array.isArray(x);
+const falseOrAbsent=(x,k)=>x[k]===undefined||x[k]===false;
+const boundedCount=(n,max)=>safeInt(n,0,max);
 
 export function validateSpatialArtifactHeads(input,heads,context){
  if(input?.schema!=="mg4k-spatial-registration-request-v1"||!SHA.test(String(context?.sourceSha||""))||
@@ -24,6 +27,46 @@ export function validateSpatialArtifactHeads(input,heads,context){
    return false;
  }
  return true;
+}
+
+// Registration is not allowed to trust transport metadata alone. These two
+// small JSON receipts are parsed server-side and must describe the exact
+// staged scene, native TECH master protection and uncertainty bytes. The
+// Gaussian scene itself can be 128 MiB and is deliberately never buffered by
+// this transaction; its content hash is bound through the pose receipt.
+export function validateSpatialReceiptSemantics(input,receipts,context){
+ const pose=receipts?.pose,protection=receipts?.protection,max=context?.width*context?.height;
+ if(!plainObject(pose)||!plainObject(protection)||!safeInt(max,1,10_000_000_000)||
+   pose.schema!=="mg4k-spatial-review-receipt-v2"||pose.status!=="REVIEW_ONLY_UNVERIFIED"||
+   pose.handoffEligible!==false||pose.metricScaleVerified!==false||pose.opticsVerified!==false||
+   !falseOrAbsent(pose,"hiddenGeometryVerified")||pose.jobId!==context.jobId||pose.revision!==context.revision||
+   pose.jobSourceSha!==context.sourceSha||pose.contextMasterSha!==context.masterSha||
+   pose.sceneSourceKind!=="TECH_MASTER"||pose.sceneSourceSha!==context.masterSha||
+   pose.contextMasterApproved!==true||pose.sceneSha!==input.scene.sha256||
+   pose.masterMaskReceiptSha!==input.protectionReceipt.sha256||
+   pose.sourceUncertaintySha!==input.uncertainty.sha256||
+   !boundedCount(pose.pixelCounts?.unknown,max)||pose.pixelCounts.unknown!==input.unknownPixels)
+  return false;
+ const common=protection.status==="REVIEW_ONLY_UNVERIFIED"&&protection.handoffEligible===false&&
+   protection.jobId===context.jobId&&protection.revision===context.revision&&
+   protection.masterSha===context.masterSha&&protection.width===context.width&&protection.height===context.height&&
+   protection.uncertaintySha===input.uncertainty.sha256&&falseOrAbsent(protection,"hiddenGeometryVerified")&&
+   falseOrAbsent(protection,"metricScaleVerified")&&falseOrAbsent(protection,"opticsVerified")&&
+   boundedCount(protection.foregroundPixels,max)&&boundedCount(protection.uncertainPixels,max);
+ if(!common)return false;
+ if(protection.schema==="mg4k-master-direct-mask-v1"){
+  return protection.jobSourceSha===context.sourceSha&&protection.maskSha===pose.sourceProtectionSha&&
+   SHA.test(String(protection.maskSha||""))&&pose.uncertaintyKind==="DIRECT_CONTOUR"&&
+   protection.method==="DIRECT_GUIDED_MASTER_GRID"&&protection.fullRasterExactReplay===false;
+ }
+ if(protection.schema==="mg4k-master-mask-replay-v1"){
+  return protection.sourceSha===context.sourceSha&&protection.masterMaskSha===pose.sourceProtectionSha&&
+   SHA.test(String(protection.masterMaskSha||""))&&pose.uncertaintyKind==="TECH_REPLAY_MIXED_OR_PADDING"&&
+   protection.fullRasterExactReplay===true&&SHA.test(String(protection.sourceMaskSha||""))&&
+   SHA.test(String(protection.validSha||""))&&boundedCount(protection.unknownPixels,max)&&
+   boundedCount(protection.protectedUncertaintyOverlap,max);
+ }
+ return false;
 }
 
 export function buildSpatialCandidate(input,context,at){
