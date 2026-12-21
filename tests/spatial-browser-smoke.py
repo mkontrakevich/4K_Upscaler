@@ -4,7 +4,7 @@ Default fixture: generated checker pixels + synthetic 3D Gaussian scene, not
 a reconstruction. Optional private files permit identical local real-photo QA.
 No backend session, production calls, deployment, or paid requests.
 """
-import argparse, functools, hashlib, http.server, json, tempfile, threading
+import argparse, functools, hashlib, http.server, json, tempfile, threading, zipfile
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 from PIL import Image
@@ -234,7 +234,11 @@ def run(files,browser_executable,private_screenshot=None,real=False,master_bundl
                 if spatial_approved:
                     expect(page.locator("#spatial-bundle")).to_be_enabled()
                     with page.expect_download() as downloaded:page.locator("#spatial-bundle").click()
-                    staging=json.loads(Path(downloaded.value.path()).read_text())
+                    with zipfile.ZipFile(downloaded.value.path()) as archive:
+                        assert set(archive.namelist())=={"mg4k-spatial-local-staging-bundle.json","pose-receipt.generated.json","unknown-mask.generated.bin"}
+                        staging=json.loads(archive.read("mg4k-spatial-local-staging-bundle.json"))
+                        archived_pose=json.loads(archive.read("pose-receipt.generated.json"))
+                        unknown_mask=archive.read("unknown-mask.generated.bin")
                     assert staging["status"]=="LOCAL_ONLY_NOT_UPLOADED"
                     assert not staging["uploadAuthorized"] and not staging["handoffEligible"] and not staging["approvalRequested"]
                     assert staging["jobId"]==job_id and staging["revision"]==revision
@@ -243,6 +247,12 @@ def run(files,browser_executable,private_screenshot=None,real=False,master_bundl
                     assert staging["registrationRequest"]["protectionReceipt"]["sha256"]==sha(proof.read_bytes())
                     assert staging["registrationRequest"]["uncertainty"]["sha256"]==sha(uncertainty.read_bytes())
                     assert staging["registrationRequest"]["unknownPixels"]==pose_receipt["pixelCounts"]["unknown"]
+                    assert archived_pose==staging["generated"]["poseReceipt"]
+                    assert len(unknown_mask)==pose_receipt["pixelCounts"]["total"]
+                    assert unknown_mask.count(255)==pose_receipt["pixelCounts"]["unknown"]
+                    assert set(unknown_mask)<=set((0,255))
+                    assert sha(unknown_mask)==pose_receipt["bufferSha"]["unknown"]
+                    assert staging["registrationRequest"]["unknownMask"]["sha256"]==sha(unknown_mask)
                     assert staging["generated"]["poseReceipt"]["bufferSha"]["rgba"]==pose_receipt["bufferSha"]["rgba"]
                     expect(page.locator("#spatial-status")).to_contain_text("Файлы не загружены")
                 else:expect(page.locator("#spatial-bundle")).to_be_disabled()

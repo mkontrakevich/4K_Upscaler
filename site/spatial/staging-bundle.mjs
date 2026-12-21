@@ -1,7 +1,7 @@
 import {fileSha256} from './review-contract.mjs';
 
 const SHA=/^[0-9a-f]{64}$/;
-const limits={scene:128*1024*1024,poseReceipt:2*1024*1024,protectionMask:50_000_000,protectionReceipt:2*1024*1024,uncertainty:50_000_000};
+const limits={scene:128*1024*1024,poseReceipt:2*1024*1024,unknownMask:512*512,protectionMask:50_000_000,protectionReceipt:2*1024*1024,uncertainty:50_000_000};
 const safeName=(file,fallback)=>String(file?.name||fallback).replace(/[^a-zA-Z0-9._-]/g,'_').slice(0,160);
 const descriptor=(prefix,kind,sha,bytes,contentType,ext)=>({key:`${prefix}${kind}-${sha}.${ext}`,sha256:sha,bytes,contentType});
 
@@ -17,15 +17,20 @@ export async function buildLocalStagingBundle({context,binding,frame,poseReceipt
    !SHA.test(String(frame.sceneSha||''))||!SHA.test(String(frame.masterMaskReceiptSha||''))||
    !SHA.test(String(frame.uncertaintySha||''))||!sceneFile||!protectionMaskFile||!protectionReceiptFile||!uncertaintyFile||
    !Number.isSafeInteger(nativePixels)||nativePixels<1||nativePixels>limits.protectionMask||protectionMaskFile.size!==nativePixels||
+   !(frame.unknownMask instanceof Uint8Array)||!Number.isSafeInteger(poseReceipt.width)||!Number.isSafeInteger(poseReceipt.height)||
+   poseReceipt.width<1||poseReceipt.height<1||poseReceipt.width*poseReceipt.height!==frame.unknownMask.length||frame.unknownMask.length>limits.unknownMask||
    !Number.isSafeInteger(poseReceipt.pixelCounts?.unknown)||poseReceipt.pixelCounts.unknown<0)
   throw Error('SPATIAL_STAGING_LINEAGE_HOLD');
  const poseBytes=new TextEncoder().encode(JSON.stringify(poseReceipt));
  if(poseBytes.length<1||poseBytes.length>limits.poseReceipt)throw Error('SPATIAL_STAGING_SIZE_HOLD');
- const [sceneSha,protectionMaskSha,protectionSha,uncertaintySha,poseSha]=await Promise.all([
-  fileSha256(sceneFile,limits.scene),fileSha256(protectionMaskFile,limits.protectionMask),fileSha256(protectionReceiptFile,limits.protectionReceipt),
+ let unknownCount=0;for(const byte of frame.unknownMask){if(byte===255)unknownCount++;else if(byte!==0)throw Error('SPATIAL_STAGING_UNKNOWN_POLARITY_HOLD')}
+ if(unknownCount!==poseReceipt.pixelCounts.unknown)throw Error('SPATIAL_STAGING_UNKNOWN_COUNT_HOLD');
+ const [sceneSha,unknownMaskSha,protectionMaskSha,protectionSha,uncertaintySha,poseSha]=await Promise.all([
+  fileSha256(sceneFile,limits.scene),fileSha256(new Blob([frame.unknownMask]),limits.unknownMask),
+  fileSha256(protectionMaskFile,limits.protectionMask),fileSha256(protectionReceiptFile,limits.protectionReceipt),
   fileSha256(uncertaintyFile,limits.uncertainty),fileSha256(new Blob([poseBytes]),limits.poseReceipt)
  ]);
- if(sceneSha!==frame.sceneSha||protectionMaskSha!==frame.protectionSha||protectionMaskSha!==poseReceipt.sourceProtectionSha||
+ if(sceneSha!==frame.sceneSha||unknownMaskSha!==poseReceipt.bufferSha?.unknown||protectionMaskSha!==frame.protectionSha||protectionMaskSha!==poseReceipt.sourceProtectionSha||
    protectionSha!==frame.masterMaskReceiptSha||uncertaintySha!==frame.uncertaintySha)
   throw Error('SPATIAL_STAGING_ARTIFACT_HOLD');
  let protectionReceipt;try{protectionReceipt=JSON.parse(await protectionReceiptFile.text())}catch{throw Error('SPATIAL_STAGING_PROTECTION_HOLD')}
@@ -50,6 +55,7 @@ export async function buildLocalStagingBundle({context,binding,frame,poseReceipt
  const prefix=`tropicana-park/editorial-jobs/${context.jobId}/spatial/artifacts/`;
  const scene=descriptor(prefix,'scene',sceneSha,sceneFile.size,'application/json','json');
  const pose=descriptor(prefix,'pose',poseSha,poseBytes.length,'application/json','json');
+ const unknownMask=descriptor(prefix,'unknownMask',unknownMaskSha,frame.unknownMask.length,'application/octet-stream','bin');
  const protectionMask=descriptor(prefix,'protectionMask',protectionMaskSha,protectionMaskFile.size,'application/octet-stream','bin');
  const protection=descriptor(prefix,'protection',protectionSha,protectionReceiptFile.size,'application/json','json');
  const uncertainty=descriptor(prefix,'uncertainty',uncertaintySha,uncertaintyFile.size,'application/octet-stream','bin');
@@ -57,8 +63,8 @@ export async function buildLocalStagingBundle({context,binding,frame,poseReceipt
   approvalRequested:false,handoffEligible:false,jobId:context.jobId,revision:context.revision,
   sourceSha:context.sourceSha,techMasterSha:context.masterSha,masterSha:context.masterSha,
   localFiles:{scene:safeName(sceneFile,'scene.json'),protectionMask:safeName(protectionMaskFile,'protection.bin'),protectionReceipt:safeName(protectionReceiptFile,'protection.json'),
-   uncertainty:safeName(uncertaintyFile,'uncertainty.bin'),generatedPoseReceipt:'pose-receipt.generated.json'},
-  generated:{poseReceipt},registrationRequest:{schema:'mg4k-spatial-registration-request-v1',scene,
-   poseReceipt:pose,protectionMask,protectionReceipt:protection,uncertainty,unknownPixels:poseReceipt.pixelCounts.unknown},
+   uncertainty:safeName(uncertaintyFile,'uncertainty.bin'),generatedPoseReceipt:'pose-receipt.generated.json',generatedUnknownMask:'unknown-mask.generated.bin'},
+  generated:{poseReceipt,unknownMask:{sha256:unknownMaskSha,bytes:frame.unknownMask.length}},registrationRequest:{schema:'mg4k-spatial-registration-request-v1',scene,
+   poseReceipt:pose,unknownMask,protectionMask,protectionReceipt:protection,uncertainty,unknownPixels:poseReceipt.pixelCounts.unknown},
   limitation:'Metadata package only. No bytes uploaded, no approval recorded, no handoff authority.'};
 }

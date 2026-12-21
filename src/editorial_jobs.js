@@ -1,1927 +1,12 @@
-import {readTechnicalCandidate,diagnosticStatus} from "./editorial_diagnostic_protocol.js";
-import {spatialHandoffGate} from "./spatial_handoff_gate.mjs";
-import {validateSpatialArtifactHeads,validateSpatialReceiptSemantics,validateNativeProtectionMaskStream,validateNativeUncertaintyMaskStream,buildSpatialCandidate,buildSpatialApproval} from "./spatial_candidate_transaction.mjs";
-import {SPATIAL_UPLOAD_POLICY,SPATIAL_UPLOAD_TTL_MS,SPATIAL_UPLOAD_ARTIFACTS,validateSpatialUploadIntentRequest,buildSpatialUploadIntent,spatialUploadDescriptor,constantTimeHexEqual} from "./spatial_artifact_upload.mjs";
-import {geometryExperienceStatus,geometryExperiencePreview,recordGeometryExperienceFeedback,acceptGeometryCandidate,readCandidateReview} from "./editorial_geometry_experience.js";
-import {fullExtentProof} from "./editorial_full_extent_proof.js";
-// Per-upload Editorial Photo records. Historical DSC09818/V9/V10 artifacts are never mutated.
-import {canvasPlan,readCanvasState,canvasOutputVerified,canvasGeometryConsentValid} from "./editorial_canvas_fill.js";
-import {analyzeScene,scenePending,sceneForStatus} from "./editorial_scene_intelligence.js";
-const ROOT = "tropicana-park/editorial-jobs/";
-const idOK = id => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id||""));
-const json = (x,status=200) => Response.json(x,{status,headers:{"cache-control":"private, no-store","x-content-type-options":"nosniff"}});
-const key = (id,name) => ROOT+id+"/"+name;
-const SHA = /^[0-9a-f]{64}$/;
-const DEFECT_TYPES=Object.freeze(["geometry","exposure","color","detail","materials","other"]);
-const MAX_UPLOAD=8*1024*1024;
-
-const LOCKS = Object.freeze({geometry:"HARD",perspective:"HARD",composition:"HARD",architecture:"HARD",materials:"HARD",identity:"HARD",source:"IMMUTABLE",hdr:"PROHIBITED",generation:"HUMAN_QA_FIRST"});
-const hash = async bytes => [...new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))].map(v=>v.toString(16).padStart(2,"0")).join("");
-const shaBytes=hex=>Uint8Array.from(String(hex).match(/.{2}/g)||[],h=>parseInt(h,16)).buffer;
-const hex=bytes=>[...new Uint8Array(bytes)].map(v=>v.toString(16).padStart(2,"0")).join("");
-const randomHex=length=>{const bytes=new Uint8Array(length);crypto.getRandomValues(bytes);return hex(bytes.buffer)};
-
-
-export async function createEditorialIntakeJob(env,session,{filename,mime,source_key,source_sha256,bytes,
-  parent_job_id=null,root_job_id=null,revision_num=1,inherit_access_hash=null,
-  correction_plan=null,geometry_retry_reference_sha256=null,accepted_review_context=null}) {
-  const id=crypto.randomUUID();
-  const token=crypto.randomUUID().replaceAll("-","")+crypto.randomUUID().replaceAll("-","");
-  const stamp=new Date().toISOString();
-  const record={
-    schema:1,job_id:id,owner_session_id:session.id,
-    access_hash:inherit_access_hash||await hash(new TextEncoder().encode(token)),
-    parent_job_id,root_job_id,revision_num,correction_plan,geometry_retry_reference_sha256,accepted_review_context,
-    project:"tropicana-park",filename:String(filename||"image").slice(0,128),
-    mime,source_key,source_sha256,source_bytes:bytes,created_at:stamp,
-    status:parent_job_id?"QUEUED":"AWAITING_TECH_PROCESSING",stage:parent_job_id?"revision_queued":"source_stored",progress:parent_job_id?0:null,
-    message:"Ğ¤Ğ°Ğ¹Ğ» ÑĞ¾Ñ…Ñ€Ğ°Ğ½Ñ‘Ğ½. Ğ¢ĞµÑ…Ğ½Ğ¸Ñ‡ĞµÑĞºĞ°Ñ Ğ¾Ğ±Ñ€Ğ°Ğ±Ğ¾Ñ‚ĞºĞ° ĞµÑ‰Ñ‘ Ğ½Ğµ Ğ·Ğ°Ğ¿ÑƒÑ‰ĞµĞ½Ğ°.",
-    locks:LOCKS,auto_generation:false,technical_master_ready:false
-  };
-  await env.TROPICANA_EDITORIAL_R2.put(key(id,"job.json"),JSON.stringify(record),{httpMetadata:{contentType:"application/json"}});
-  return {...record,job_token:inherit_access_hash?null:token};
-}
-
-async function owned(request,env,url,authorizeSession,id) {
-  if(!idOK(id))return null;
-  const obj=await env.TROPICANA_EDITORIAL_R2.get(key(id,"job.json"));
-  if(!obj)return null;
-  const job=await obj.json();
-  if(job.job_id!==id)return null;
-  const session=await authorizeSession(request,url,env);
-  const sameSession=!!session&&job.owner_session_id===session.id;
-  const bearer=String(request.headers.get("x-editorial-job-token")||"");
-  const tokenOK=/^[a-f0-9]{64}$/.test(bearer)&&!!job.access_hash&&
-    (await hash(new TextEncoder().encode(bearer)))===job.access_hash;
-  if(!sameSession&&!tokenOK)return null;
-  return {job,session:session&&sameSession?session:{id:job.owner_session_id},auth_mode:sameSession?"SESSION":"JOB_TOKEN"};
-}
-
-// Only a trusted technical processor with R2 write access can publish QA evidence.
-// Uploading a JPEG does not manufacture a 16-bit RAW-derived technical master.
-
-function approvedGeometryStandard(ap){
-  const f=ap?.guide_fit,q=ap?.guide_output_qa,a=ap?.geometry_acceptance;
-  if(!f||!q||a?.policy!=="GEO001_VISUAL_STANDARD_V1"||a.status!=="PASS"||a.decision!=="AUTO_ACCEPTED")return false;
-  const le=(n,m)=>Number.isFinite(n)&&n>=0&&n<=m;
-  const metrics=(v,m,p,x)=>!!v&&le(v.median_deg,m)&&le(v.p90_deg,p)&&le(v.max_deg,x);
-  const ids=f.primary_pair?.ids||[],rows=q.measurements||[],support=f.independent_support_ids||[];
-  if(!Array.isArray(ids)||!Array.isArray(rows)||!Array.isArray(support)||ids.length!==2||new Set(ids).size!==2)return false;
-  const active=rows.filter(r=>r.vertical_qa===true),measured=active.filter(r=>r.redetected===true);
-  const strong=active.filter(r=>r.classification==="CORROBORATED_VERTICAL_CANDIDATE"),sm=strong.filter(r=>r.redetected===true);
-  const byId=new Map(measured.map(r=>[r.id,r])),projected=new Map((f.projected_guides||[]).map(r=>[r.id,r]));
-  const h=f.horizon||{},hq=q.horizon||{},ind=hq.independent_output||{};
-  const before=q.all_before,after=q.all_after,ex=q.excluded_ids||[],fex=f.source_angle_filter?.excluded_ids||[];
-  const weak=measured.filter(r=>Number.isFinite(r.residual_deg)&&r.residual_deg>1.55);
-  const diagnosticOk=weak.length>0&&metrics(after,.45,1.65,2.25)&&
-    weak.every(r=>r.classification==="UNCLASSIFIED"&&le(r.residual_deg,2.25)&&Number.isFinite(r.before_deg)&&
-      le(r.residual_deg,r.before_deg)&&le(projected.get(r.id)?.residual_deg,2.25)&&
-      Math.abs(r.residual_deg-projected.get(r.id).residual_deg)<=.6)&&
-    weak.length<=.15*measured.length&&Math.abs(Math.max(...weak.map(r=>r.residual_deg))-after.max_deg)<1e-6&&
-    f.primary_zero_lock?.status==="PASS";
-  return f.fit_basis==="CORROBORATED"&&ids.every(i=>byId.get(i)?.classification==="CORROBORATED_VERTICAL_CANDIDATE"&&le(byId.get(i)?.residual_deg,.45)&&le(projected.get(i)?.residual_deg,.15))&&
-    new Set(support.filter(i=>!ids.includes(i))).size>=6&&metrics(f.independent_support_metrics,.45,1.25,1.55)&&metrics(f.corroborated_projected_metrics,.45,1.25,1.55)&&
-    active.length>=8&&sm.length>=8&&measured.length>=.75*active.length&&sm.length>=.75*strong.length&&new Set(sm.map(r=>r.band)).size>=2&&
-    (metrics(after,.45,1.25,1.55)||diagnosticOk)&&metrics(q.corroborated_after,.45,1.25,1.55)&&Number.isFinite(before?.median_deg)&&before.median_deg>0&&after.median_deg<=.20*before.median_deg&&
-    h.status==="AGREES"&&le(Math.abs(h.projected_line?.tilt_deg),.45)&&
-    ((hq.status==="PASS"&&le(Math.abs(hq.output_line?.tilt_deg),.45)&&le(hq.residual_pitch_deg,1.05))||
-      (hq.status==="HOLD"&&ind.status==="UNVERIFIED"&&ind.reason==="MATCHED_FAMILY_INSUFFICIENT"))&&
-    Array.isArray(ex)&&Array.isArray(fex)&&JSON.stringify([...new Set(ex)].sort())===JSON.stringify([...new Set(fex)].sort())&&
-    !ids.some(i=>ex.includes(i))&&new Set(rows.map(r=>r.id)).size===rows.length;
-}
-
-async function verifiedTech(env,job) {
-  const proof=await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"technical/qa.json"));
-  if(!proof)return null;
-  let q;try{q=await proof.json()}catch{return null}
-  const sourceKind=String(q?.source_kind||"RASTER");
-  const expected=key(job.job_id,"technical/master16.tif");
-  const geom=job.correction_plan?.type==="GEOMETRY_FACADE_QUAD_V1";
-  const parentPhoto=job.correction_plan?.photometric_policy==="EXPLICIT_PARENT_MASTER_V2";
-  const parentSpatial=parentPhoto&&job.correction_plan.parent_context?.geometry!=="IDENTITY_NO_CORRECTION";
-  const ao=q.auto_optics_correction,ag=q.auto_geometry_correction;
-  const ap=q.auto_vertical_perspective_correction,ph=q.auto_photometric_correction;
-  const opticsDistortion=ao?.distortion, opticsCA=ao?.chromatic_aberration, opticsVignette=ao?.vignetting;
-  const autoOptics=!job.correction_plan&&opticsDistortion?.status==="APPLIED";
-  const autoRoll=!job.correction_plan&&ag?.status==="APPLIED";
-  const autoPerspective=!job.correction_plan&&ap?.status==="APPLIED";
-  const autoSpatial=autoOptics||autoRoll||autoPerspective;
-  const radial=opticsDistortion?.residual_radial_correction;
-  const radialProof=opticsDistortion?.correction_basis==="MEASURED_PLUMB_LINES"&&
-    radial?.policy==="PLUMB_LINE_GUARD_V1"&&radial?.status==="APPLIED"&&radial?.geometry_transform==="RADIAL_PLUMB_LINE_CORRECTION"&&
-    radial?.before?.status==="RESIDUAL_CURVATURE_DETECTED"&&radial?.after?.status==="STRAIGHT_WITHIN_MEASURED_TOLERANCE"&&
-    Number.isFinite(radial?.before?.median_deviation_fraction)&&Number.isFinite(radial?.after?.median_deviation_fraction)&&
-    radial.after.median_deviation_fraction<radial.before.median_deviation_fraction*.75&&
-    radial.before.validation_support>=.65&&radial.before.validation_improvement>=.30&&radial.HDR_applied===false&&radial.generative_processing===false;
-  const opticsStage=s=>s&&["APPLIED","NO_CHANGE_NEEDED","HOLD"].includes(String(s.status||""))&&
-    s.HDR_applied===false&&s.generative_processing===false;
-  const opticsQa=s=>s?.status==="APPLIED"?"PASS":s?.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":"HOLD";
-  if(q.job_id!==job.job_id||q.source_sha256!==job.source_sha256||
-     q.technical_status!=="TECHNICAL_QA_PASS"||q.HDR_applied!==false||
-     q.virtual_exposures!==false||q.local_HDR!==false||
-     q.qa_checks?.HDR_ABSENT!=="PASS"||
-     q.qa_checks?.SOURCE_SHA256!=="PASS"||
-     !["RASTER","CAMERA_RAW"].includes(sourceKind)||
-     (sourceKind==="CAMERA_RAW"&&(
-       q.raw_decoder!=="rawpy-0.28.0/LibRaw"||
-       q.qa_checks?.RAW_CAMERA_WB_APPLIED!=="PASS"||
-       !Array.isArray(q.raw_camera_white_balance)||q.raw_camera_white_balance.length<3||
-       q.base_color_management?.status!=="CAMERA_WB_APPLIED"||
-       !SHA.test(String(q.source_preview_sha256||""))||
-       !Number.isInteger(q.source_preview_bytes)||q.source_preview_bytes<10000
-     ))||
-     (geom?
-       (q.qa_checks?.GEOMETRY_TRANSFORM_EVIDENCED!=="PASS"||
-        q.qa_checks?.GEOMETRY_UNCHANGED!=="NOT_APPLICABLE"):
-       (autoSpatial||parentSpatial)?
-       (q.qa_checks?.GEOMETRY_TRANSFORM_EVIDENCED!=="PASS"||
-        q.qa_checks?.GEOMETRY_UNCHANGED!=="NOT_APPLICABLE"):
-       q.qa_checks?.GEOMETRY_UNCHANGED!=="PASS")||
-     (!job.correction_plan&&q.technical_version!=="AUTO_TECH_MASTER_V2")||
-     (!job.correction_plan&&(!ao||!ag||!ap||!ph))||
-     (!job.correction_plan&&(
-       ao?.engine!=="AUTO_PROFILED_OPTICS_V2"||ao?.HDR_applied!==false||
-       ao?.generative_processing!==false||
-       !opticsStage(opticsDistortion)||!opticsStage(opticsCA)||!opticsStage(opticsVignette)||
-       q.qa_checks?.AUTO_LENS_DISTORTION_CORRECTED!==opticsQa(opticsDistortion)||
-       q.qa_checks?.AUTO_CA_CORRECTED!==opticsQa(opticsCA)||
-       q.qa_checks?.AUTO_VIGNETTING_CORRECTED!==opticsQa(opticsVignette)||
-       q.qa_checks?.AUTO_OPTICS_CORRECTED!==opticsQa(opticsDistortion)||
-       q.qa_checks?.AUTO_OPTICS_PROFILE_VERIFIED!==(ao?.profile_verified===true?"PASS":"HOLD")||
-       (opticsDistortion?.correction_basis==="MEASURED_PLUMB_LINES"&&!radialProof)||
-       ((["APPLIED","NO_CHANGE_NEEDED"].includes(opticsDistortion?.status)&&!radialProof||
-          ["APPLIED","NO_CHANGE_NEEDED"].includes(opticsCA?.status)||
-          ["APPLIED","NO_CHANGE_NEEDED"].includes(opticsVignette?.status))&&ao?.profile_verified!==true)||
-       (opticsDistortion?.status==="APPLIED"&&(
-          !Number.isFinite(opticsDistortion?.crop_area_fraction)||
-          opticsDistortion.crop_area_fraction<0||opticsDistortion.crop_area_fraction>.20
-       ))||
-       (opticsCA?.status==="APPLIED"&&(
-          !Number.isFinite(opticsCA?.shift_p9999_px)||
-          !Number.isFinite(opticsCA?.invalid_coordinate_fraction)||
-          opticsCA.invalid_coordinate_fraction>.002
-       ))||
-       (opticsVignette?.status==="APPLIED"&&(
-          !Number.isFinite(opticsVignette?.gain_p999)||
-          opticsVignette.gain_p999>1.55||
-          !Number.isFinite(opticsVignette?.clipped_pixel_fraction)||
-          opticsVignette.clipped_pixel_fraction>.006
-       ))
-     ))||
-     (autoRoll&&(
-       q.qa_checks?.AUTO_GEOMETRY_CORRECTED!=="PASS"||
-       ag?.engine!=="AUTO_CAMERA_ROLL_SAFE_CROP_V1"||
-       ag?.geometry_transform!=="AUTO_CAMERA_ROLL_CORRECTION"||
-       ag?.HDR_applied!==false||ag?.generative_processing!==false||
-       !Number.isFinite(ag?.vertical_residual_before_deg)||
-       !Number.isFinite(ag?.vertical_residual_after_deg)||
-       Math.abs(ag.vertical_residual_after_deg)>.40||
-       Math.abs(ag.vertical_residual_after_deg)>=Math.abs(ag.vertical_residual_before_deg)*.40||
-       !Number.isFinite(ag?.crop_area_fraction)||ag.crop_area_fraction<0||ag.crop_area_fraction>.15||
-       !Number.isFinite(ag?.lost_salient_edge_fraction)||ag.lost_salient_edge_fraction>.055||
-       (ag?.invalid_border_fraction!==0&&!fullExtentProof(ag))||
-       !Number.isFinite(ag?.changed_mean_absolute_fraction)||
-       ag.changed_mean_absolute_fraction<.003||
-       !Array.isArray(ag?.operations)||ag.operations.length===0
-     ))||
-     (autoPerspective&&(
-       q.qa_checks?.AUTO_VERTICAL_PERSPECTIVE_CORRECTED!=="PASS"||
-       !["AUTO_VERTICAL_PERSPECTIVE_V1","GUIDE_CAMERA_ROTATION_V1"].includes(ap?.engine)||
-       (ap?.engine==="GUIDE_CAMERA_ROTATION_V1"&&(
-         ap.guide_policy!=="FIXED_GEOMETRY_GUIDES_V1"||
-         !/^[a-f0-9]{64}$/.test(ap.guide_registry_sha256||"")||
-         ap.guide_fit?.registry_sha256!==ap.guide_registry_sha256||
-         ap.guide_fit?.target_orientation_deg!==90||
-         (ap.guide_fit?.model_gate!=="PASS"&&!approvedGeometryStandard(ap))||
-         !Array.isArray(ap.guide_fit?.primary_pair?.ids)||ap.guide_fit.primary_pair.ids.length!==2||
-         new Set(ap.guide_fit.primary_pair.ids).size!==2||
-         !Array.isArray(ap.guide_fit?.independent_support_ids)||ap.guide_fit.independent_support_ids.length<6||
-         ap.guide_fit.independent_support_ids.some(id=>ap.guide_fit.primary_pair.ids.includes(id))||
-         ap.guide_fit?.source_angle_filter?.policy!=="SOURCE_VERTICAL_ANGLE_ENVELOPE_V1"||
-         ap.guide_fit.source_angle_filter.stage!=="POST_OPTICS_PRE_WARP"||
-         !Array.isArray(ap.guide_fit.source_angle_filter.excluded_ids)||
-         ap.guide_fit.source_angle_filter.excluded_ids.some(id=>ap.guide_fit.primary_pair.ids.includes(id)||ap.guide_fit.independent_support_ids.includes(id))||
-         !Array.isArray(ap.guide_output_qa?.excluded_ids)||
-         JSON.stringify([...ap.guide_fit.source_angle_filter.excluded_ids].sort())!==JSON.stringify([...ap.guide_output_qa.excluded_ids].sort())||
-         !Array.isArray(ap.guide_fit.source_angle_filter.records)||
-         !ap.guide_fit.source_angle_filter.records.every(r=>Number.isFinite(r.signed_angle_deg)&&Number.isFinite(r.expected_vertical_angle_deg)&&Number.isFinite(r.angle_limit_deg)&&Number.isFinite(r.deviation_from_vp_deg)&&(
-           ap.guide_fit.source_angle_filter.excluded_ids.includes(r.id)?
-             r.role==="INCLINED_PLANE_HYPOTHESIS"&&Math.abs(r.signed_angle_deg)>r.angle_limit_deg&&r.deviation_from_vp_deg>3:
-             r.role==="VERTICAL_CANDIDATE"))||
-         ap.guide_fit?.horizon?.policy!=="INDEPENDENT_HORIZONTAL_VANISHING_FAMILIES_V1"||
-         !["AGREES","INFERRED_ONLY"].includes(ap.guide_fit.horizon.status)||
-         ap.guide_fit.horizon.other_perspective_lines_horizontalized!==false||
-         !Number.isFinite(ap.guide_fit.horizon.projected_line?.tilt_deg)||
-         Math.abs(ap.guide_fit.horizon.projected_line.tilt_deg)>.45||
-         (ap.guide_fit.horizon.status==="AGREES"&&!approvedGeometryStandard(ap)&&(
-           ap.guide_output_qa?.horizon?.status!=="PASS"||
-           !Number.isFinite(ap.guide_output_qa.horizon.output_line?.tilt_deg)||
-           Math.abs(ap.guide_output_qa.horizon.output_line.tilt_deg)>.45||
-           !Number.isFinite(ap.guide_output_qa.horizon.residual_pitch_deg)||
-           ap.guide_output_qa.horizon.residual_pitch_deg>1.05
-         ))||
-         (ap.guide_fit.horizon.status==="INFERRED_ONLY"&&ap.guide_output_qa?.horizon?.status!=="UNVERIFIED")||
-         ap.guide_output_qa?.source_registry_sha256!==ap.guide_registry_sha256||
-         (ap.guide_output_qa?.status!=="PASS"&&!approvedGeometryStandard(ap))||
-         ap.guide_output_qa?.method!=="INDEPENDENT_OUTPUT_LSD_SPATIAL_MATCH"||
-         ap.guide_output_qa?.corroborated_after?.count<8||
-         !Number.isFinite(ap.guide_output_qa?.corroborated_after?.max_deg)||
-         (!approvedGeometryStandard(ap)&&(
-           ap.guide_output_qa.corroborated_after.max_deg>1.2||
-           ap.guide_output_qa.corroborated_after.p90_deg>1.05||
-           ap.guide_output_qa.corroborated_after.median_deg>.45||
-           !Array.isArray(ap.guide_output_qa?.bands)||ap.guide_output_qa.bands.length<3||
-           !ap.guide_output_qa.bands.every(b=>b.status==="PASS"&&b.count===b.measured_count)))||
-         ap.crop_area_fraction!==0||ap.horizontal_depth_preserved_by_design!==true||
-         ap.facade_frontality_changed!==false
-       ))||
-       ap?.geometry_transform!=="AUTO_VERTICAL_PERSPECTIVE_CORRECTION"||
-       ap?.HDR_applied!==false||ap?.generative_processing!==false||
-       !Number.isFinite(ap?.crop_area_fraction)||ap.crop_area_fraction<0||ap.crop_area_fraction>.30||
-       !Number.isFinite(ap?.invalid_border_fraction)||ap.invalid_border_fraction<0||
-       (ap.invalid_border_fraction>.00002&&(
-         ap.canvas_policy_version!==3||ap.canvas_review?.status!=="BACKGROUND_FILLED"||
-         ap.canvas_review?.source_extent_preserved!==true||
-         ap.canvas_review?.blank_pixels_excluded_from_geometry_QA!==true||
-         ap.canvas_review?.generative_fill!==false||
-         ap.canvas_review?.background_fraction!==ap.invalid_border_fraction||
-         ap.canvas_review?.background_fraction>.45||ap.crop_area_fraction!==0||
-         JSON.stringify(ap.canvas_review?.background_rgb16)!=="[32768,32768,32768]"||
-         !Array.isArray(ap.canvas_review?.projected_source_corners_norm)||
-         ap.canvas_review.projected_source_corners_norm.length!==4||
-         !ap.canvas_review.projected_source_corners_norm.every(p=>Array.isArray(p)&&p.length===2&&p.every(x=>Number.isFinite(x)&&x>=0&&x<=1))
-       ))||
-       !Number.isFinite(ap?.max_corner_drift_fraction)||ap.max_corner_drift_fraction>.19||
-       !Number.isFinite(ap?.vertical_residual_after_deg)||Math.abs(ap.vertical_residual_after_deg)>.45||
-       (ap?.facade_frontality_changed===true&&(
-         ap.frontality_review?.status!=="APPLIED"||
-         ap.frontality_review?.intent!=="FRONT_CANDIDATE"||
-         ap.frontality_review?.after?.status!=="NO_CHANGE_NEEDED"||
-         !Number.isFinite(ap.frontality_review?.before?.p90_deg)||
-         !Number.isFinite(ap.frontality_review?.after?.p90_deg)||
-         ap.frontality_review.after.p90_deg>.30||
-         ap.frontality_review.after.p90_deg>=ap.frontality_review.before.p90_deg*.75||
-         ap.horizontal_depth_preserved_by_design!==false||
-         !ap.operations?.some(op=>op.op==="POST_VERTICAL_FRONT_ALIGNMENT")
-       ))||
-       !Number.isFinite(ap?.changed_mean_absolute_fraction)||ap.changed_mean_absolute_fraction<.002||
-       !Array.isArray(ap?.operations)||ap.operations.length===0
-     ))||
-     (!job.correction_plan&&(
-       !["APPLIED","NO_CHANGE_NEEDED","HOLD"].includes(String(ao?.status||""))||
-       !["APPLIED","NO_CHANGE_NEEDED","HOLD"].includes(String(ag?.status||""))||
-       !["APPLIED","NO_CHANGE_NEEDED","HOLD"].includes(String(ap?.status||""))||
-       !["APPLIED","NO_CHANGE_NEEDED","HOLD"].includes(String(ph?.status||""))||
-       ph?.engine!=="AUTO_NEUTRAL_PHOTOMETRY_V1"||
-       ph?.HDR_applied!==false||ph?.generative_processing!==false||
-       ph?.local_tone_mapping!==false||
-       (ph?.policy_version===2&&(
-         ph.policy!=="EVIDENCE_ONLY_V2"||
-         ph.status!=="HOLD"||ph.exposure_status!=="HOLD"||ph.color_status!=="HOLD"||
-         ph.exposure_ev!==0||ph.changed_mean_absolute_fraction!==0||
-         !Array.isArray(ph.gain_rgb)||ph.gain_rgb.length!==3||ph.gain_rgb.some(x=>x!==1)||
-         !Array.isArray(ph.operations)||ph.operations.length!==0||
-         ph.decision!=="PRESERVE_SOURCE_TONE_AND_COLOR"||
-         ph.evidence?.assessment!=="OBSERVATION_ONLY"||
-         ph.evidence?.exposure_reference_verified!==false||
-         ph.evidence?.neutral_reference_verified!==false
-       ))||
-       (ph?.policy_version===3&&(
-         ph.policy!=="BOUNDED_SCENE_PHOTOMETRY_V3"||
-         ph.status!=="APPLIED"||
-         !["APPLIED","HOLD"].includes(ph.exposure_status)||
-         !["APPLIED","HOLD"].includes(ph.color_status)||
-         !Number.isFinite(ph.exposure_ev)||ph.exposure_ev<0||ph.exposure_ev>(sourceKind==="CAMERA_RAW"&&ph.evidence?.dark_raw_headroom?.policy==="DARK_RAW_GLOBAL_GAIN_V1"&&ph.evidence.dark_raw_headroom.vertical_tracks>=8&&ph.evidence.dark_raw_headroom.horizontal_lines>=20&&ph.evidence?.lighting_profile==="LOW_KEY_ARCHITECTURE_CANDIDATE"&&ph.evidence?.scene_basis==="MEASURED_ARCHITECTURE_HYPOTHESIS"&&ph.gain_rgb?.every(x=>x===1)&&ph.evidence?.display_luminance_percentiles?.p50>.003&&ph.evidence.display_luminance_percentiles.p50<=.035&&ph.evidence.display_luminance_percentiles.p95>.065&&ph.evidence.display_luminance_percentiles.p95<.22&&ph.evidence.display_luminance_percentiles.p99<.35&&ph.evidence.source_saturated_fraction<.001&&ph.evidence.display_luminance_percentiles.p95-ph.evidence.display_luminance_percentiles.p50>.05?1.5:.50)||
-         !Array.isArray(ph.gain_rgb)||ph.gain_rgb.length!==3||ph.gain_rgb.some(x=>!Number.isFinite(x)||x<.97||x>1.03)||
-         (ph.exposure_status==="APPLIED")!==(ph.exposure_ev>0)||
-         (ph.color_status==="APPLIED")!==ph.gain_rgb.some(x=>x!==1)||
-         ph.decision!=="BOUNDED_CORRECTION_PENDING_VISUAL_QA"||
-         ph.evidence?.assessment!=="BOUNDED_HEURISTIC_NOT_CALIBRATED"||
-         !["FRONTAL","PSEUDO_FRONTAL","ANGLE"].includes(ph.evidence?.scene_type)||
-         ph.evidence?.exposure_reference_verified!==false||ph.evidence?.neutral_reference_verified!==false||
-         ph.evidence?.exposure_analysis?.fusion!==false||
-         ph.evidence?.exposure_analysis?.recovers_missing_detail!==false||
-         !Number.isFinite(ph.evidence?.new_clipped_fraction)||ph.evidence.new_clipped_fraction<0||ph.evidence.new_clipped_fraction>.001||
-         ph.evidence.new_clipped_fraction!==ph.clipped_pixel_fraction||
-         ph.evidence?.applied_exposure_ev!==ph.exposure_ev||
-         JSON.stringify(ph.evidence?.applied_gain_rgb)!==JSON.stringify(ph.gain_rgb)||
-         (ph.color_status==="APPLIED"&&!(ph.evidence?.neutral_vote_tiles>=6))||
-         (ph.evidence?.lighting_profile==="LOW_KEY_ARCHITECTURE_CANDIDATE"&&(ph.color_status!=="HOLD"||ph.exposure_reason!=="LOW_KEY_ARCHITECTURE_HEADROOM"||!["SOURCE_BOUND_SEMANTIC","MEASURED_ARCHITECTURE_HYPOTHESIS"].includes(ph.evidence?.scene_basis)))||
-         !Array.isArray(ph.operations)||ph.operations.some(o=>!["GLOBAL_LINEAR_EXPOSURE","GLOBAL_BOUNDED_RGB_GAIN"].includes(o?.op))
-       ))||
-       (ph?.status==="APPLIED"&&(
-         !Number.isFinite(ph?.changed_mean_absolute_fraction)||ph.changed_mean_absolute_fraction<.0015||
-         !Number.isFinite(ph?.clipped_pixel_fraction)||ph.clipped_pixel_fraction>.006||
-         !Array.isArray(ph?.operations)||ph.operations.length===0
-       ))
-     ))||
-     q.qa_checks?.TIFF_READBACK!=="PASS"||
-     (job.correction_plan&&(
-       q.correction_status!=="APPLIED"||
-       q.correction?.parent_job_id!==job.correction_plan.parent_job_id||
-       q.correction?.parent_master_sha256!==job.correction_plan.parent_master_sha256||
-       q.correction?.remarks_sha256!==job.correction_plan.remarks_sha256||
-       q.master_sha256===job.correction_plan.parent_master_sha256||
-       (!Number.isFinite(q.correction?.changed_mean_absolute_fraction)||
-        q.correction.changed_mean_absolute_fraction<.003||
-        q.correction.changed_mean_absolute_fraction>.99)||
-       !Array.isArray(q.correction?.operations)||
-       q.correction.operations.length<1||
-       q.correction?.correction_status!=="APPLIED"||
-       q.correction?.geometry_transform!==(geom?"CONTROLLED_PROJECTIVE_WARP":"IDENTITY")||
-        (job.correction_plan.frontal_review_focus==="UPPER_AND_LOWER_HORIZONTALS"&&
-       !["upper","lower"].every(band=>{
-         const v=q.correction?.automatic_anchor_evidence?.residual_QA?.horizontal_bands?.[band];
-         return Number.isInteger(v?.support)&&v.support>=3&&Number.isFinite(v.before_p90_deg)&&
-           v.before_p90_deg>=0&&Number.isFinite(v.after_p90_deg)&&v.after_p90_deg>=0&&
-           v.after_p90_deg<=Math.min(.70,Math.max(.35,v.before_p90_deg+.15));
-       }))||
-     (job.correction_plan.anchor_mode==="AUTO_FRONT"&&(q.correction?.anchor_mode!=="AUTO_FRONT"||q.correction?.correction_class!=="AUTO_INFERRED_PROJECTIVE"||!q.correction?.automatic_anchor_evidence?.residual_QA))||
-       (geom&&(q.correction?.perspective_corrected!==true||
-               q.correction?.off_plane_geometry_review_required!==true||
-               (q.correction?.invalid_border_fraction>.001&&!fullExtentProof(q.correction))||
-               !Number.isFinite(q.correction?.max_normalized_displacement)||
-               q.correction.max_normalized_displacement>.18))||
-       q.correction?.generative_processing!==false
-     ))||
-     (parentPhoto&&(q.correction?.photometric_policy!=="EXPLICIT_PARENT_MASTER_V2"||
-       q.correction?.geometry_reference!=="VERIFIED_PARENT_MASTER"||
-       q.correction?.photometric_parameters?.exposure!==job.correction_plan.photometric_parameters?.exposure||
-       JSON.stringify(q.correction?.photometric_parameters?.color)!==JSON.stringify(job.correction_plan.photometric_parameters?.color)||
-       q.qa_checks?.PARENT_MASTER_SHA256!=="PASS"||q.qa_checks?.PARENT_GEOMETRY_PRESERVED!=="PASS"||
-       !Number.isFinite(q.correction?.clipped_pixel_fraction)||q.correction.clipped_pixel_fraction>.001||
-       !Number.isFinite(q.correction?.new_black_fraction)||q.correction.new_black_fraction>.001||
-       q.parent_input_sha256!==job.correction_plan.parent_master_sha256||
-       q.width!==job.correction_plan.parent_context.width||q.height!==job.correction_plan.parent_context.height))||
-     q.geometry!==(parentPhoto?job.correction_plan.parent_context.geometry:geom?"CONTROLLED_PROJECTIVE_WARP":
-        autoPerspective?"AUTO_VERTICAL_PERSPECTIVE_CORRECTION":
-        autoRoll?"AUTO_CAMERA_ROLL_CORRECTION":
-        autoOptics?"AUTO_LENS_PROFILE_CORRECTION":"IDENTITY_NO_CORRECTION")||
-     ![8,16].includes(q.source_signal_bits)||
-     !Number.isInteger(q.width)||q.width<320||
-     !Number.isInteger(q.height)||q.height<320||
-     q.master_bit_depth!==16||
-     q.master_key!==expected||!SHA.test(String(q.master_sha256||""))||
-     !Number.isInteger(q.master_bytes)||q.master_bytes<200000)return null;
-  const head=await env.TROPICANA_EDITORIAL_R2.head(expected);
-  if(!head||head.size!==q.master_bytes||head.httpMetadata?.contentType!=="image/tiff"||
-     head.customMetadata?.sha256!==q.master_sha256||
-     !head.checksums?.sha256||hex(head.checksums.sha256)!==q.master_sha256)return null;
-  const first=await env.TROPICANA_EDITORIAL_R2.get(expected,{range:{offset:0,length:4}});
-  if(!first)return null;
-  const signature=new Uint8Array(await first.arrayBuffer());
-  const tiff=signature.length===4&&(
-    (signature[0]===73&&signature[1]===73&&(signature[2]===42||signature[2]===43)&&signature[3]===0)||
-    (signature[0]===77&&signature[1]===77&&signature[2]===0&&(signature[3]===42||signature[3]===43))
-  );
-  if(!tiff)return null;
-  return q;
-}
-async function revisionLink(env,id){
-  const o=await env.TROPICANA_EDITORIAL_R2.get(key(id,"rework/revision.json"));
-  return o?o.json():null;
-}
-async function decision(env,id) {
-  const o=await env.TROPICANA_EDITORIAL_R2.get(key(id,"technical/decision.json"));
-  return o?o.json():null;
-}
-// The approved canvas result is a separate immutable output, never a rewrite of TECH.
-function finalMaster(job,q,canvas){
-  if(!q)return null;
-  if(!canvas&&[q.correction,q.auto_vertical_perspective_correction,q.auto_geometry_correction].some(fullExtentProof))return null;
-  if(!canvas)return {...q,output_kind:"TECH_MASTER",handoff_record:"handoff.json",preview_key:key(job.job_id,"technical/fullres-preview.jpg")};
-  if(canvas.can_download!==true||canvas.decision!=="APPROVED"||canvas.master_sha256!==q.master_sha256||!canvas.proof)return null;
-  const p=canvas.proof,folder="canvas-fill/"+canvas.run_id+"/";
-  return {...q,master_key:key(job.job_id,folder+"filled16.tif"),master_sha256:p.output_sha256,master_bytes:p.output_bytes,
-    preview_key:key(job.job_id,folder+"preview.jpg"),preview_sha256:p.preview_sha256,preview_bytes:p.preview_bytes,
-    output_kind:"CANVAS_FILLED",canvas_run_id:canvas.run_id,parent_master_sha256:q.master_sha256,handoff_record:folder+"handoff.json"};
-}
-// Final results are immutable project artifacts, independent of the MG4K staging buffer.
-function projectResultKey(job,output){
-  return ROOT.replace(/editorial-jobs\/$/,"results/")+job.job_id+"/"+output.master_sha256+".tif";
-}
-async function projectResultExists(env,job,output){
-  if(!output)return false;
-  const target=await env.TROPICANA_EDITORIAL_R2.head(projectResultKey(job,output));
-  return !!(target&&target.size===output.master_bytes&&target.httpMetadata?.contentType==="image/tiff"&&
-    target.customMetadata?.editorial_job_id===job.job_id&&target.customMetadata?.sha256===output.master_sha256&&
-    hex(target.checksums?.sha256||new ArrayBuffer(0))===output.master_sha256);
-}
-async function saveProjectResult(env,job,output){
-  if(!output)return {ok:false,error:"approved_final_output_required"};
-  const dest=projectResultKey(job,output);
-  if(await projectResultExists(env,job,output))return {ok:true,key:dest,idempotent:true};
-  const source=await env.TROPICANA_EDITORIAL_R2.get(output.master_key);
-  if(!source||source.size!==output.master_bytes||source.httpMetadata?.contentType!=="image/tiff"||
-      hex(source.checksums?.sha256||new ArrayBuffer(0))!==output.master_sha256)return {ok:false,error:"project_result_source_integrity"};
-  await env.TROPICANA_EDITORIAL_R2.put(dest,source.body,{onlyIf:new Headers({"If-None-Match":"*"}),sha256:shaBytes(output.master_sha256),
-    httpMetadata:{contentType:"image/tiff"},customMetadata:{sha256:output.master_sha256,editorial_job_id:job.job_id,source_sha256:job.source_sha256,output_kind:output.output_kind,qa_status:"APPROVED",filename:job.filename||"image"}});
-  return await projectResultExists(env,job,output)?{ok:true,key:dest}:{ok:false,error:"project_result_verification_failed"};
-}
-async function trySaveProjectResult(env,job,output){
-  try{return await saveProjectResult(env,job,output)}catch{return {ok:false,error:"project_result_save_failed"};}
-}
-async function availability(env,job) {
-  const q=await verifiedTech(env,job),d=await decision(env,job.job_id);
-  const approved=!!(q&&d&&d.decision==="APPROVED"&&d.master_sha256===q.master_sha256&&d.source_sha256===q.source_sha256);
-  // Geometry warnings are not technical-integrity failures; never count a warning consent as geometry approval.
-  const canAcceptCanvasWarning=!approved&&!!canvasPlan(q,job)&&geometryHoldReason(q)==="FRONTAL_AXES_UNCONFIRMED";
-  const warningObject=canAcceptCanvasWarning?await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"technical/canvas-warning.json")):null;
-  const warning=warningObject?await warningObject.json().catch(()=>null):null;
-  const canvasWarning=canAcceptCanvasWarning&&canvasGeometryConsentValid(warning,job,q);
-  const canvas=await readCanvasState(env,job);
-  const output=approved?finalMaster(job,q,canvas):null;
-  const projectSaved=await projectResultExists(env,job,output);
-  const [spatialCandidateObject,spatialApprovalObject]=await Promise.all([
-    env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"spatial/candidate.json")),
-    env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"spatial/approval.json"))
-  ]);
-  let spatialCandidate=null,spatialApproval=null;
-  try{
-    spatialCandidate=spatialCandidateObject?await spatialCandidateObject.json():null;
-    spatialApproval=spatialApprovalObject?await spatialApprovalObject.json():null;
-  }catch{}
-  const spatialCandidateSha=SHA.test(String(spatialCandidateObject?.customMetadata?.sha256||""))?
-    spatialCandidateObject.customMetadata.sha256:null;
-  let imported=null;
-  if(output&&env.TEMP_BUFFER_R7){
-    const record=await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,output.handoff_record));
-    if(record){
-      const m=await record.json();
-      const target=m.schema===2&&m.master_sha256===output.master_sha256&&m.generation_authorized===false
-        ?await env.TEMP_BUFFER_R7.head(m.mg4k_master_key):null;
-      if(target&&target.size===output.master_bytes&&target.customMetadata?.technical_master_sha256===output.master_sha256&&hex(target.checksums?.sha256||new ArrayBuffer(0))===output.master_sha256)
-        imported=m;
-    }
-  }
-  const processObject=await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"processing-state.json"));
-  let processing=null;
-  if(processObject){try{processing=await processObject.json()}catch{}}
-  const autoHold=!!(job.correction_plan&&processing?.status==="HOLD");
-  const revision=await revisionLink(env,job.job_id);
-  const isRaw=job.mime==="application/x-camera-raw";
-  const previewStateObject=isRaw?await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"preview-state.json")):null;
-  let previewState=null;
-  if(previewStateObject){try{previewState=await previewStateObject.json()}catch{}}
-  const previewHead=isRaw?await env.TROPICANA_EDITORIAL_R2.head(key(job.job_id,"preview/source-preview.jpg")):null;
-  const previewReady=!isRaw||!!(previewState?.status==="READY"&&
-    previewState.source_sha256===job.source_sha256&&
-    previewHead&&previewHead.size===previewState.preview_bytes&&
-    previewHead.httpMetadata?.contentType==="image/jpeg"&&
-    previewHead.customMetadata?.sha256===previewState.preview_sha256&&
-    previewHead.customMetadata?.source_sha256===job.source_sha256&&
-    previewHead.checksums?.sha256&&hex(previewHead.checksums.sha256)===previewState.preview_sha256);
-  return {q,d,approved,imported,processing,revision,autoHold,previewReady,previewState,canvas,output,projectSaved,
-    spatialCandidate,spatialCandidateSha,spatialApproval,canAcceptCanvasWarning,canvasWarning};
-}
-// A successful TIFF readback is not proof of corrected camera geometry.
-function measuredGeometryHold(q){
-  if(!q)return false;
-  if(q.final_plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED"||q.auto_optics_correction?.plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED")return true;
-  if(q.correction?.perspective_corrected===true)return false;
-  const vp=q.auto_vertical_perspective_correction;
-  if(vp?.engine==="GUIDE_CAMERA_ROTATION_V1"&&vp.status==="HOLD")return true;
-  if(vp?.status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(vp.reason||"")&&vp.evidence?.angular_support_ratio>=.80)return true;
-  const frontal=vp?.frontality_review;
-  if(q.auto_geometry_analysis?.semantic_advice?.mode==="MAIN_PLANE"&&!(frontal?.intent==="FRONT_CANDIDATE"&&["APPLIED","NO_CHANGE_NEEDED"].includes(frontal.status)))return true;
-  if(frontal?.intent==="FRONT_CANDIDATE"&&frontal.status==="HOLD")return true;
-  const a=q.auto_geometry_analysis,v=a?.verticals;
-  const intent=a?.scene?.intent;
-  // Strong distributed evidence of residual tilt must not be hidden by UNKNOWN scene classification.
-  const uncorrected=q.auto_geometry_correction?.status!=="APPLIED"&&vp?.status!=="APPLIED";
-  const protectedScene=a?.semantic_advice?.mode==="PRESERVE_DEPTH"&&["PORTRAIT","REPORTAGE","PANORAMA","LANDSCAPE","STAGE"].includes(a.semantic_advice.type);
-  if(!protectedScene&&uncorrected&&vp?.status==="HOLD"&&v?.status==="HOLD"&&
-      (a?.vertical_track_count||0)>=6&&v.spatial_x_span>=.30&&v.spatial_y_span>=.25&&
-      Number.isFinite(v.median_tilt_deg)&&Math.abs(v.median_tilt_deg)>=.75)return true;
-  if(!protectedScene&&uncorrected&&a?.evidence_ensemble&&
-      (a.vertical_track_count||0)>=6&&v?.spatial_x_span>=.30&&v?.spatial_y_span>=.25&&
-      ((v?.status==="CANDIDATE_FOR_VALIDATION"&&Math.abs(v.median_tilt_deg)>=.55)||
-       (vp?.evidence?.method==="DISTRIBUTED_TRACK_CONSENSUS_V1"&&a.vertical_p90_abs_deg>=1.5)))return true;
-  if(!["ANGLE","FRONT_CANDIDATE"].includes(intent)||v?.status!=="CANDIDATE_FOR_VALIDATION")return false;
-  return Number.isFinite(v.median_tilt_deg)&&Math.abs(v.median_tilt_deg)>.55&&
-    q.auto_geometry_correction?.status!=="APPLIED"&&q.auto_vertical_perspective_correction?.status!=="APPLIED";
-}
-function geometryHoldReason(q){
-  if(!measuredGeometryHold(q))return null;
-  if(q.final_plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED"||q.auto_optics_correction?.plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED")return "RESIDUAL_CURVATURE";
-  const vp=q.auto_vertical_perspective_correction;
-  if(q.auto_geometry_analysis?.semantic_advice?.mode==="MAIN_PLANE"||vp?.frontality_review?.intent==="FRONT_CANDIDATE"&&vp.frontality_review.status==="HOLD")return "FRONTAL_AXES_UNCONFIRMED";
-  if(vp?.status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(vp.reason||""))return "FULL_EXTENT_LIMIT";
-  return "VERTICALS_UNCONFIRMED";
-}
-// The pre-roll scene label is not authoritative after projective correction.
-function effectiveGeometryIntent(q){
-  const before=q?.auto_geometry_analysis?.scene?.intent||"UNKNOWN";
-  const semantic=q?.auto_geometry_analysis?.semantic_advice;
-  if(semantic?.mode==="PRESERVE_DEPTH")return semantic.type==="ANGLE"||["AXIAL_INTERIOR","PERSPECTIVE_INTERIOR"].includes(semantic.type)?"ANGLE":"UNKNOWN";
-  const pitch=q?.auto_vertical_perspective_correction;
-  const after=pitch?.status==="APPLIED"?pitch.frontality_review?.intent:null;
-  if(before==="ANGLE"||after==="ANGLE")return "ANGLE";
-  return after==="FRONT_CANDIDATE"?"FRONT_CANDIDATE":before==="FRONT_CANDIDATE"&&(!after||after==="FRONT_CANDIDATE")?"FRONT_CANDIDATE":"UNKNOWN";
-}
-function canGeometryRetry(job,a){
-  if(a.revision||a.approved||(job.revision_num||1)>=12)return false;
-  if(!a.q&&job.parent_job_id&&["HOLD","FAILED"].includes(a.processing?.status))return true;
-  if(a.autoHold&&job.correction_plan?.type==="GEOMETRY_FACADE_QUAD_V1")return true;
-  if(!a.q)return false;
-  if(a.d&&!(a.d.decision==="REWORK_REQUESTED"&&a.d.categories?.length===1&&a.d.categories[0]==="geometry"))return false;
-  const vp=a.q.auto_vertical_perspective_correction;
-  if(vp?.status==="APPLIED"&&!vp.frontality_review)return true;
-  if(vp?.frontality_review?.status==="HOLD"||vp?.status==="HOLD"&&/SAFE_CROP|CANVAS_LIMIT/.test(vp.reason||""))return true;
-  if(a.d?.decision==="REWORK_REQUESTED"&&effectiveGeometryIntent(a.q)!=="FRONT_CANDIDATE")return true;
-  if(effectiveGeometryIntent(a.q)==="ANGLE"&&a.q.auto_geometry_analysis)return true;
-  if(measuredGeometryHold(a.q))return true;
-  if(a.q.auto_geometry_correction?.policy_version===2)return false;
-  return measuredGeometryHold(a.q)||(!a.d&&!a.q.auto_geometry_correction&&(job.revision_num||1)===1)||
-    (a.q.auto_geometry_analysis?.scene?.intent==="ANGLE");
-}
-function sourceVerification(job,a){
-  const q=a.q,checks=q?.qa_checks||{};
-  // This is a truthful record of automated checks, NOT an approval of photo quality.
-  const shaOK=checks.SOURCE_SHA256==="PASS"&&q?.source_sha256===job.source_sha256;
-  const rasterOK=shaOK&&[8,16].includes(q?.source_signal_bits)&&
-    Number.isInteger(q?.width)&&Number.isInteger(q?.height)&&
-    q.width>=320&&q.height>=320;
-  const autoLevelled=rasterOK&&checks.AUTO_GEOMETRY_CORRECTED==="PASS";
-  const autoPerspective=rasterOK&&checks.AUTO_VERTICAL_PERSPECTIVE_CORRECTED==="PASS";
-  const optics=q?.auto_optics_correction||null;
-  const distortion=optics?.distortion||null;
-  const ca=optics?.chromatic_aberration||null;
-  const vignette=optics?.vignetting||null;
-  const autoOptics=rasterOK&&checks.AUTO_LENS_DISTORTION_CORRECTED==="PASS";
-  const geometryModified=rasterOK&&checks.GEOMETRY_TRANSFORM_EVIDENCED==="PASS"&&
-    q.geometry==="CONTROLLED_PROJECTIVE_WARP";
-  const geometryUnchanged=rasterOK&&checks.GEOMETRY_UNCHANGED==="PASS"&&
-    q.geometry==="IDENTITY_NO_CORRECTION";
-  return {
-    status:shaOK&&rasterOK?"TECHNICAL_PASS":q?"INCOMPLETE_EVIDENCE":"PENDING",
-    sha256_status:shaOK?"PASS":q?"NOT_CONFIRMED":"PENDING",
-    raster_status:rasterOK?"PASS":q?"NOT_CONFIRMED":"PENDING",
-    geometry_preservation:measuredGeometryHold(q)?"GEOMETRY_HOLD":q?.correction?.geometry_reference==="VERIFIED_PARENT_MASTER"&&q.geometry!=="IDENTITY_NO_CORRECTION"?"CORRECTED_PENDING_HUMAN_QA":geometryModified?"CORRECTED_PENDING_HUMAN_QA":
-      autoPerspective?"AUTO_PERSPECTIVE_PENDING_HUMAN_QA":
-      autoLevelled?"AUTO_LEVELLED_PENDING_HUMAN_QA":
-      autoOptics?"AUTO_OPTICS_PENDING_HUMAN_QA":
-      geometryUnchanged?"PASS":q?"NOT_CONFIRMED":"PENDING",
-    mime:job.mime,source_bytes:job.source_bytes,
-    source_sha256:job.source_sha256,
-    source_kind:q?.source_kind||"RASTER",
-    raw_decoder:q?.raw_decoder||null,
-    width:rasterOK?q.width:null,height:rasterOK?q.height:null,
-    signal_bits:rasterOK?q.source_signal_bits:null,
-    alpha_handling:rasterOK?(q.alpha_handling||"none"):null,
-    optical_profile:checks.AUTO_OPTICS_PROFILE_VERIFIED==="PASS"?"VERIFIED":
-      optics?"HOLD_PROFILE_NOT_VERIFIED":"NOT_PERFORMED",
-    optical_correction:distortion?.status==="APPLIED"?"PROFILE_APPLIED_PENDING_VISUAL_QA":
-      distortion?.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":
-      distortion?.status==="HOLD"?"HOLD_UNCALIBRATED":"NOT_PERFORMED",
-    optical_correction_reason:distortion?.reason||null,
-    plumb_line_review:q?.final_plumb_line_review||null,
-    frontal_lock_review:q?.final_frontal_review||null,
-    optical_plumb_line_review:optics?.plumb_line_review||null,
-    optical_profile_strength:distortion?.profile_strength??distortion?.profile_stage?.profile_strength??null,
-    residual_radial_correction:optics?.residual_radial_correction||null,
-    chromatic_aberration:ca?.status==="APPLIED"?"PROFILE_APPLIED_PENDING_VISUAL_QA":
-      ca?.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":
-      ca?.status==="HOLD"?"HOLD":"NOT_PERFORMED",
-    chromatic_aberration_reason:ca?.reason||null,
-    vignetting:vignette?.status==="APPLIED"?"PROFILE_APPLIED_PENDING_VISUAL_QA":
-      vignette?.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":
-      vignette?.status==="HOLD"?"HOLD":"NOT_PERFORMED",
-    vignetting_reason:vignette?.reason||null,
-    perspective_correction:geometryModified?"CONTROLLED_PROJECTIVE_PENDING_VISUAL_QA":
-      autoPerspective?"AUTO_VERTICAL_PERSPECTIVE_PENDING_VISUAL_QA":
-      autoLevelled?"AUTO_CAMERA_ROLL_PENDING_VISUAL_QA":"NOT_PERFORMED",
-    exposure_correction:q?.auto_photometric_correction?.exposure_status||"NOT_PERFORMED",
-    photometric_policy:q?.auto_photometric_correction?.policy||null,
-    photometric_evidence:q?.auto_photometric_correction?.evidence||null,
-    exposure_correction_reason:q?.auto_photometric_correction?.exposure_reason||null,
-    color_correction_reason:q?.auto_photometric_correction?.color_reason||null,
-    color_correction:q?.source_kind==="CAMERA_RAW"&&checks.RAW_CAMERA_WB_APPLIED==="PASS"?
-      (q?.auto_photometric_correction?.color_status==="APPLIED"?"CAMERA_WB_PLUS_RESIDUAL_APPLIED":
-       q?.auto_photometric_correction?.color_status==="NO_CHANGE_NEEDED"?"CAMERA_WB_APPLIED":
-       "CAMERA_WB_APPLIED_RESIDUAL_HOLD"):
-      q?.auto_photometric_correction?.color_status||"NOT_PERFORMED",
-    visual_review:a.d?.decision==="APPROVED"?"INCLUDED_IN_APPROVED_TECH_QA":
-      a.d?.decision==="REWORK_REQUESTED"?"REWORK_REQUESTED":"PENDING_HUMAN_QA",
-    verified_proof_sha:q?.master_sha256||null
-  };
-}
-function rejectedPreviewVerified(obj,job){
- return !!(obj&&obj.size>=4&&obj.size<=64*1024*1024&&obj.httpMetadata?.contentType==="image/jpeg"&&
- obj.customMetadata?.kind==="UNVERIFIED_TECH_PREVIEW"&&obj.customMetadata?.job_id===job.job_id&&
- obj.customMetadata?.source_sha256===job.source_sha256&&SHA.test(obj.customMetadata?.sha256||"")&&
- obj.checksums?.sha256&&hex(obj.checksums.sha256)===obj.customMetadata.sha256);
-}
-const LIVE_STAGE_NAMES=["optics","photometry","geometry","rejected"];
-function stagePreviewKey(job,stage){return key(job.job_id,stage==="rejected"?"diagnostics/rejected-preview.jpg":"diagnostics/stage-"+stage+".jpg");}
-async function stagePreviewEvidence(env,job,stage){
- if(!LIVE_STAGE_NAMES.includes(stage))return null;
- const h=await env.TROPICANA_EDITORIAL_R2.head(stagePreviewKey(job,stage)),m=h?.customMetadata;
- const valid=stage==="rejected"?rejectedPreviewVerified(h,job):h&&h.size>=4&&h.size<=8*1024*1024&&
-   h.httpMetadata?.contentType==="image/jpeg"&&m?.kind==="TECH_STAGE_PREVIEW"&&m.job_id===job.job_id&&
-   m.source_sha256===job.source_sha256&&m.stage===stage&&SHA.test(m.sha256||"")&&h.checksums?.sha256&&hex(h.checksums.sha256)===m.sha256;
- return valid?{stage,sha256:m.sha256,bytes:h.size,operation_status:m.operation_status||"UNVERIFIED"}:null;
-}
-async function stageReview(env,job,evidence){
- if(!evidence)return null;
- const o=await env.TROPICANA_EDITORIAL_R2.get(key(job.job_id,"diagnostics/stage-review-"+evidence.stage+".json"));
- const r=o?await o.json().catch(()=>null):null;
- return r?.policy==="TECH_STAGE_VISUAL_ACCEPTANCE_V1"&&r.job_id===job.job_id&&r.source_sha256===job.source_sha256&&
-   r.preview_sha256===evidence.sha256&&r.stage===evidence.stage&&r.decision==="ACCEPTED"?r:null;
-}
-// A draft is a checksum-verified TIFF, not an approval or a handoff.
-async function draftMaster(env,job,a){
-  if(a.approved)return null;
-  if(a.q)return {job,q:a.q,previous:false};
-  if(!a.autoHold||!idOK(job.parent_job_id))return null;
-  const obj=await env.TROPICANA_EDITORIAL_R2.get(key(job.parent_job_id,"job.json"));
-  const parent=obj?await obj.json().catch(()=>null):null;
-  if(parent?.job_id!==job.parent_job_id||parent.owner_session_id!==job.owner_session_id||
-     parent.access_hash!==job.access_hash||parent.source_sha256!==job.source_sha256||
-     (parent.root_job_id||parent.job_id)!==(job.root_job_id||job.job_id))return null;
-  const q=await verifiedTech(env,parent);
-  if(!q||job.correction_plan?.parent_master_sha256!==q.master_sha256)return null;
-  return {job:parent,q,previous:true};
-}
-const FRONT_FEEDBACK=new Set(["UPPER_RIGHT_DOWN","UPPER_LEFT_DOWN","UPPER_RESIDUAL"]);
-const geometryFeedbackKey=job=>key(job.root_job_id||job.job_id,"technical/geometry-feedback.json");
-async function geometryFeedback(env,job){
-  const obj=await env.TROPICANA_EDITORIAL_R2.get(geometryFeedbackKey(job));
-  const value=obj?await obj.json().catch(()=>null):null;
-  return value?.source_sha256===job.source_sha256&&value.owner_session_id===job.owner_session_id&&FRONT_FEEDBACK.has(value.label)?value:null;
-}
-// Open, user-facing operation report. A valid TIFF is not evidence that
-// geometry or photometry changed; each status comes from its own proof.
-function processingSummary(job,a){
-  const q=a.q;if(!q)return null;
-  const checks=q.qa_checks||{},obs=q.auto_geometry_analysis||{},v=obs.verticals||{};
-  const p=q.auto_vertical_perspective_correction||{},r=q.auto_geometry_correction||{};
-  const o=q.auto_optics_correction||{},ph=q.auto_photometric_correction||{};
-  const adaptive=q.adaptive_geometry_review||null;
-  const explicit=q.correction?.perspective_corrected===true;
-  const inherited=q.correction?.geometry_reference==="VERIFIED_PARENT_MASTER";
-  const params=q.correction?.photometric_parameters||{};
-  const own=(k)=>Object.prototype.hasOwnProperty.call(params,k);
-  const proofStatus=(s)=>s==="PASS"||s==="APPLIED"?"APPLIED":s==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":s==="HOLD"?"UNCONFIRMED":"NOT_PERFORMED";
-  const rows=[];
-  const add=(id,label,status,detail="")=>rows.push({id,label,status,detail});
-  const deg=x=>Number.isFinite(x)?Math.abs(x).toFixed(2)+"Â°":null;
-  const ev=x=>Number.isFinite(x)?(x>0?"+":"")+x.toFixed(2)+" EV":"";
-  const reason={
-    VERTICAL_VP_UNSTABLE:"Ğ¢Ğ¾Ñ‡ĞºĞ° ÑÑ…Ğ¾Ğ´Ğ° Ğ²ĞµÑ€Ñ‚Ğ¸ĞºĞ°Ğ»ĞµĞ¹ Ğ½ĞµÑÑ‚Ğ°Ğ±Ğ¸Ğ»ÑŒĞ½Ğ°",
-    ROBUST_VP_NO_DISTRIBUTED_CONSENSUS:"ĞĞµÑ‚ ÑĞ¾Ğ³Ğ»Ğ°ÑĞ¾Ğ²Ğ°Ğ½Ğ½Ğ¾Ğ¹ Ğ³Ñ€ÑƒĞ¿Ğ¿Ñ‹ Ğ²ĞµÑ€Ñ‚Ğ¸ĞºĞ°Ğ»ĞµĞ¹",
-    VERTICAL_VP_TOO_CLOSE_FOR_SAFE_RECTIFICATION:"Ğ¡Ğ»Ğ¸ÑˆĞºĞ¾Ğ¼ ÑĞ¸Ğ»ÑŒĞ½Ğ°Ñ Ğ¿ĞµÑ€ÑĞ¿ĞµĞºÑ‚Ğ¸Ğ²Ğ° Ğ´Ğ»Ñ Ğ±ĞµĞ·Ğ¾Ğ¿Ğ°ÑĞ½Ğ¾Ğ¹ Ğ°Ğ²Ñ‚Ğ¾ĞºĞ¾Ñ€Ñ€ĞµĞºÑ†Ğ¸Ğ¸",
-    INDEPENDENT_VERTICAL_SUPPORT_INSUFFICIENT:"ĞĞµĞ´Ğ¾ÑÑ‚Ğ°Ñ‚Ğ¾Ñ‡Ğ½Ğ¾ Ğ½ĞµĞ·Ğ°Ğ²Ğ¸ÑĞ¸Ğ¼Ñ‹Ñ… Ğ¾Ğ¿Ğ¾Ñ€Ğ½Ñ‹Ñ… Ğ»Ğ¸Ğ½Ğ¸Ğ¹",
-    CAMERA_ROLL_UNCERTAIN_OR_LARGE:"ĞĞ°ĞºĞ»Ğ¾Ğ½ ĞºĞ°Ğ¼ĞµÑ€Ñ‹ Ğ½Ğµ Ğ¿Ğ¾Ğ´Ñ‚Ğ²ĞµÑ€Ğ¶Ğ´Ñ‘Ğ½ Ğ¸Ğ»Ğ¸ ÑĞ»Ğ¸ÑˆĞºĞ¾Ğ¼ Ğ²ĞµĞ»Ğ¸Ğº",
-    VERTICAL_DIRECTION_ROLL_TOO_HIGH:"ĞŸĞ¾Ğ²Ğ¾Ñ€Ğ¾Ñ‚ ĞºĞ°Ğ¼ĞµÑ€Ñ‹ Ğ¿Ñ€ĞµĞ²Ñ‹ÑˆĞ°ĞµÑ‚ Ğ±ĞµĞ·Ğ¾Ğ¿Ğ°ÑĞ½Ñ‹Ğ¹ Ğ¿Ñ€ĞµĞ´ĞµĞ»",
-    FRONT_RESIDUAL_QA_FAILED:"ĞĞµ Ğ¿Ñ€Ğ¾Ğ¹Ğ´ĞµĞ½Ğ° Ğ¿Ñ€Ğ¾Ğ²ĞµÑ€ĞºĞ° Ğ³Ğ¾Ñ€Ğ¸Ğ·Ğ¾Ğ½Ñ‚Ğ°Ğ»ĞµĞ¹ Ñ„Ğ°ÑĞ°Ğ´Ğ°",
-    FRONT_HORIZONTAL_EVIDENCE_HOLD:"ĞĞµĞ´Ğ¾ÑÑ‚Ğ°Ñ‚Ğ¾Ñ‡Ğ½Ğ¾ Ğ¿Ğ¾Ğ´Ñ‚Ğ²ĞµÑ€Ğ¶Ğ´Ñ‘Ğ½Ğ½Ñ‹Ñ… Ğ³Ğ¾Ñ€Ğ¸Ğ·Ğ¾Ğ½Ñ‚Ğ°Ğ»ĞµĞ¹",
-    SEMANTIC_PROTECT_COMPOSITION:"Ğ Ğ°ĞºÑƒÑ€Ñ Ğ½Ğ°Ğ¼ĞµÑ€ĞµĞ½Ğ½Ğ¾ ÑĞ¾Ñ…Ñ€Ğ°Ğ½Ñ‘Ğ½",
-    OPTICS_METADATA_INCOMPLETE:"ĞĞµÑ‚ Ğ¿Ñ€Ğ¾Ğ²ĞµÑ€ĞµĞ½Ğ½Ñ‹Ñ… Ğ´Ğ°Ğ½Ğ½Ñ‹Ñ… Ğ¾Ğ±ÑŠĞµĞºÑ‚Ğ¸Ğ²Ğ°",
-    HISTOGRAM_DOES_NOT_ESTABLISH_EXPOSURE_ERROR:"ĞĞµÑ‚ Ğ´Ğ¾ĞºĞ°Ğ·Ğ°Ğ½Ğ½Ğ¾Ğ¹ Ğ¾ÑˆĞ¸Ğ±ĞºĞ¸ ÑĞºÑĞ¿Ğ¾Ğ·Ğ¸Ñ†Ğ¸Ğ¸",
-    LOW_CHROMA_DOES_NOT_ESTABLISH_NEUTRAL_REFERENCE:"ĞĞµÑ‚ Ğ¿Ğ¾Ğ´Ñ‚Ğ²ĞµÑ€Ğ¶Ğ´Ñ‘Ğ½Ğ½Ğ¾Ğ¹ Ğ½ĞµĞ¹Ñ‚Ñ€Ğ°Ğ»ÑŒĞ½Ğ¾Ğ¹ Ğ¿Ğ¾Ğ²ĞµÑ€Ñ…Ğ½Ğ¾ÑÑ‚Ğ¸",
-    NO_VERIFIED_PHOTOMETRIC_REFERENCE:"ĞĞµÑ‚ Ğ½Ğ°Ğ´Ñ‘Ğ¶Ğ½Ğ¾Ğ³Ğ¾ ÑĞ²ĞµÑ‚Ğ¾Ğ²Ğ¾Ğ³Ğ¾ Ğ¸Ğ»Ğ¸ Ñ†Ğ²ĞµÑ‚Ğ¾Ğ²Ğ¾Ğ³Ğ¾ ÑÑ‚Ğ°Ğ»Ğ¾Ğ½Ğ°",
-    MIXED_NIGHT_LIGHT_PRESERVED:"Ğ¡Ğ¾Ñ…Ñ€Ğ°Ğ½Ñ‘Ğ½ Ñ…Ğ°Ñ€Ğ°ĞºÑ‚ĞµÑ€ Ğ½Ğ¾Ñ‡Ğ½Ğ¾Ğ³Ğ¾ Ğ¾ÑĞ²ĞµÑ‰ĞµĞ½Ğ¸Ñ"
-  };
-  const explain=(code,fallback)=>reason[code]||fallback;
-  add("source","Ğ˜ÑÑ…Ğ¾Ğ´Ğ½Ğ¸Ğº",proofStatus(checks.SOURCE_SHA256),"ĞŸÑ€Ğ¾Ğ²ĞµÑ€ĞºĞ° Ñ†ĞµĞ»Ğ¾ÑÑ‚Ğ½Ğ¾ÑÑ‚Ğ¸ Ğ¾Ñ€Ğ¸Ğ³Ğ¸Ğ½Ğ°Ğ»Ğ°");
-  if(q.source_kind==="CAMERA_RAW")add("raw","ĞŸÑ€Ğ¾ÑĞ²ĞºĞ° RAW",proofStatus(checks.RAW_CAMERA_WB_APPLIED),"Ğ‘Ğ°Ğ»Ğ°Ğ½Ñ ĞºĞ°Ğ¼ĞµÑ€Ñ‹; ÑÑ€ĞºĞ¾ÑÑ‚ÑŒ Ğ¿Ñ€ĞµĞ´Ğ¿Ñ€Ğ¾ÑĞ¼Ğ¾Ñ‚Ñ€Ğ° Ğ½Ğµ ÑĞ²Ğ»ÑĞµÑ‚ÑÑ Ğ¾Ñ‚Ğ´ĞµĞ»ÑŒĞ½Ğ¾Ğ¹ ÑĞºÑĞ¿Ğ¾ĞºĞ¾Ñ€Ñ€ĞµĞºÑ†Ğ¸ĞµĞ¹");
-  add("optics","Ğ”Ğ¸ÑÑ‚Ğ¾Ñ€ÑĞ¸Ñ Ğ¾Ğ±ÑŠĞµĞºÑ‚Ğ¸Ğ²Ğ°",proofStatus(checks.AUTO_LENS_DISTORTION_CORRECTED),explain(o.distortion?.reason,"ĞŸĞ¾ Ğ¿Ñ€Ğ¾Ğ²ĞµÑ€ĞµĞ½Ğ½Ğ¾Ğ¼Ñƒ Ğ¿Ñ€Ğ¾Ñ„Ğ¸Ğ»Ñ Ğ¸Ğ»Ğ¸ Ğ¸Ğ·Ğ¼ĞµÑ€ĞµĞ½Ğ½Ñ‹Ğ¼ Ğ»Ğ¸Ğ½Ğ¸ÑĞ¼"));
-  add("ca","Ğ¥Ñ€Ğ¾Ğ¼Ğ°Ñ‚Ğ¸Ñ‡ĞµÑĞºĞ¸Ğµ Ğ°Ğ±ĞµÑ€Ñ€Ğ°Ñ†Ğ¸Ğ¸",proofStatus(checks.AUTO_CA_CORRECTED),explain(o.chromatic_aberration?.reason,""));
-  add("vignette","Ğ’Ğ¸Ğ½ÑŒĞµÑ‚Ğ¸Ñ€Ğ¾Ğ²Ğ°Ğ½Ğ¸Ğµ",proofStatus(checks.AUTO_VIGNETTING_CORRECTED),explain(o.vignetting?.reason,""));
-  const intent=effectiveGeometryIntent(q),semantic=obs.semantic_advice||{};
-  const sceneName={FRONT_CANDIDATE:"Ğ‘Ğ»Ğ¸Ğ·ĞºĞ¸Ğ¹ Ğº Ñ„Ñ€Ğ¾Ğ½Ñ‚Ğ°Ğ»ÑŒĞ½Ğ¾Ğ¼Ñƒ",ANGLE:"ĞŸĞµÑ€ÑĞ¿ĞµĞºÑ‚Ğ¸Ğ²Ğ½Ñ‹Ğ¹"}[intent]||
-    ({AXIAL_INTERIOR:"ĞÑĞµĞ²Ğ¾Ğ¹ Ğ¸Ğ½Ñ‚ĞµÑ€ÑŒĞµÑ€",PERSPECTIVE_INTERIOR:"ĞŸĞµÑ€ÑĞ¿ĞµĞºÑ‚Ğ¸Ğ²Ğ½Ñ‹Ğ¹ Ğ¸Ğ½Ñ‚ĞµÑ€ÑŒĞµÑ€",PORTRAIT:"ĞŸĞ¾Ñ€Ñ‚Ñ€ĞµÑ‚",REPORTAGE:"Ğ ĞµĞ¿Ğ¾Ñ€Ñ‚Ğ°Ğ¶",PANORAMA:"ĞŸĞ°Ğ½Ğ¾Ñ€Ğ°Ğ¼Ğ°",LANDSCAPE:"ĞŸĞµĞ¹Ğ·Ğ°Ğ¶",STAGE:"Ğ¡Ñ†ĞµĞ½Ğ°"}[semantic.type]);
-  add("scene","Ğ¢Ğ¸Ğ¿ Ñ€Ğ°ĞºÑƒÑ€ÑĞ°",sceneName?"MEASURED":obs.status?"UNCONFIRMED":"NOT_PERFORMED",sceneName||"Ğ Ğ°ĞºÑƒÑ€Ñ Ğ´Ğ¾ÑÑ‚Ğ¾Ğ²ĞµÑ€Ğ½Ğ¾ Ğ½Ğµ Ğ¾Ğ¿Ñ€ĞµĞ´ĞµĞ»Ñ‘Ğ½");
-  const tilt=deg(v.median_tilt_deg),residual=deg(p.status==="APPLIED"?p.vertical_residual_after_deg:r.vertical_residual_after_deg);
-  const verticalApplied=explicit||p.status==="APPLIED"||r.status==="APPLIED";
-  const verticalStatus=inherited?"PRESERVED":verticalApplied?"APPLIED":r.status==="NO_CHANGE_NEEDED"||p.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":
-    adaptive?.status==="PROTECTED"?"PRESERVED":p.status==="HOLD"||r.status==="HOLD"?"UNCONFIRMED":"NOT_PERFORMED";
-  add("verticals","Ğ’ĞµÑ€Ñ‚Ğ¸ĞºĞ°Ğ»Ğ¸",verticalStatus,inherited?"Ğ“ĞµĞ¾Ğ¼ĞµÑ‚Ñ€Ğ¸Ñ Ğ¿Ñ€ĞµĞ´Ñ‹Ğ´ÑƒÑ‰ĞµĞ³Ğ¾ Ğ¼Ğ°ÑÑ‚ĞµÑ€Ğ° ÑĞ¾Ñ…Ñ€Ğ°Ğ½ĞµĞ½Ğ°":verticalApplied?(residual?"ĞÑÑ‚Ğ°Ñ‚Ğ¾Ñ‡Ğ½Ñ‹Ğ¹ Ğ½Ğ°ĞºĞ»Ğ¾Ğ½ "+residual:"ĞŸÑ€Ğ¾Ğ²ĞµÑ€ĞµĞ½Ğ¾ Ğ³ĞµĞ¾Ğ¼ĞµÑ‚Ñ€Ğ¸Ñ‡ĞµÑĞºĞ¾Ğ¹ Ñ‚Ñ€Ğ°Ğ½ÑÑ„Ğ¾Ñ€Ğ¼Ğ°Ñ†Ğ¸ĞµĞ¹"):
-    [tilt?"Ğ˜Ğ·Ğ¼ĞµÑ€ĞµĞ½Ğ½Ñ‹Ğ¹ Ğ½Ğ°ĞºĞ»Ğ¾Ğ½ "+tilt:"",explain(r.reason||p.reason,verticalStatus==="UNCONFIRMED"?"ĞšĞ¾Ñ€Ñ€ĞµĞºÑ†Ğ¸Ñ Ğ½Ğµ Ğ¿Ğ¾Ğ´Ñ‚Ğ²ĞµÑ€Ğ¶Ğ´ĞµĞ½Ğ°":"")].filter(Boolean).join(" Â· "));
-  const front=p.frontality_review||{},regional=q.final_frontal_review||{};
-  const partial=front.status==="HOLD"||regional.status==="WARNING";
-  const perspectiveStatus=inherited?"PRESERVED":(explicit||p.status==="APPLIED")?(partial?"PARTIAL":"APPLIED"):
-    partial&&p.status==="NO_CHANGE_NEEDED"?"PARTIAL":
-    adaptive?.status==="PROTECTED"?"PRESERVED":p.status==="NO_CHANGE_NEEDED"?"NO_CHANGE_NEEDED":p.status==="HOLD"?"UNCONFIRMED":"NOT_PERFORMED";
-  add("perspective","ĞŸĞµÑ€ÑĞ¿ĞµĞºÑ‚Ğ¸Ğ²Ğ°",perspectiveStatus,inherited?"Ğ‘ĞµĞ· Ğ¸Ğ·Ğ¼ĞµĞ½ĞµĞ½Ğ¸Ñ Ñ€Ğ°ĞºÑƒÑ€ÑĞ°":
-    partial?"ĞĞµ Ğ²ÑĞµ Ğ³ĞµĞ¾Ğ¼ĞµÑ‚Ñ€Ğ¸Ñ‡ĞµÑĞºĞ¸Ğµ ĞºÑ€Ğ¸Ñ‚ĞµÑ€Ğ¸Ğ¸ Ğ¿Ğ¾Ğ´Ñ‚Ğ²ĞµÑ€Ğ¶Ğ´ĞµĞ½Ñ‹":explain(p.reason,perspectiveStatus==="UNCONFIRMED"?"Ğ‘ĞµĞ·Ğ¾Ğ¿Ğ°ÑĞ½Ğ°Ñ Ñ‚Ñ€Ğ°Ğ½ÑÑ„Ğ¾Ñ€Ğ¼Ğ°Ñ†Ğ¸Ñ Ğ½Ğµ Ğ¿Ğ¾Ğ´Ñ‚Ğ²ĞµÑ€Ğ¶Ğ´ĞµĞ½Ğ°":intent==="ANGLE"?"Ğ“Ğ»ÑƒĞ±Ğ¸Ğ½Ğ½Ğ°Ñ Ğ¿ĞµÑ€ÑĞ¿ĞµĞºÑ‚Ğ¸Ğ²Ğ° ÑĞ¾Ñ…Ñ€Ğ°Ğ½ĞµĞ½Ğ°":""));
-  if(adaptive)add("retry","ĞŸĞ¾Ğ²Ñ‚Ğ¾Ñ€Ğ½Ñ‹Ğ¹ Ğ°Ğ½Ğ°Ğ»Ğ¸Ğ·",adaptive.attempt_count>1?"MEASURED":"NOT_APPLICABLE",
-    adaptive.attempt_count>1?("ĞĞ½Ğ°Ğ»Ğ¸Ğ·Ğ¾Ğ²: "+adaptive.attempt_count+" Ğ¸Ğ· "+adaptive.max_attempts+" Â· "+(adaptive.selected_attempt>1?"Ğ²Ñ‹Ğ±Ñ€Ğ°Ğ½ Ğ²Ğ°Ñ€Ğ¸Ğ°Ğ½Ñ‚ "+adaptive.selected_attempt:"ÑĞ¾Ñ…Ñ€Ğ°Ğ½Ñ‘Ğ½ Ğ¿ĞµÑ€Ğ²Ñ‹Ğ¹ Ğ±ĞµĞ·Ğ¾Ğ¿Ğ°ÑĞ½Ñ‹Ğ¹ Ñ€ĞµĞ·ÑƒĞ»ÑŒÑ‚Ğ°Ñ‚")):"Ğ”Ğ¾Ğ¿Ğ¾Ğ»Ğ½Ğ¸Ñ‚ĞµĞ»ÑŒĞ½Ñ‹Ğµ Ğ¿Ğ¾Ğ¿Ñ‹Ñ‚ĞºĞ¸ Ğ½Ğµ Ğ¿Ğ¾Ğ½Ğ°Ğ´Ğ¾Ğ±Ğ¸Ğ»Ğ¸ÑÑŒ Ğ¸Ğ»Ğ¸ Ñ€Ğ°ĞºÑƒÑ€Ñ Ğ·Ğ°Ñ‰Ğ¸Ñ‰Ñ‘Ğ½");
-  add("exposure","Ğ­ĞºÑĞ¿Ğ¾Ğ·Ğ¸Ñ†Ğ¸Ñ",own("exposure")?"APPLIED":ph.exposure_status==="APPLIED"?"APPLIED":ph.exposure_status==="HOLD"?"PRESERVED":proofStatus(ph.exposure_status),
-    own("exposure")?ev(params.exposure):ph.exposure_status==="APPLIED"?ev(ph.exposure_ev):explain(ph.exposure_reason,ph.exposure_status==="HOLD"?"Ğ”Ğ¾Ğ¿Ğ¾Ğ»Ğ½Ğ¸Ñ‚ĞµĞ»ÑŒĞ½Ğ°Ñ ĞºĞ¾Ñ€Ñ€ĞµĞºÑ†Ğ¸Ñ Ğ½Ğµ Ğ¿Ñ€Ğ¸Ğ¼ĞµĞ½ĞµĞ½Ğ°":""));
-  const wb=checks.RAW_CAMERA_WB_APPLIED==="PASS";
-  add("color","Ğ‘Ğ°Ğ»Ğ°Ğ½Ñ Ğ±ĞµĞ»Ğ¾Ğ³Ğ¾ / Ñ†Ğ²ĞµÑ‚",own("color")||ph.color_status==="APPLIED"?"APPLIED":wb||ph.color_status==="HOLD"?"PRESERVED":proofStatus(ph.color_status),
-    own("color")||ph.color_status==="APPLIED"?"ĞšĞ¾ÑÑ„Ñ„Ğ¸Ñ†Ğ¸ĞµĞ½Ñ‚Ñ‹ RGB: "+(own("color")?params.color:ph.gain_rgb||[]).join(" / "):wb?"Ğ¡Ğ¾Ñ…Ñ€Ğ°Ğ½Ñ‘Ğ½ Ğ±Ğ°Ğ»Ğ°Ğ½Ñ ĞºĞ°Ğ¼ĞµÑ€Ñ‹; Ğ´Ğ¾Ğ¿Ğ¾Ğ»Ğ½Ğ¸Ñ‚ĞµĞ»ÑŒĞ½Ğ¾Ğ¹ ĞºĞ¾Ñ€Ñ€ĞµĞºÑ†Ğ¸Ğ¸ Ğ½ĞµÑ‚":explain(ph.color_reason,""));
-  add("master","TIFF 16 Ğ±Ğ¸Ñ‚",proofStatus(checks.TIFF_READBACK),"Ğ¤Ğ°Ğ¹Ğ» Ğ¿Ñ€Ğ¾Ğ²ĞµÑ€ĞµĞ½; ÑÑ‚Ğ¾ Ğ½Ğµ Ğ¿Ğ¾Ğ´Ñ‚Ğ²ĞµÑ€Ğ¶Ğ´ĞµĞ½Ğ¸Ğµ Ğ¸ÑĞ¿Ñ€Ğ°Ğ²Ğ»ĞµĞ½Ğ½Ğ¾Ğ¹ Ğ¿ĞµÑ€ÑĞ¿ĞµĞºÑ‚Ğ¸Ğ²Ñ‹");
-  const canvas=a.canvas;
-  const needsCanvas=!!canvasPlan(q,job);
-  add("canvas","Ğ—Ğ°Ğ¿Ğ¾Ğ»Ğ½ĞµĞ½Ğ¸Ğµ Ğ¾ĞºÑ€ÑƒĞ¶ĞµĞ½Ğ¸Ñ",canvas?.decision==="APPROVED"&&canvas.can_download?"APPLIED":
-    canvas?.active?"PROCESSING":canvas?.can_review?"REVIEW_REQUIRED":
-    ["HOLD","FAILED"].includes(canvas?.status)?"UNCONFIRMED":needsCanvas?"PENDING":"NOT_APPLICABLE",
-    needsCanvas?"Ğ—Ğ°Ğ¿Ğ¾Ğ»Ğ½ĞµĞ½Ğ¸Ğµ Ñ‚Ğ¾Ğ»ÑŒĞºĞ¾ Ğ¿Ğ¾ Ğ¼Ğ°ÑĞºĞµ; Ğ¾Ñ‚Ğ´ĞµĞ»ÑŒĞ½Ğ°Ñ Ğ¿Ñ€Ğ¸Ñ‘Ğ¼ĞºĞ°":"");
-  add("review","Ğ’Ğ¸Ğ·ÑƒĞ°Ğ»ÑŒĞ½Ğ°Ñ Ğ¿Ñ€Ğ¸Ñ‘Ğ¼ĞºĞ°",a.approved?"APPLIED":a.d?.decision==="REWORK_REQUESTED"?"REVIEW_REQUIRED":"PENDING",
-    a.approved?"Ğ£Ñ‚Ğ²ĞµÑ€Ğ¶Ğ´ĞµĞ½Ğ¾ Ğ¿Ğ¾Ğ»ÑŒĞ·Ğ¾Ğ²Ğ°Ñ‚ĞµĞ»ĞµĞ¼":"ĞĞ²Ñ‚Ğ¾Ğ¼Ğ°Ñ‚Ğ¸Ñ‡ĞµÑĞºĞ°Ñ Ğ¿Ñ€Ğ¾Ğ²ĞµÑ€ĞºĞ° Ğ½Ğµ Ğ·Ğ°Ğ¼ĞµĞ½ÑĞµÑ‚ Ğ²Ğ¸Ğ·ÑƒĞ°Ğ»ÑŒĞ½Ğ¾Ğµ ÑƒÑ‚Ğ²ĞµÑ€Ğ¶Ğ´ĞµĞ½Ğ¸Ğµ");
-  const hold=measuredGeometryHold(q);
-  const incomplete=rows.some(x=>x.status==="UNCONFIRMED"||x.status==="PARTIAL");
-  return {policy:"TECH_STAGE_REPORT_V1",processing_complete:true,
-          quality:hold?"GEOMETRY_REVIEW_REQUIRED":incomplete?"REVIEW_REQUIRED":"VISUAL_REVIEW_REQUIRED",
-          geometry_confirmed:!hold&&["APPLIED","NO_CHANGE_NEEDED"].includes(perspectiveStatus),
-          attempts:adaptive?.attempts||[],rows};
-}
-
-// Infrastructure recovery is distinct from a creative rework. It never
-// approves a TIFF or replaces an existing acceptance.
-function recoverableTechnicalTimeout(a){
- return !a.q&&!a.d&&!a.revision&&a.processing?.status==="FAILED"&&
-   a.processing?.error==="technical_processing_timeout";
-}
-async function canResumeTechnical(env,job,a){
- return recoverableTechnicalTimeout(a)&&!await env.TROPICANA_EDITORIAL_R2.head(key(job.job_id,"recovery/timeout-resume.json"));
-}
-function state(job,a) {
-  // The producer may finish its work before the receiver verifies its R2 proof.
-  // Never display "awaiting human QA" until the strict technical gate actually passes.
-  const qaIntegrityHold=!a.q&&a.processing?.status==="AWAITING_HUMAN_QA";
-  const status=qaIntegrityHold?"QA_INTEGRITY_HOLD":
-    a.autoHold&&a.revision?"REVISION_CREATED":
-    a.d?.decision==="REWORK_REQUESTED"?(a.revision?"REVISION_CREATED":"REWORK_REQUESTED"):a.d?.decision==="REJECTED"?"REJECTED":a.imported?"MG4K_MASTER_IMPORTED":a.approved?"TECH_MASTER_APPROVED":measuredGeometryHold(a.q)?"GEOMETRY_HOLD":a.q?"AWAITING_HUMAN_QA":a.processing?.status||job.status;
-  return {
-    ok:true,job_id:job.job_id,filename:job.filename,project:job.project,
-    revision_num:job.revision_num||1,parent_job_id:job.parent_job_id||null,
-    root_job_id:job.root_job_id||job.job_id,
-    accepted_review_context:job.accepted_review_context||null,
-    source_sha256:job.source_sha256,source_bytes:job.source_bytes,
-    source_verification:sourceVerification(job,a),
-    processing_summary:processingSummary(job,a),
-    automatic_geometry_analysis:a.q?.auto_geometry_analysis?{
-      status:a.q.auto_geometry_analysis.status,
-      intent:effectiveGeometryIntent(a.q),
-      initial_intent:a.q.auto_geometry_analysis.scene?.intent||"UNKNOWN",
-      confidence:a.q.auto_geometry_analysis.scene?.confidence??null,
-      vertical_lines:a.q.auto_geometry_analysis.vertical_inlier_count||0,
-      vertical_tracks:a.q.auto_geometry_analysis.vertical_track_count??null,
-      evidence_ensemble:a.q.auto_geometry_analysis.evidence_ensemble||null,
-      vertical_tilt_deg:a.q.auto_geometry_analysis.verticals?.median_tilt_deg??null,
-      tilt_status:a.q.auto_geometry_analysis.verticals?.status||"HOLD",
-      perspective_applied:a.q?.auto_vertical_perspective_correction?.status==="APPLIED",
-      perspective_residual_deg:a.q?.auto_vertical_perspective_correction?.vertical_residual_after_deg??null,
-      perspective_status:a.q?.auto_vertical_perspective_correction?.status||"NOT_PERFORMED",
-      perspective_reason:a.q?.auto_vertical_perspective_correction?.reason||null,
-      frontality_review:a.q?.correction?.perspective_corrected===true?{status:"APPLIED",intent:"FRONT_CANDIDATE",evidence:a.q.correction.automatic_anchor_evidence?.residual_QA||null}:a.q?.auto_vertical_perspective_correction?.frontality_review||null,
-      canvas_review:[a.q?.correction,a.q?.auto_vertical_perspective_correction,a.q?.auto_geometry_correction].find(x=>x?.canvas_review?.status==="BACKGROUND_FILLED")?.canvas_review||null,
-      correction_applied:a.q?.auto_geometry_correction?.status==="APPLIED",
-      correction_status:a.q?.auto_geometry_correction?.status||"NOT_PERFORMED",
-      roll_correction_deg:a.q?.auto_geometry_correction?.camera_roll_correction_deg??null,
-      residual_after_deg:a.q?.auto_geometry_correction?.vertical_residual_after_deg??null,
-      crop_fraction:a.q?.auto_geometry_correction?.crop_area_fraction??null,
-      crop_quality:"GEOMETRIC_ONLY_NOT_SEMANTIC",
-      hold_reason:a.q?.auto_geometry_correction?.reason||null
-    }:null,
-    technical_correction:job.correction_plan?{
-      requested:true,categories:job.correction_plan.categories,
-      status:a.q?.correction_status||a.processing?.status||"QUEUED",
-      evidence:a.q?.correction||null,
-      geometry_correction:job.correction_plan.type==="GEOMETRY_FACADE_QUAD_V1"?
-        (a.q?.correction_status==="APPLIED"?"CONTROLLED_PENDING_VISUAL_QA":"PENDING"):"NOT_PERFORMED",
-      source_sha256:job.source_sha256,
-      parent_master_sha256:job.correction_plan.parent_master_sha256
-    }:null,
-    status,stage:a.q?"technical_qa_ready":qaIntegrityHold?"technical_qa_integrity_hold":a.processing?.stage||job.stage,
-    source_preview_ready:a.previewReady||!!(a.q&&a.q.source_kind==="CAMERA_RAW"),
-    source_preview_status:job.mime==="application/x-camera-raw"?
-      (a.previewState?.status||"PREPARING"):"READY",
-    can_start_processing:!a.q&&!a.d&&!a.processing&&
-      job.status==="AWAITING_TECH_PROCESSING"&&a.previewReady,
-    can_recheck_integrity:qaIntegrityHold,
-    destination_choices:[
-      {id:"marins-mg4k",name:"MG4K â€” ÑƒĞ»ÑƒÑ‡ÑˆĞµĞ½Ğ¸Ğµ",enabled:true},
-      {id:"marins-welcome-studio",name:"Ğ¡Ñ‚ÑƒĞ´Ğ¸Ñ Ğ¿Ñ€Ğ¸Ğ²ĞµÑ‚ÑÑ‚Ğ²Ğ¸Ğ¹",enabled:false,reason:"ĞŸÑ€Ğ¸Ñ‘Ğ¼ TIFF Ğ½Ğµ Ğ¿Ğ¾Ğ´ĞºĞ»ÑÑ‡Ñ‘Ğ½"},
-      {id:"marins-dynamo",name:"Ğ”Ğ¸Ğ½Ğ°Ğ¼Ğ¾",enabled:false,reason:"ĞŸÑ€Ğ¸Ñ‘Ğ¼ TIFF Ğ½Ğµ Ğ¿Ğ¾Ğ´ĞºĞ»ÑÑ‡Ñ‘Ğ½"},
-      {id:"marins-photo-studio",name:"ĞŸĞ¾Ğ´Ğ±Ğ¾Ñ€ Ñ„Ğ¾Ñ‚Ğ¾Ğ³Ñ€Ğ°Ñ„Ğ¸Ğ¹",enabled:false,reason:"ĞšĞ¾Ğ½Ñ‚ÑƒÑ€ Ğ½Ğµ Ğ¾Ğ¿ÑƒĞ±Ğ»Ğ¸ĞºĞ¾Ğ²Ğ°Ğ½"}
-    ],
-    progress:a.q?100:typeof a.processing?.progress==="number"?Math.min(99,a.processing.progress):!a.processing&&job.parent_job_id?0:null,
-    progress_kind:a.q?"TECHNICAL_STAGE_COMPLETE":a.processing?.status==="PROCESSING"?"TECHNICAL_STAGE_MILESTONES":"NOT_MEASURED",
-    message:a.q?.final_plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED"||a.q?.auto_optics_correction?.plumb_line_review?.status==="RESIDUAL_CURVATURE_DETECTED"?"ĞĞ±Ğ½Ğ°Ñ€ÑƒĞ¶ĞµĞ½Ğ° Ğ¾ÑÑ‚Ğ°Ñ‚Ğ¾Ñ‡Ğ½Ğ°Ñ ĞºÑ€Ğ¸Ğ²Ğ¸Ğ·Ğ½Ğ° Ğ°Ñ€Ñ…Ğ¸Ñ‚ĞµĞºÑ‚ÑƒÑ€Ğ½Ñ‹Ñ… Ğ»Ğ¸Ğ½Ğ¸Ğ¹. ĞœĞ°ÑÑ‚ĞµÑ€ Ğ½Ğµ Ğ´Ğ¾Ğ¿ÑƒÑĞºĞ°ĞµÑ‚ÑÑ Ğº ÑƒÑ‚Ğ²ĞµÑ€Ğ¶Ğ´ĞµĞ½Ğ¸Ñ.":
-    a.d?.decision==="REWORK_REQUESTED"?
-      "ĞœĞ°ÑÑ‚ĞµÑ€ Ğ²Ğ¾Ğ·Ğ²Ñ€Ğ°Ñ‰Ñ‘Ğ½ Ğ½Ğ° Ğ´Ğ¾Ñ€Ğ°Ğ±Ğ¾Ñ‚ĞºÑƒ. Ğ”Ğ»Ñ Ñ„Ñ€Ğ¾Ğ½Ñ‚Ğ°Ğ»ÑŒĞ½Ğ¾Ğ³Ğ¾ Ñ„Ğ°ÑĞ°Ğ´Ğ° Ğ·Ğ°Ğ¿ÑƒÑÑ‚Ğ¸Ñ‚Ğµ Ğ°Ğ²Ñ‚Ğ¾Ğ¸ÑĞ¿Ñ€Ğ°Ğ²Ğ»ĞµĞ½Ğ¸Ğµ Ğ¿ĞµÑ€ÑĞ¿ĞµĞºÑ‚Ğ¸Ğ²Ñ‹ Ğ»Ğ¸Ğ±Ğ¾ ÑƒĞºĞ°Ğ¶Ğ¸Ñ‚Ğµ 4 ÑƒĞ³Ğ»Ğ°; Ğ´Ğ»Ñ ÑĞ²ĞµÑ‚Ğ° Ğ¸ Ñ†Ğ²ĞµÑ‚Ğ° Ğ´Ğ¾ÑÑ‚ÑƒĞ¿ĞµĞ½ Ğ¾Ñ‚Ğ´ĞµĞ»ÑŒĞ½Ñ‹Ğ¹ ĞºĞ¾Ñ€Ñ€ĞµĞºÑ‚Ğ¾Ñ€.":
-      measuredGeometryHold(a.q)?"ĞĞ±Ñ€Ğ°Ğ±Ğ¾Ñ‚ĞºĞ° Ğ·Ğ°Ğ²ĞµÑ€ÑˆĞµĞ½Ğ°, Ğ³ĞµĞ¾Ğ¼ĞµÑ‚Ñ€Ğ¸Ñ Ğ½Ğµ Ğ¿Ğ¾Ğ´Ñ‚Ğ²ĞµÑ€Ğ¶Ğ´ĞµĞ½Ğ°. Ğ”Ğ¾ÑÑ‚ÑƒĞ¿ĞµĞ½ Ñ‡ĞµÑ€Ğ½Ğ¾Ğ²Ğ¸Ğº Ğ´Ğ»Ñ Ğ¿Ñ€Ğ¾ÑĞ¼Ğ¾Ñ‚Ñ€Ğ° Ğ¸ ÑĞºĞ°Ñ‡Ğ¸Ğ²Ğ°Ğ½Ğ¸Ñ.":
-      a.q&&job.geometry_retry_reference_sha256===a.q.master_sha256?"ĞŸĞ¾Ğ²Ñ‚Ğ¾Ñ€Ğ½Ğ°Ñ ĞºĞ¾Ñ€Ñ€ĞµĞºÑ†Ğ¸Ñ Ğ½Ğµ Ğ¸Ğ·Ğ¼ĞµĞ½Ğ¸Ğ»Ğ° Ğ¼Ğ°ÑÑ‚ĞµÑ€. ĞĞ¾Ğ²Ğ¾Ğ³Ğ¾ Ğ¿Ğ¾Ğ´Ñ‚Ğ²ĞµÑ€Ğ¶Ğ´Ñ‘Ğ½Ğ½Ğ¾Ğ³Ğ¾ Ğ³ĞµĞ¾Ğ¼ĞµÑ‚Ñ€Ğ¸Ñ‡ĞµÑĞºĞ¾Ğ³Ğ¾ Ğ¿Ñ€ĞµĞ¾Ğ±Ñ€Ğ°Ğ·Ğ¾Ğ²Ğ°Ğ½Ğ¸Ñ Ğ½ĞµÑ‚; Ğ¿Ñ€Ğ¾Ğ²ĞµÑ€ÑŒÑ‚Ğµ Ğ¾ÑÑ‚Ğ°Ñ‚Ğ¾Ñ‡Ğ½Ñ‹Ğ¹ Ğ´ĞµÑ„ĞµĞºÑ‚.":
-      a.q?"Ğ¢ĞµÑ…Ğ½Ğ¸Ñ‡ĞµÑĞºĞ¸Ğ¹ Ğ¼Ğ°ÑÑ‚ĞµÑ€ Ğ³Ğ¾Ñ‚Ğ¾Ğ²; Ñ‚Ñ€ĞµĞ±ÑƒĞµÑ‚ÑÑ Ğ²Ğ¸Ğ·ÑƒĞ°Ğ»ÑŒĞ½Ğ¾Ğµ ÑƒÑ‚Ğ²ĞµÑ€Ğ¶Ğ´ĞµĞ½Ğ¸Ğµ QA.":
-      qaIntegrityHold?"HOLD: Ñ‚ĞµÑ…Ğ½Ğ¸Ñ‡ĞµÑĞºĞ¸Ğ¹ TIFF ÑĞ¾Ñ…Ñ€Ğ°Ğ½Ñ‘Ğ½, Ğ½Ğ¾ Ğ¿Ñ€Ğ¾Ğ²ĞµÑ€ĞºĞ° Ñ†ĞµĞ»Ğ¾ÑÑ‚Ğ½Ğ¾ÑÑ‚Ğ¸ Ğ½Ğµ Ğ¿Ğ¾Ğ´Ñ‚Ğ²ĞµÑ€Ğ¶Ğ´ĞµĞ½Ğ°. ĞÑ‚ĞºÑ€Ğ¾Ğ¹Ñ‚Ğµ Ğ´Ğ¸Ğ°Ğ³Ğ½Ğ¾ÑÑ‚Ğ¸ĞºÑƒ Ğ·Ğ°Ğ´Ğ°Ğ½Ğ¸Ñ.":
-      a.processing?.message||job.message,
-    error:a.processing?.error||null,
-    geometry_retry_unchanged:!!(a.q&&job.geometry_retry_reference_sha256&&a.q.master_sha256===job.geometry_retry_reference_sha256),
-    // Read-only verified master lineage for local Spatial SIGN LOCK. No approval or generation authority.
-    technical_master_ready:!!a.q,technical_qa:a.q?{
-      master_sha256:a.q.master_sha256,preview_sha256:a.q.preview_sha256,master_bytes:a.q.master_bytes,bit_depth:16,HDR_applied:false,source_kind:a.q.source_kind||"RASTER",
-      job_id:a.q.job_id,source_sha256:a.q.source_sha256,master_bit_depth:a.q.master_bit_depth,
-      width:a.q.width,height:a.q.height,technical_status:a.q.technical_status,generative_processing:a.q.generative_processing
-    }:null,
-    locks:job.locks,approval:a.d?{decision:a.d.decision,at:a.d.at}:null,
-    can_approve:!!a.q&&!a.d&&!measuredGeometryHold(a.q),can_operator_approve:!!a.q&&!a.d&&measuredGeometryHold(a.q),can_reject:!!a.q&&!a.d,
-    can_rework:!!a.q&&!a.revision&&!a.approved&&(!a.d||a.d.decision==="REWORK_REQUESTED")&&(job.revision_num||1)<12,
-    can_rework_accepted_master:a.approved&&!a.revision&&(job.revision_num||1)<12,
-    can_retry_rework:!!a.q&&!a.revision&&a.d?.decision==="REWORK_REQUESTED"&&(job.revision_num||1)<12,
-    can_upload_revision:(a.d?.decision==="REWORK_REQUESTED"||a.autoHold)&&!a.revision,
-    geometry_hold:measuredGeometryHold(a.q),
-    geometry_hold_reason:geometryHoldReason(a.q),
-    frontal_rework_available:effectiveGeometryIntent(a.q)==="FRONT_CANDIDATE"&&!a.revision&&!a.approved&&(job.revision_num||1)<12&&(!a.d||(a.d.decision==="REWORK_REQUESTED"&&a.d.categories?.length===1&&a.d.categories[0]==="geometry")),
-    can_auto_geometry_reprocess:canGeometryRetry(job,a),
-    can_geometry_rework:!!a.q&&!a.revision&&(
-      !a.d||(a.d.decision==="REWORK_REQUESTED"&&
-      a.d.categories?.length===1&&a.d.categories[0]==="geometry")),
-    can_auto_rework:a.d?.decision==="REWORK_REQUESTED"&&!a.revision&&
-      Array.isArray(a.d.categories)&&a.d.categories.length>0&&
-      a.d.categories.every(c=>c==="exposure"||c==="color"),
-    auto_rework_hold_reason:a.d?.decision==="REWORK_REQUESTED"&&
-      a.d.categories?.some(c=>c!=="exposure"&&c!=="color")?
-      "ĞšĞ¾Ñ€Ñ€ĞµĞºÑ†Ğ¸Ñ ÑĞºÑĞ¿Ğ¾Ğ·Ğ¸Ñ†Ğ¸Ğ¸ Ğ·Ğ´ĞµÑÑŒ Ğ½ĞµĞ´Ğ¾ÑÑ‚ÑƒĞ¿Ğ½Ğ°. Ğ”Ğ»Ñ Ñ„Ñ€Ğ¾Ğ½Ñ‚Ğ°Ğ»ÑŒĞ½Ğ¾Ğ¹ Ğ¿ĞµÑ€ÑĞ¿ĞµĞºÑ‚Ğ¸Ğ²Ñ‹ Ğ¸ÑĞ¿Ğ¾Ğ»ÑŒĞ·ÑƒĞ¹Ñ‚Ğµ Ğ¾Ñ‚Ğ´ĞµĞ»ÑŒĞ½Ñ‹Ğ¹ Ğ°Ğ²Ñ‚Ğ¾Ğ¼Ğ°Ñ‚Ğ¸Ñ‡ĞµÑĞºĞ¸Ğ¹ Ğ¸Ğ»Ğ¸ Ñ€ÑƒÑ‡Ğ½Ğ¾Ğ¹ Ğ³ĞµĞ¾Ğ¼ĞµÑ‚Ñ€Ğ¸Ñ‡ĞµÑĞºĞ¸Ğ¹ Ğ¸Ğ½ÑÑ‚Ñ€ÑƒĞ¼ĞµĞ½Ñ‚.":"",
-    rework:a.d?.decision==="REWORK_REQUESTED"?{categories:a.d.categories,note:a.d.note,at:a.d.at}:
-      a.autoHold?{categories:job.correction_plan?.categories||[],
-        note:"ĞšĞ¾Ñ€Ñ€ĞµĞºÑ†Ğ¸Ñ Ğ¾ÑÑ‚Ğ°Ğ½Ğ¾Ğ²Ğ»ĞµĞ½Ğ°. ĞŸĞ¾Ğ²Ñ‚Ğ¾Ñ€Ğ¸Ñ‚Ğµ Ğ°Ğ½Ğ°Ğ»Ğ¸Ğ· ÑĞ¾Ñ…Ñ€Ğ°Ğ½Ñ‘Ğ½Ğ½Ğ¾Ğ³Ğ¾ Ğ¾Ñ€Ğ¸Ğ³Ğ¸Ğ½Ğ°Ğ»Ğ°.",
-        at:job.created_at}:null,
-    next_revision_job_id:a.revision?.job_id||null,
-    canvas_fill:a.canvas||null,
-    canvas_fill_available:!!canvasPlan(a.q,job),
-    can_accept_canvas_warning:a.canAcceptCanvasWarning&&!a.canvasWarning,
-    canvas_geometry_warning:a.canvasWarning,
-    can_canvas_fill:!!((a.approved||a.canvasWarning)&&canvasPlan(a.q,job)&&(!a.canvas||a.canvas.can_retry||a.canvas.can_reuse_donor)),
-    can_download:a.approved,can_handoff:!!a.output&&!a.imported,
-    project_saved:a.projectSaved===true,can_save_project:!!a.output&&!a.projectSaved,
-    project_result_key:a.projectSaved?projectResultKey(job,a.output):null,
-    handoff_output_kind:a.output?.output_kind||null,
-    mg4k_imported:!!a.imported,
-    mg4k_import_url:a.imported?"/?editorial_import="+encodeURIComponent(job.job_id):null,
-    spatial_handoff:{registered:!!a.spatialCandidate,approved:!!(a.spatialCandidate&&a.spatialApproval),
-      candidate_sha256:a.spatialCandidateSha||null,status:a.spatialApproval?"APPROVED":a.spatialCandidate?"MANUAL_APPROVAL_REQUIRED":"NOT_REGISTERED"},
-    auto_generation:false
-  };
-}
-
-
-// MG4K holds the approved immutable master in its own R2 storage.  No paid
-// processor job is created and the imported TIFF is never passed to a model.
-async function importIntoMg4k(env,job,q) {
-  if(!env.TEMP_BUFFER_R7)return {error:"mg4k_storage_missing",code:503};
-  const dest="editorial-imports/"+job.job_id+"/"+(q.output_kind==="CANVAS_FILLED"?"canvas-"+q.canvas_run_id+"-approved16.tif":"approved-master16.tif");
-  const source=await env.TROPICANA_EDITORIAL_R2.get(q.master_key);
-  if(!source||source.size!==q.master_bytes||source.httpMetadata?.contentType!=="image/tiff"||
-    source.customMetadata?.sha256!==q.master_sha256||hex(source.checksums?.sha256||new ArrayBuffer(0))!==q.master_sha256)return {error:"technical_master_integrity_mismatch",code:409};
-  const metadata={source_project:job.project,editorial_job_id:job.job_id,source_sha256:job.source_sha256,
-    technical_master_sha256:q.master_sha256,qa_status:"APPROVED",generation_authorized:"false"};
-  const committed=await env.TEMP_BUFFER_R7.put(dest,source.body,{
-    onlyIf:new Headers({"If-None-Match":"*"}),sha256:shaBytes(q.master_sha256),
-    httpMetadata:{contentType:"image/tiff"},customMetadata:metadata
-  });
-  const target=await env.TEMP_BUFFER_R7.head(dest);
-  if(!target||target.size!==q.master_bytes||target.httpMetadata?.contentType!=="image/tiff"||
-      target.customMetadata?.technical_master_sha256!==q.master_sha256||
-      target.customMetadata?.editorial_job_id!==job.job_id||hex(target.checksums?.sha256||new ArrayBuffer(0))!==q.master_sha256)
-    return {error:"mg4k_import_verification_failed",code:409};
-  return {dest,size:target.size,created:!!committed};
-}
-
-
-// Called by the core MG4K paid job intake only on an explicit user click.
-// The user-supplied LOCK form is not trusted: return the server-owned profile.
-export async function verifyEditorialArtisticInput(env,id,bearer,bytes){
- if(!idOK(id)||!/^[a-f0-9]{64}$/.test(String(bearer||"")))
-   throw Error("editorial_import_access_invalid");
- const r=await env.TROPICANA_EDITORIAL_R2.get(key(id,"job.json"));
- if(!r)throw Error("editorial_import_not_found");
- const job=await r.json();
- if(job.job_id!==id||(await hash(new TextEncoder().encode(bearer)))!==job.access_hash)
-   throw Error("editorial_import_forbidden");
- const a=await availability(env,job);
- if(!a.approved||!a.imported||!a.q||a.d?.decision!=="APPROVED"||
-    !["preview_reviewed","geometry","materials","no_hdr"].every(k=>a.d.visual_qa_checks?.[k]===true))
-   throw Error("editorial_import_not_human_QA_approved");
- const output=a.output;
- if(!output)throw Error("editorial_import_output_not_approved");
- const preview=await env.TROPICANA_EDITORIAL_R2.head(output.preview_key);
- if(!preview||preview.size!==output.preview_bytes||
-    preview.httpMetadata?.contentType!=="image/jpeg"||
-    hex(preview.checksums?.sha256||new ArrayBuffer(0))!==output.preview_sha256)
-   throw Error("editorial_import_preview_lineage_HOLD");
- if((await hash(bytes))!==output.preview_sha256)throw Error("editorial_import_bytes_do_not_match_approved_proxy");
- const master=await env.TEMP_BUFFER_R7.head(a.imported.mg4k_master_key);
- if(!master||master.size!==output.master_bytes||
-    hex(master.checksums?.sha256||new ArrayBuffer(0))!==output.master_sha256)
-   throw Error("editorial_import_master_hash_HOLD");
- return {locks:{...a.imported.mg4k_locks},job_id:id,project:job.project,
-    approved_master_sha256:output.master_sha256,original_source_sha256:job.source_sha256,
-    approved_proxy_sha256:output.preview_sha256,qa_approved_at:a.d.at,output_kind:output.output_kind,canvas_run_id:output.canvas_run_id||null,
-    technical_geometry:a.q.geometry||null,technical_geometry_unchanged:a.q.qa_checks?.GEOMETRY_UNCHANGED==="PASS"};
-}
-
-// The same conditional R2 lock protects manual retries and the one automatic
-// generation authorized by an explicit geometry acceptance.
-async function dispatchCanvasFill(env,id,job,a,input){
-    const plan=canvasPlan(a.q,job);
-    if(!plan||(!a.approved&&!a.canvasWarning)||measuredGeometryHold(a.q)&&!a.canvasWarning&&!a.d?.operator_geometry_override)return json({error:"approved_canvas_master_required"},409);
-    const reuse=input?.reuse_donor===true;
-    if(input?.master_sha256!==plan.master_sha256||(!reuse&&input?.paid_confirmed!==true))return json({error:"explicit_paid_canvas_confirmation_required"},422);
-    if(reuse&&!a.canvas?.can_reuse_donor)return json({error:"canvas_recovery_donor_unavailable"},409);
-    if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"canvas_workflow_missing"},503);
-    if(!reuse&&!env.OPENROUTER_API_KEY)return json({error:"canvas_provider_key_missing"},503);
-    if(a.canvas&&!(reuse?a.canvas.can_reuse_donor:a.canvas.can_retry))return json({error:"canvas_attempt_exists",canvas_fill:a.canvas},409);
-    const base=key(id,"canvas-fill/"),run=crypto.randomUUID(),r=base+run+"/";
-    const current=await env.TROPICANA_EDITORIAL_R2.get(base+"current.json");
-    if((!!current)!==!!a.canvas)return json({error:"canvas_state_conflict"},409);
-    if(current){const existing=await current.json();if(existing.run_id!==a.canvas.run_id)return json({error:"canvas_state_changed"},409)}
-    await env.TROPICANA_EDITORIAL_R2.put(r+"request.json",JSON.stringify({...plan,run_id:run,paid_confirmed:!reuse,...(a.canvasWarning?{geometry_warning:"FRONTAL_AXES_UNCONFIRMED"}:{}),...(reuse?{reuse_from_run:a.canvas.run_id}:{}),at:new Date().toISOString()}),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
-    const lock=await env.TROPICANA_EDITORIAL_R2.put(base+"current.json",JSON.stringify({run_id:run,master_sha256:plan.master_sha256}),{
-      onlyIf:current?{etagMatches:current.etag}:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
-    if(!lock)return json({error:"canvas_attempt_race_conflict"},409);
-    await env.TROPICANA_EDITORIAL_R2.put(r+"state.json",JSON.stringify({status:"QUEUED",stage:"dispatch",progress:0}),{httpMetadata:{contentType:"application/json"}});
-    try{
-      await env.TROPICANA_TECH_WORKFLOW.create({id:run,params:{job_id:id,canvas_fill_run_id:run}});
-    }catch(error){
-      // Dispatch can be ambiguous. Do not retry paid calls automatically.
-      await env.TROPICANA_EDITORIAL_R2.put(r+"state.json",JSON.stringify({status:"HOLD",stage:"dispatch_hold",error:"WORKFLOW_DISPATCH_NOT_CONFIRMED"}),{httpMetadata:{contentType:"application/json"}});
-      return json({error:"canvas_workflow_dispatch_not_confirmed",run_id:run},503);
-    }
-    return json({ok:true,status:"QUEUED",run_id:run},202);
-}
-export async function editorialJobApi(request,env,url,authorizeSession) {
-  let path=url.pathname;const method=request.method.toUpperCase();
-  const id=url.searchParams.get("job")||"";
-  if(!env.TROPICANA_EDITORIAL_R2)return json({error:"r2_missing"},503);
-  const owner=await owned(request,env,url,authorizeSession,id);
-  if(!owner)return json({error:"job_not_found_or_unauthorized"},404);
-  const {job}=owner;
-  const a=await availability(env,job);
-  if(path==="/api/editorial/job/scene-analysis"&&method==="POST"){
-    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    if(input?.paid_confirmed!==true)return json({error:"explicit_vision_confirmation_required"},422);
-    if(job.status!=="AWAITING_TECH_PROCESSING"||a.processing||a.q||a.d||!a.previewReady)
-      return json({error:"scene_analysis_requires_unprocessed_source"},409);
-    return json(await analyzeScene(env,job));
-  }
-  if(path==="/api/editorial/job/canvas-geometry-consent"&&method==="POST"){
-    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    if(!a.canAcceptCanvasWarning||input?.continue_with_warning!==true||input.master_sha256!==a.q?.master_sha256)
-      return json({error:"frontal_warning_consent_not_eligible"},409);
-    if(a.canvasWarning)return json({ok:true,idempotent:true});
-    const consent={schema:1,policy:"MASK_ONLY_WITH_FRONTAL_WARNING",job_id:id,
-      owner_session_id:job.owner_session_id,source_sha256:job.source_sha256,master_sha256:a.q.master_sha256,
-      reason:"FRONTAL_AXES_UNCONFIRMED",at:new Date().toISOString()};
-    const result=await env.TROPICANA_EDITORIAL_R2.put(key(id,"technical/canvas-warning.json"),JSON.stringify(consent),
-      {onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
-    return result?json({ok:true}):json({error:"canvas_warning_conflict"},409);
-  }
-  if(path==="/api/editorial/job/spatial-upload-intent"&&method==="POST"){
-    if(env.SPATIAL_UPLOAD_POLICY!==SPATIAL_UPLOAD_POLICY)return json({error:"spatial_upload_disabled"},403);
-    if(owner.auth_mode!=="SESSION")return json({error:"authenticated_session_required"},403);
-    if(!a.approved||!a.output||a.spatialCandidate||a.imported)return json({error:"approved_unregistered_current_output_required"},409);
-    const length=Number(request.headers.get("content-length"));
-    if(!Number.isSafeInteger(length)||length<1||length>2*1024*1024)return json({error:"spatial_intent_body_length_required"},413);
-    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    const context={jobId:id,revision:job.revision_num||1,sourceSha:job.source_sha256,
-      techMasterSha:a.q.master_sha256,masterSha:a.output.master_sha256,width:a.q.width,height:a.q.height,
-      artifactPrefix:key(id,"spatial/artifacts/")};
-    if(!validateSpatialUploadIntentRequest(input,context))return json({error:"SPATIAL_UPLOAD_AUTHORIZATION_HOLD"},409);
-    const intentId=crypto.randomUUID(),token=randomHex(32),tokenSha=await hash(new TextEncoder().encode(token));
-    const createdAt=new Date(),expiresAt=new Date(createdAt.getTime()+SPATIAL_UPLOAD_TTL_MS);
-    const intent=buildSpatialUploadIntent(input,context,{intentId,tokenSha,
-      createdAt:createdAt.toISOString(),expiresAt:expiresAt.toISOString()});
-    if(!intent)return json({error:"SPATIAL_UPLOAD_AUTHORIZATION_HOLD"},409);
-    const raw=JSON.stringify(intent),intentSha=await hash(new TextEncoder().encode(raw));
-    const written=await env.TROPICANA_EDITORIAL_R2.put(key(id,"spatial/upload-intents/"+intentId+".json"),raw,{
-      onlyIf:new Headers({"If-None-Match":"*"}),sha256:shaBytes(intentSha),
-      httpMetadata:{contentType:"application/json"},customMetadata:{sha256:intentSha,job_id:id,
-        revision:String(job.revision_num||1),source_sha256:job.source_sha256,
-        tech_master_sha256:a.q.master_sha256,master_sha256:a.output.master_sha256}});
-    if(!written)return json({error:"spatial_upload_intent_conflict"},409);
-    return json({ok:true,status:"AUTHORIZED_NOT_UPLOADED",upload_intent_id:intentId,
-      upload_token:token,expires_at:intent.expiresAt,allowed_artifacts:Object.keys(SPATIAL_UPLOAD_ARTIFACTS),
-      approval_authorized:false,handoff_authorized:false},201);
-  }
-  if(path==="/api/editorial/job/spatial-artifact"&&method==="PUT"){
-    if(env.SPATIAL_UPLOAD_POLICY!==SPATIAL_UPLOAD_POLICY)return json({error:"spatial_upload_disabled"},403);
-    if(owner.auth_mode!=="SESSION")return json({error:"authenticated_session_required"},403);
-    if(!a.approved||!a.output||a.spatialCandidate||a.imported)return json({error:"approved_unregistered_current_output_required"},409);
-    const intentId=String(url.searchParams.get("intent")||""),kind=String(url.searchParams.get("kind")||"");
-    if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(intentId)||
-      !Object.prototype.hasOwnProperty.call(SPATIAL_UPLOAD_ARTIFACTS,kind))return json({error:"invalid_spatial_upload_target"},400);
-    const intentObject=await env.TROPICANA_EDITORIAL_R2.get(key(id,"spatial/upload-intents/"+intentId+".json"));
-    if(!intentObject)return json({error:"spatial_upload_intent_not_found"},404);
-    const intentNativeSha=intentObject.checksums?.sha256?hex(intentObject.checksums.sha256):null;
-    if(intentObject.httpMetadata?.contentType!=="application/json"||!SHA.test(String(intentNativeSha||""))||
-      intentObject.customMetadata?.sha256!==intentNativeSha||intentObject.customMetadata?.job_id!==id||
-      Number(intentObject.customMetadata?.revision)!==(job.revision_num||1)||
-      intentObject.customMetadata?.source_sha256!==job.source_sha256||
-      intentObject.customMetadata?.tech_master_sha256!==a.q.master_sha256||
-      intentObject.customMetadata?.master_sha256!==a.output.master_sha256)
-      return json({error:"spatial_upload_intent_integrity_HOLD"},409);
-    let intent;try{intent=await intentObject.json()}catch{return json({error:"spatial_upload_intent_integrity_HOLD"},409)}
-    const token=String(request.headers.get("x-spatial-upload-token")||"");
-    const tokenSha=await hash(new TextEncoder().encode(token));
-    if(!constantTimeHexEqual(tokenSha,intent.tokenSha))return json({error:"spatial_upload_token_invalid"},403);
-    const context={jobId:id,revision:job.revision_num||1,sourceSha:job.source_sha256,
-      techMasterSha:a.q.master_sha256,masterSha:a.output.master_sha256,width:a.q.width,height:a.q.height,
-      artifactPrefix:key(id,"spatial/artifacts/")};
-    const descriptor=spatialUploadDescriptor(intent,kind,context,new Date().toISOString());
-    if(!descriptor)return json({error:"SPATIAL_UPLOAD_INTENT_LINEAGE_HOLD"},409);
-    const length=Number(request.headers.get("content-length"));
-    if(length!==descriptor.bytes||request.headers.get("content-type")!==descriptor.contentType||!request.body)
-      return json({error:"SPATIAL_ARTIFACT_TRANSPORT_HOLD"},409);
-    const matches=head=>!!head&&head.size===descriptor.bytes&&head.httpMetadata?.contentType===descriptor.contentType&&
-      head.customMetadata?.sha256===descriptor.sha256&&head.customMetadata?.job_id===id&&
-      Number(head.customMetadata?.revision)===(job.revision_num||1)&&head.customMetadata?.source_sha256===job.source_sha256&&
-      head.customMetadata?.tech_master_sha256===a.q.master_sha256&&head.customMetadata?.master_sha256===a.output.master_sha256&&
-      head.customMetadata?.upload_intent_id===intentId&&head.checksums?.sha256&&hex(head.checksums.sha256)===descriptor.sha256;
-    const existing=await env.TROPICANA_EDITORIAL_R2.head(descriptor.key);
-    if(existing)return matches(existing)?json({ok:true,idempotent:true,kind,sha256:descriptor.sha256}):json({error:"spatial_artifact_conflict"},409);
-    let stored;try{
-      stored=await env.TROPICANA_EDITORIAL_R2.put(descriptor.key,request.body,{
-        onlyIf:new Headers({"If-None-Match":"*"}),sha256:shaBytes(descriptor.sha256),
-        httpMetadata:{contentType:descriptor.contentType},customMetadata:{sha256:descriptor.sha256,kind,
-          job_id:id,revision:String(job.revision_num||1),source_sha256:job.source_sha256,
-          tech_master_sha256:a.q.master_sha256,master_sha256:a.output.master_sha256,upload_intent_id:intentId}});
-    }catch{return json({error:"SPATIAL_ARTIFACT_HASH_HOLD"},409)}
-    const head=await env.TROPICANA_EDITORIAL_R2.head(descriptor.key);
-    if(!matches(head))return json({error:"SPATIAL_ARTIFACT_PERSISTENCE_HOLD"},409);
-    return json({ok:true,idempotent:!stored,kind,sha256:descriptor.sha256},stored?201:200);
-  }
-  if(path==="/api/editorial/job/spatial-candidate"&&method==="POST"){
-    if(owner.auth_mode!=="SESSION")return json({error:"authenticated_session_required"},403);
-    if(!a.approved||!a.output||a.imported)return json({error:"approved_current_output_required"},409);
-    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    const fields=["scene","poseReceipt","protectionMask","protectionReceipt","uncertainty"];
-    const objects=await Promise.all(fields.map(name=>typeof input?.[name]?.key==="string"?
-      env.TROPICANA_EDITORIAL_R2.head(input[name].key):null));
-    const heads=Object.fromEntries(fields.map((name,i)=>[name==="poseReceipt"?"pose":name==="protectionReceipt"?"protection":name,
-      objects[i]?{size:objects[i].size,nativeSha256:objects[i].checksums?.sha256?hex(objects[i].checksums.sha256):null,
-        httpMetadata:objects[i].httpMetadata,customMetadata:objects[i].customMetadata}:null]));
-    const context={jobId:id,revision:job.revision_num||1,sourceSha:job.source_sha256,
-      techMasterSha:a.q.master_sha256,masterSha:a.output.master_sha256,width:a.q.width,height:a.q.height,
-      artifactPrefix:key(id,"spatial/artifacts/")};
-    if(!validateSpatialArtifactHeads(input,heads,context))return json({error:"SPATIAL_ARTIFACT_LINEAGE_HOLD"},409);
-    // Only the two bounded receipts are read. The potentially 128 MiB scene
-    // remains streaming/R2-resident and is bound by its SHA in the pose receipt.
-    const receiptObjects=await Promise.all([input.poseReceipt,input.protectionReceipt].map(x=>
-      env.TROPICANA_EDITORIAL_R2.get(x.key)));
-    if(receiptObjects.some(x=>!x))return json({error:"SPATIAL_RECEIPT_CONTENT_HOLD"},409);
-    const receiptBytes=await Promise.all(receiptObjects.map(x=>x.arrayBuffer()));
-    const receiptHashes=await Promise.all(receiptBytes.map(x=>hash(x)));
-    if(receiptHashes[0]!==input.poseReceipt.sha256||receiptHashes[1]!==input.protectionReceipt.sha256)
-      return json({error:"SPATIAL_RECEIPT_CONTENT_HOLD"},409);
-    let receipts;try{
-      const decoder=new TextDecoder("utf-8",{fatal:true});
-      receipts={pose:JSON.parse(decoder.decode(receiptBytes[0])),protection:JSON.parse(decoder.decode(receiptBytes[1]))};
-    }catch{return json({error:"SPATIAL_RECEIPT_CONTENT_HOLD"},409)}
-    if(!validateSpatialReceiptSemantics(input,receipts,context))
-      return json({error:"SPATIAL_RECEIPT_SEMANTICS_HOLD"},409);
-    const [protectionMaskObject,uncertaintyObject]=await Promise.all([
-      env.TROPICANA_EDITORIAL_R2.get(input.protectionMask.key),env.TROPICANA_EDITORIAL_R2.get(input.uncertainty.key)]);
-    if(!protectionMaskObject||!uncertaintyObject||
-      !await validateNativeProtectionMaskStream(protectionMaskObject.body,context,receipts.protection)||
-      !await validateNativeUncertaintyMaskStream(uncertaintyObject.body,context,receipts.protection))
-      return json({error:"SPATIAL_NATIVE_MASK_CONTENT_HOLD"},409);
-    const candidate=buildSpatialCandidate(input,context,new Date().toISOString());
-    const raw=JSON.stringify(candidate),candidateSha=await hash(new TextEncoder().encode(raw));
-    if(a.spatialCandidate){
-      return a.spatialCandidateSha===candidateSha?json({ok:true,idempotent:true,candidate_sha256:candidateSha,status:"MANUAL_APPROVAL_REQUIRED"}):
-        json({error:"spatial_candidate_already_registered"},409);
-    }
-    const written=await env.TROPICANA_EDITORIAL_R2.put(key(id,"spatial/candidate.json"),raw,{
-      onlyIf:new Headers({"If-None-Match":"*"}),sha256:shaBytes(candidateSha),
-      httpMetadata:{contentType:"application/json"},customMetadata:{sha256:candidateSha,job_id:id,
-        revision:String(job.revision_num||1),source_sha256:job.source_sha256,
-        tech_master_sha256:a.q.master_sha256,master_sha256:a.output.master_sha256}});
-    if(!written)return json({error:"spatial_candidate_race_conflict"},409);
-    return json({ok:true,candidate_sha256:candidateSha,status:"MANUAL_APPROVAL_REQUIRED"},201);
-  }
-  if(path==="/api/editorial/job/spatial-approval"&&method==="POST"){
-    if(owner.auth_mode!=="SESSION")return json({error:"authenticated_session_required"},403);
-    if(!a.approved||!a.output||!a.spatialCandidate||!a.spatialCandidateSha||a.imported)
-      return json({error:"registered_current_spatial_candidate_required"},409);
-    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    const reviewerSessionSha=await hash(new TextEncoder().encode(owner.session.id));
-    const context={jobId:id,revision:job.revision_num||1,sourceSha:job.source_sha256,
-      techMasterSha:a.q.master_sha256,masterSha:a.output.master_sha256,
-      candidateSha:a.spatialCandidateSha,reviewerSessionSha};
-    const approval=buildSpatialApproval(input,a.spatialCandidate,context,new Date().toISOString());
-    if(!approval)return json({error:"SPATIAL_MANUAL_APPROVAL_HOLD"},409);
-    if(a.spatialApproval)return a.spatialApproval.candidateSha===a.spatialCandidateSha?
-      json({ok:true,idempotent:true,status:"APPROVED"}):json({error:"spatial_approval_conflict"},409);
-    const raw=JSON.stringify(approval),approvalSha=await hash(new TextEncoder().encode(raw));
-    const written=await env.TROPICANA_EDITORIAL_R2.put(key(id,"spatial/approval.json"),raw,{
-      onlyIf:new Headers({"If-None-Match":"*"}),sha256:shaBytes(approvalSha),
-      httpMetadata:{contentType:"application/json"},customMetadata:{sha256:approvalSha,
-        candidate_sha256:a.spatialCandidateSha,job_id:id,revision:String(job.revision_num||1)}});
-    if(!written)return json({error:"spatial_approval_race_conflict"},409);
-    return json({ok:true,status:"APPROVED",approval_sha256:approvalSha},201);
-  }
-  if(path==="/api/editorial/job/project-save"&&method==="POST"){
-    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    if(!a.output||input?.master_sha256!==a.output.master_sha256)return json({error:"approved_final_output_required"},409);
-    const spatialGate=spatialHandoffGate({job,tech:a.q,decision:a.d,output:a.output,
-      candidate:a.spatialCandidate,candidateRecordSha:a.spatialCandidateSha,approval:a.spatialApproval});
-    if(!spatialGate.allowed)return json({error:spatialGate.code,spatial_handoff_required:true},409);
-    const saved=await trySaveProjectResult(env,job,a.output);
-    return json(saved,saved.ok?200:409);
-  }
-  if(path==="/api/editorial/job/canvas-fill"&&method==="POST"){
-    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    return dispatchCanvasFill(env,id,job,a,input);
-  }
-  if(path==="/api/editorial/job/canvas-decision"&&method==="POST"){
-    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    const c=a.canvas;
-    if((!a.approved&&!a.canvasWarning)||!c?.can_review||input?.run_id!==c.run_id||input.output_sha256!==c.proof?.output_sha256||
-      !["APPROVED","REJECTED"].includes(input.decision)||input.decision==="APPROVED"&&input.seam_reviewed!==true)
-      return json({error:"canvas_visual_review_required"},409);
-    const ok=await env.TROPICANA_EDITORIAL_R2.put(key(id,"canvas-fill/"+c.run_id+"/decision.json"),JSON.stringify({decision:input.decision,output_sha256:input.output_sha256,at:new Date().toISOString(),seam_reviewed:input.seam_reviewed===true}),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
-    if(!ok)return json({error:"canvas_decision_conflict"},409);
-    // Saving is independent of paid generation and requires the actual final approval.
-    const project_save=input.decision==="APPROVED"&&a.approved?
-      await trySaveProjectResult(env,job,finalMaster(job,a.q,{...c,decision:"APPROVED",can_download:true})):null;
-    return json({ok:true,decision:input.decision,project_save});
-  }
-  if((path==="/api/editorial/job/canvas-preview"||path==="/api/editorial/job/canvas-download")&&method==="GET"){
-    const c=a.canvas,download=path.endsWith("download");
-    if((!a.approved&&!a.canvasWarning)||!c?.can_preview||download&&!c.can_download)return json({error:"canvas_review_or_output_not_ready"},409);
-    const proof=c.proof,mime=download?"image/tiff":"image/jpeg",digest=download?proof.output_sha256:proof.preview_sha256,
-      bytes=download?proof.output_bytes:proof.preview_bytes;
-    const o=await env.TROPICANA_EDITORIAL_R2.get(key(id,"canvas-fill/"+c.run_id+"/"+(download?"filled16.tif":"preview.jpg")));
-    if(!o||o.size!==bytes||o.httpMetadata?.contentType!==mime||!o.checksums?.sha256||hex(o.checksums.sha256)!==digest)return json({error:"canvas_output_integrity_HOLD"},409);
-    return new Response(o.body,{headers:{"content-type":mime,"content-length":String(bytes),"cache-control":"private,no-store","x-content-type-options":"nosniff",...(download?{"content-disposition":'attachment; filename="MG4K_CANVAS_'+(a.canvasWarning?"GEOMETRY_UNCONFIRMED_":"")+id+'.tif"',...(a.canvasWarning?{"x-editorial-geometry":"FRONTAL_AXES_UNCONFIRMED"}:{})}:{})}});
-  }
-  let retrySelection=null;
-  // Retry an unlaunched return with an explicitly selected supported correction.
-  // The original decision remains immutable; the selected request is recorded in the child revision link.
-  if(path==="/api/editorial/job/rework/retry"&&method==="POST"){
-    if(!a.q||a.d?.decision!=="REWORK_REQUESTED"||a.revision||a.approved||(job.revision_num||1)>=12)
-      return json({error:"rework_retry_not_eligible"},409);
-    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    const cats=input?.categories,note=String(input?.note||"").trim();
-    if(!Array.isArray(cats)||!cats.length||new Set(cats).size!==cats.length||note.length<12||note.length>2000||input.master_sha256!==a.q.master_sha256)
-      return json({error:"structured_rework_remarks_required"},422);
-    const geometry=cats.length===1&&cats[0]==="geometry";
-    if(!geometry&&!cats.every(c=>c==="exposure"||c==="color"))return json({error:"choose_geometry_or_light_color",message:"Ğ’Ñ‹Ğ±ĞµÑ€Ğ¸Ñ‚Ğµ Ğ³ĞµĞ¾Ğ¼ĞµÑ‚Ñ€Ğ¸Ñ Ğ¾Ñ‚Ğ´ĞµĞ»ÑŒĞ½Ğ¾ Ğ»Ğ¸Ğ±Ğ¾ ÑĞ²ĞµÑ‚ Ğ¸ Ñ†Ğ²ĞµÑ‚. Ğ”ĞµÑ‚Ğ°Ğ»Ğ¸Ğ·Ğ°Ñ†Ğ¸Ñ Ğ¸ Ğ¼Ğ°Ñ‚ĞµÑ€Ğ¸Ğ°Ğ»Ñ‹ Ñ‚Ñ€ĞµĞ±ÑƒÑÑ‚ Ğ¾Ñ‚Ğ´ĞµĞ»ÑŒĞ½Ğ¾Ğ¹ Ğ¿Ñ€Ğ¾Ğ²ĞµÑ€ĞºĞ¸."},422);
-    retrySelection={categories:[...cats],note,at:new Date().toISOString()};
-    a.d={...a.d,categories:[...cats],note};
-    // A frontal return must actually invoke the two-axis facade solver, not rerun an identical automatic pass.
-    const front=effectiveGeometryIntent(a.q)==="FRONT_CANDIDATE";
-    path=geometry?(front?"/api/editorial/job/rework/geometry":"/api/editorial/job/auto-geometry"):"/api/editorial/job/rework/auto";
-    request=new Request(request.url,{method:"POST",headers:request.headers,body:JSON.stringify({anchor_mode:"AUTO_FRONT",frontality_requested:true,photometric_parameters:input.photometric_parameters})});
-  }
-
-  if(path==="/api/editorial/job/geometry-experience"&&method==="GET"){
-    return json(await geometryExperienceStatus(env,job));
-  }
-  if(path==="/api/editorial/job/geometry-experience-preview"&&method==="GET"){
-    const raw=url.searchParams.get("attempt")||"";
-    if(!/^[0-3]$/.test(raw))return json({error:"invalid_geometry_attempt"},400);
-    const object=await geometryExperiencePreview(env,job,Number(raw));
-    if(!object)return json({error:"geometry_attempt_missing_or_integrity_HOLD"},404);
-    return new Response(object.body,{headers:{"content-type":"image/jpeg","cache-control":"private,no-store","x-content-type-options":"nosniff"}});
-  }
-  if(path==="/api/editorial/job/geometry-candidate-accept"&&method==="POST"){
-    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    const event=await acceptGeometryCandidate(env,job,input);
-    return event?json({ok:true,event},201):json({error:"candidate_acceptance_invalid_or_integrity_HOLD"},422);
-  }
-  if(path==="/api/editorial/job/stage-preview"&&method==="GET"){
-    const stage=url.searchParams.get("stage"),ev=await stagePreviewEvidence(env,job,stage);
-    if(!ev)return json({error:"stage_preview_unavailable"},404);
-    const o=await env.TROPICANA_EDITORIAL_R2.get(stagePreviewKey(job,stage));
-    if(!o||o.size!==ev.bytes||!o.checksums?.sha256||hex(o.checksums.sha256)!==ev.sha256)return json({error:"stage_preview_integrity_HOLD"},409);
-    return new Response(o.body,{headers:{"content-type":"image/jpeg","cache-control":"private,no-store","x-content-type-options":"nosniff"}});
-  }
-  if(path==="/api/editorial/job/stage-accept"&&method==="POST"){
-    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    const ev=await stagePreviewEvidence(env,job,input?.stage);
-    if(!ev||input.preview_sha256!==ev.sha256)return json({error:"stage_preview_integrity_HOLD"},422);
-    let review=await stageReview(env,job,ev);
-    if(!review){
-      const record={policy:"TECH_STAGE_VISUAL_ACCEPTANCE_V1",job_id:id,source_sha256:job.source_sha256,stage:ev.stage,
-        preview_sha256:ev.sha256,decision:"ACCEPTED",at:new Date().toISOString(),effect:"PREVIEW_ACCEPTED_NOT_TIFF_APPROVAL"};
-      await env.TROPICANA_EDITORIAL_R2.put(key(id,"diagnostics/stage-review-"+ev.stage+".json"),JSON.stringify(record),{
-        onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
-      review=await stageReview(env,job,ev);
-    }
-    return review?json({ok:true,event:review},201):json({error:"stage_review_conflict"},409);
-  }
-  if(path==="/api/editorial/job/resume"&&method==="POST"){
-    if(!await canResumeTechnical(env,job,a))return json({error:"technical_resume_not_available"},409);
-    if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"technical_workflow_missing"},503);
-    const original=await env.TROPICANA_EDITORIAL_R2.head(job.source_key);
-    const native=original?.checksums?.sha256?hex(original.checksums.sha256):null;
-    if(!original||original.size!==job.source_bytes||(native||original.customMetadata?.sha256)!==job.source_sha256)
-      return json({error:"immutable_original_integrity_HOLD"},409);
-    const run=crypto.randomUUID(),b=env.TROPICANA_EDITORIAL_R2,stamp=new Date().toISOString();
-    const marker=await b.put(key(id,"recovery/timeout-resume.json"),JSON.stringify({
-      policy:"SAME_JOB_TIMEOUT_RECOVERY_V1",job_id:id,workflow_id:run,source_sha256:job.source_sha256,at:stamp
-    }),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
-    if(!marker)return json({error:"technical_resume_already_requested"},409);
-    await b.put(key(id,"processing-state.json"),JSON.stringify({job_id:id,status:"QUEUED",stage:"technical_resume",
-      progress:null,message:"Ğ’Ğ¾ÑÑÑ‚Ğ°Ğ½Ğ°Ğ²Ğ»Ğ¸Ğ²Ğ°ĞµĞ¼ Ğ¾Ğ±Ñ€Ğ°Ğ±Ğ¾Ñ‚ĞºÑƒ Ñ‚ĞµĞºÑƒÑ‰ĞµĞ³Ğ¾ Ğ·Ğ°Ğ´Ğ°Ğ½Ğ¸Ñ. ĞŸÑ€Ğ¸Ñ‘Ğ¼ĞºĞ¸ ÑĞ¾Ñ…Ñ€Ğ°Ğ½ĞµĞ½Ñ‹.",
-      generation_started:false,updated_at:stamp}),{httpMetadata:{contentType:"application/json"}});
-    try{
-      await env.TROPICANA_TECH_WORKFLOW.create({id:run,params:{job_id:id,recover_timeout:true}});
-    }catch(error){
-      await b.put(key(id,"processing-state.json"),JSON.stringify({job_id:id,status:"HOLD",stage:"technical_resume_dispatch_hold",
-        error:"technical_resume_dispatch_not_confirmed",generation_started:false,updated_at:new Date().toISOString()}),{httpMetadata:{contentType:"application/json"}});
-      return json({error:"technical_resume_dispatch_not_confirmed"},503);
-    }
-    return json({ok:true,job_id:id,revision_num:job.revision_num||1,status:"QUEUED",generation_started:false},202);
-  }
-  if(path==="/api/editorial/job/accepted-rework"&&method==="POST"){
-    // An accepted preview or approved master can start a new independent
-    // analysis from the immutable original. Never mutate the prior acceptance.
-    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    const note=typeof input?.note==="string"?input.note.trim():"";
-    if(note.length>2000)return json({error:"invalid_rework_note"},422);
-    if((job.revision_num||1)>=12)return json({error:"revision_limit_reached"},409);
-    if(a.revision)return json({error:"revision_already_created",job_id:a.revision.job_id},409);
-    let review=null;
-    if(input?.attempt_number!==undefined){
-      review=await readCandidateReview(env,job,input.attempt_number);
-      if(!review||review.preview_sha256!==input.preview_sha256||!await geometryExperiencePreview(env,job,input.attempt_number))
-        return json({error:"accepted_candidate_required"},409);
-    }else if(input?.stage!==undefined){
-      const ev=await stagePreviewEvidence(env,job,input.stage);
-      if(!ev||input.preview_sha256!==ev.sha256)return json({error:"stage_preview_integrity_HOLD"},409);
-      review=await stageReview(env,job,ev);
-      // A real, checksum-bound checkpoint can be revised even while the parent
-      // finishes processing. The independent child never alters parent pixels.
-      if(!review&&!["QUEUED","PROCESSING","TECHNICAL_QA_PENDING","AWAITING_HUMAN_QA","FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(state(job,a).status))return json({error:"stage_rework_unavailable"},409);
-      review=review||{stage:ev.stage,preview_sha256:ev.sha256,at:null};
-    }else if(input?.retry_failed===true){
-      if(!["FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(state(job,a).status))return json({error:"terminal_job_required"},409);
-    }else if(!a.q||input?.master_sha256!==a.q.master_sha256||!(a.approved||state(job,a).can_rework)){
-      return json({error:"verified_master_required"},409);
-    }
-    if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"technical_workflow_missing"},503);
-    const original=await env.TROPICANA_EDITORIAL_R2.head(job.source_key);
-    const native=original?.checksums?.sha256?hex(original.checksums.sha256):null;
-    if(!original||original.size!==job.source_bytes||(native||original.customMetadata?.sha256)!==job.source_sha256)
-      return json({error:"immutable_original_integrity_HOLD"},409);
-    const version=(job.revision_num||1)+1;
-    const context={kind:review?.stage?"STAGE_REWORK":review?"ACCEPTED_GEOMETRY_CANDIDATE":input?.retry_failed?"FAILED_JOB_REWORK":a.approved?"APPROVED_MASTER":"VERIFIED_MASTER_REWORK",stage:review?.stage||null,
-      attempt_number:review?.attempt_number||null,preview_sha256:review?.preview_sha256||null,
-      master_sha256:a.approved?a.q.master_sha256:null,accepted_at:review?.at||a.d?.at,
-      note,source_sha256:job.source_sha256};
-    const child=await createEditorialIntakeJob(env,{id:job.owner_session_id},{
-      filename:job.filename,mime:job.mime,source_key:job.source_key,source_sha256:job.source_sha256,bytes:job.source_bytes,
-      parent_job_id:id,root_job_id:job.root_job_id||id,revision_num:version,
-      inherit_access_hash:job.access_hash,correction_plan:null,geometry_retry_reference_sha256:a.q?.master_sha256||null,
-      accepted_review_context:context
-    });
-    const link={schema:2,type:"ACCEPTED_RESULT_REWORK_V1",job_id:child.job_id,revision_num:version,
-      source_sha256:job.source_sha256,source_unchanged:true,parent_decision_mutated:false,
-      accepted_review_context:context,created_at:new Date().toISOString()};
-    const saved=await env.TROPICANA_EDITORIAL_R2.put(key(id,"rework/revision.json"),JSON.stringify(link),{
-      onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
-    if(!saved){await env.TROPICANA_EDITORIAL_R2.delete(key(child.job_id,"job.json"));return json({error:"revision_race_conflict"},409);}
-    let started=false;
-    try{await env.TROPICANA_TECH_WORKFLOW.create({id:child.job_id,params:{job_id:child.job_id}});started=true;}
-    catch(error){await env.TROPICANA_EDITORIAL_R2.put(key(child.job_id,"processing-state.json"),JSON.stringify({
-      job_id:child.job_id,status:"HOLD",stage:"accepted_rework_dispatch_hold",progress:null,
-      error:String(error?.message||error).slice(0,250),message:"Ğ”Ğ¾Ñ€Ğ°Ğ±Ğ¾Ñ‚ĞºĞ° Ğ½Ğµ Ğ·Ğ°Ğ¿ÑƒÑ‰ĞµĞ½Ğ°. ĞŸÑ€Ğ¸Ğ½ÑÑ‚Ñ‹Ğ¹ Ğ²Ğ°Ñ€Ğ¸Ğ°Ğ½Ñ‚ ÑĞ¾Ñ…Ñ€Ğ°Ğ½Ñ‘Ğ½."
-    }),{httpMetadata:{contentType:"application/json"}});}
-    return json({ok:true,job_id:child.job_id,parent_job_id:id,revision_num:version,status:started?"QUEUED":"HOLD",
-      workflow_started:started,source_unchanged:true,parent_decision_mutated:false,generation_started:false},201);
-  }
-  if(path==="/api/editorial/job/geometry-experience-feedback"&&method==="POST"){
-    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    const event=await recordGeometryExperienceFeedback(env,job,input);
-    return event?json({ok:true,event},201):json({error:"candidate_feedback_invalid_or_integrity_HOLD"},422);
-  }
-  if(path==="/api/editorial/job/status"&&method==="GET"){
-    const out=state(job,a);
-    out.rejected_preview_available=out.status==="FAILED"&&!a.q&&rejectedPreviewVerified(await env.TROPICANA_EDITORIAL_R2.head(key(id,"diagnostics/rejected-preview.jpg")),job);
-    const stages=(await Promise.all(LIVE_STAGE_NAMES.map(stage=>stagePreviewEvidence(env,job,stage)))).filter(Boolean);
-    out.stage_previews=await Promise.all(stages.map(async ev=>({...ev,accepted:!!await stageReview(env,job,ev)})));
-    out.can_resume_processing=!!await canResumeTechnical(env,job,a);
-    out.can_retry_failed=["FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(out.status)&&!a.revision&&(job.revision_num||1)<12;
-    out.can_rework_stage=stages.length>0&&!a.revision&&(job.revision_num||1)<12&&["QUEUED","PROCESSING","TECHNICAL_QA_PENDING","AWAITING_HUMAN_QA","FAILED","HOLD","QA_INTEGRITY_HOLD","GEOMETRY_HOLD"].includes(out.status);
-    const [draft,feedback]=await Promise.all([draftMaster(env,job,a),geometryFeedback(env,job)]);
-    out.draft_result=draft?{revision:draft.job.revision_num||1,previous:draft.previous,
-      sha256:draft.q.master_sha256,geometry_approved:false}:null;
-    out.geometry_feedback=feedback?.label||null;
-    const record=await env.TROPICANA_EDITORIAL_R2.get(key(id,"scene-intelligence.json"));
-    const scene=record?await record.json():null;
-    out.scene_intelligence=scene?.source_sha256===job.source_sha256?sceneForStatus(scene):null;
-    out.scene_vision_available=!!env.OPENROUTER_API_KEY&&["image/jpeg","image/png","image/webp"].includes(job.mime)&&job.source_bytes<=MAX_UPLOAD;
-    return json(out);
-  }
-  if(path==="/api/editorial/job/diagnostics"&&method==="GET"){
-    // Per-owner forensic QA gate; no secrets, private object URLs or raw media.
-    const obj=await env.TROPICANA_EDITORIAL_R2.get(key(id,"technical/qa.json"));
-    const proof=obj?await obj.json().catch(()=>null):null;
-    const masterKey=key(id,"technical/master16.tif");
-    const head=proof?await env.TROPICANA_EDITORIAL_R2.head(masterKey):null;
-    const prefix=head?await env.TROPICANA_EDITORIAL_R2.get(masterKey,{range:{offset:0,length:4}}):null;
-    const bytes=prefix?new Uint8Array(await prefix.arrayBuffer()):new Uint8Array();
-    const signature=bytes.length===4&&(
-      (bytes[0]===73&&bytes[1]===73&&(bytes[2]===42||bytes[2]===43)&&bytes[3]===0)||
-      (bytes[0]===77&&bytes[1]===77&&bytes[2]===0&&(bytes[3]===42||bytes[3]===43)));
-    const checks={
-      technical_proof_present:!!proof,
-      technical_status_pass:proof?.technical_status==="TECHNICAL_QA_PASS",
-      source_proof_match:proof?.source_sha256===job.source_sha256,
-      qa_hdr_absent:proof?.HDR_applied===false,
-      master_size_match:!!(head&&proof&&head.size===proof.master_bytes),
-      master_content_type:head?.httpMetadata?.contentType==="image/tiff",
-      master_custom_sha_match:!!(head&&proof&&head.customMetadata?.sha256===proof.master_sha256),
-      master_checksum_match:!!(head&&proof&&head.checksums?.sha256&&
-        hex(head.checksums.sha256)===proof.master_sha256),
-      master_tiff_signature:signature,
-      range_response_bytes:bytes.length,
-      server_technical_qa_verified:!!a.q
-    };
-    const candidate=await readTechnicalCandidate(env,id,job);
-    const processing=diagnosticStatus(a.processing);
-    const rawError=String(processing.error||"");
-    const parts=rawError.match(/^technical_QA_proof_HOLD:([A-Z_]+)(?::([A-Z_,]+))?$/);
-    return json({ok:true,schema:1,policy:"MARINS_DIAGNOSTIC_PROTOCOL_V1",stage:"technical_integrity_diagnostic",
-      job_id:id,source_sha256:job.source_sha256,revision_num:job.revision_num||1,parent_job_id:job.parent_job_id||null,
-      overall:a.q?"PASS":"HOLD",checks,processing,
-      failed_group:parts?.[1]||null,failed_criteria:parts?.[2]?.split(",")||[],
-      candidate_available:!!candidate,candidate,
-      no_generation_started:job.auto_generation!==true});
-  }
-  if(path==="/api/editorial/job/recheck"&&method==="POST"){
-    const verified=await verifiedTech(env,job);
-    if(verified){
-      await env.TROPICANA_EDITORIAL_R2.put(key(id,"processing-state.json"),JSON.stringify({
-        job_id:id,status:"AWAITING_HUMAN_QA",stage:"technical_qa_verified",
-        progress:100,message:"TECH MASTER Ğ¿Ñ€Ğ¾Ğ²ĞµÑ€ĞµĞ½. Ğ¡Ñ€Ğ°Ğ²Ğ½Ğ¸Ñ‚Ğµ ĞµĞ³Ğ¾ Ñ Ğ¸ÑÑ…Ğ¾Ğ´Ğ½Ğ¸ĞºĞ¾Ğ¼.",
-        generation_started:false,updated_at:new Date().toISOString()
-      }),{httpMetadata:{contentType:"application/json"}});
-      return json({ok:true,status:"AWAITING_HUMAN_QA",technical_master_ready:true});
-    }
-    return json({ok:false,status:"QA_INTEGRITY_HOLD",
-      message:"ĞŸÑ€Ğ¾Ğ²ĞµÑ€ĞºĞ° Ğ¿Ğ¾ĞºĞ° Ğ½Ğµ Ğ¿Ñ€Ğ¾ÑˆĞ»Ğ°. ĞÑ‚ĞºÑ€Ğ¾Ğ¹Ñ‚Ğµ Ğ´Ğ¸Ğ°Ğ³Ğ½Ğ¾ÑÑ‚Ğ¸ĞºÑƒ Ğ´Ğ»Ñ Ğ¿Ñ€Ğ¸Ñ‡Ğ¸Ğ½Ñ‹."},409);
-  }
-
-  if(path==="/api/editorial/job/preview-retry"&&method==="POST"){
-    if(job.mime!=="application/x-camera-raw"||job.status!=="AWAITING_TECH_PROCESSING"||a.processing||a.q||a.d)
-      return json({error:"preview_retry_not_allowed"},409);
-    if(a.previewReady)return json({ok:true,status:"READY"});
-    if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"technical_workflow_not_configured"},503);
-    const original=await env.TROPICANA_EDITORIAL_R2.head(job.source_key);
-    if(!original||original.size!==job.source_bytes||(original.checksums?.sha256?hex(original.checksums.sha256):original.customMetadata?.sha256)!==job.source_sha256)
-      return json({error:"immutable_original_integrity_HOLD"},409);
-    const stateKey=key(id,"preview-state.json"),old=await env.TROPICANA_EDITORIAL_R2.get(stateKey);
-    const prev=old?await old.json():null;
-    const age=Date.now()-Date.parse(prev?.updated_at||prev?.at||job.created_at);
-    if(prev&&["QUEUED","PROCESSING"].includes(prev.status)&&age<360000)return json({ok:true,status:prev.status},202);
-    const mark=await env.TROPICANA_EDITORIAL_R2.put(stateKey,JSON.stringify({job_id:id,status:"QUEUED",stage:"preview_retry",updated_at:new Date().toISOString()}),{onlyIf:old?{etagMatches:old.etag}:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
-    if(!mark)return json({ok:true,status:"QUEUED"},202);
-    try{await env.TROPICANA_TECH_WORKFLOW.create({id:crypto.randomUUID(),params:{job_id:id,preview_only:true}})}
-    catch(error){await env.TROPICANA_EDITORIAL_R2.put(stateKey,JSON.stringify({job_id:id,status:"FAILED",stage:"preview_dispatch_failed",error:String(error?.message||error).slice(0,200),updated_at:new Date().toISOString()}),{httpMetadata:{contentType:"application/json"}});return json({error:"preview_dispatch_failed"},503)}
-    return json({ok:true,status:"QUEUED"},202);
-  }
-
-  if(path==="/api/editorial/job/process"&&method==="POST"){
-    // Explicit user action only. Historical rework jobs have their own guarded entrypoints.
-    if(job.status!=="AWAITING_TECH_PROCESSING"||a.processing||a.q||a.d)
-      return json({error:"technical_processing_already_started_or_not_allowed"},409);
-    if(!a.previewReady)return json({error:"source_preview_must_be_visible_before_processing"},409);
-    const sceneRecord=await env.TROPICANA_EDITORIAL_R2.get(key(id,"scene-intelligence.json"));
-    if(sceneRecord&&scenePending(await sceneRecord.json()))return json({error:"scene_analysis_pending"},409);
-    if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"technical_workflow_not_configured"},503);
-    const original=await env.TROPICANA_EDITORIAL_R2.head(job.source_key);
-    const nativeSha=original?.checksums?.sha256?hex(original.checksums.sha256):null;
-    const metadataSha=original?.customMetadata?.sha256||null;
-    if(!original||original.size!==job.source_bytes||
-       ((nativeSha||metadataSha)!==job.source_sha256))
-      return json({error:"immutable_original_integrity_HOLD"},409);
-    const mark=await env.TROPICANA_EDITORIAL_R2.put(key(id,"processing-state.json"),JSON.stringify({
-      job_id:id,status:"QUEUED",stage:"operator_requested_technical_analysis",
-      progress:0,message:"ĞĞ²Ñ‚Ğ¾Ğ°Ğ½Ğ°Ğ»Ğ¸Ğ· Ğ¸ Ğ±ĞµĞ·Ğ¾Ğ¿Ğ°ÑĞ½Ğ°Ñ ĞºĞ¾Ñ€Ñ€ĞµĞºÑ†Ğ¸Ñ Ğ·Ğ°Ğ¿ÑƒÑ‰ĞµĞ½Ñ‹ Ğ¿Ğ¾ Ğ½Ğ°Ğ¶Ğ°Ñ‚Ğ¸Ñ Ğ¾Ğ¿ĞµÑ€Ğ°Ñ‚Ğ¾Ñ€Ğ°.",
-      started_by_operator:true,generation_started:false,at:new Date().toISOString()
-    }),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
-    if(!mark)return json({error:"technical_start_race_or_already_queued"},409);
-    try{
-      await env.TROPICANA_TECH_WORKFLOW.create({id,params:{job_id:id}});
-    }catch(error){
-      await env.TROPICANA_EDITORIAL_R2.put(key(id,"processing-state.json"),JSON.stringify({
-        job_id:id,status:"FAILED",stage:"operator_start_failed",
-        error:String(error?.message||error).slice(0,200),
-        message:"Ğ—Ğ°Ğ¿ÑƒÑĞº Ğ¾Ğ±Ñ€Ğ°Ğ±Ğ¾Ñ‚Ñ‡Ğ¸ĞºĞ° Ğ½Ğµ Ğ¿Ğ¾Ğ´Ñ‚Ğ²ĞµÑ€Ğ¶Ğ´Ñ‘Ğ½. Ğ˜ÑÑ…Ğ¾Ğ´Ğ½Ğ¸Ğº ÑĞ¾Ñ…Ñ€Ğ°Ğ½Ñ‘Ğ½.",generation_started:false
-      }),{httpMetadata:{contentType:"application/json"}});
-      return json({error:"technical_workflow_dispatch_failed",source_preserved:true},503);
-    }
-    return json({ok:true,job_id:id,status:"QUEUED",stage:"technical_analysis_queued",
-      generation_started:false,source_preserved:true},202);
-  }
-  if(path==="/api/editorial/job/source"&&method==="GET"){
-    if(job.mime==="application/x-camera-raw" || a.q?.source_kind==="CAMERA_RAW"){
-      // Preview-only extraction is available BEFORE technical master and QA.
-      const completed=!!a.q?.source_preview_sha256;
-      const path=completed?"technical/source-preview.jpg":"preview/source-preview.jpg";
-      const expectedSha=completed?a.q.source_preview_sha256:a.previewState?.preview_sha256;
-      const expectedSize=completed?a.q.source_preview_bytes:a.previewState?.preview_bytes;
-      if(!completed&&!a.previewReady)
-        return json({error:"RAW_source_preview_not_ready",status:a.previewState?.status||"PREPARING"},409);
-      const preview=await env.TROPICANA_EDITORIAL_R2.get(key(id,path));
-      if(!preview||preview.size!==expectedSize||
-         preview.httpMetadata?.contentType!=="image/jpeg"||
-         preview.customMetadata?.sha256!==expectedSha||
-         !preview.checksums?.sha256||hex(preview.checksums.sha256)!==expectedSha)
-        return json({error:"RAW_source_preview_integrity_HOLD"},409);
-      return new Response(preview.body,{headers:{"content-type":"image/jpeg","cache-control":"private,no-store",
-        "x-content-type-options":"nosniff","x-mg4k-source-representation":
-          completed?"RAW_NEUTRAL_PREVIEW":"RAW_CAMERA_PREVIEW_UNCORRECTED",
-        "x-mg4k-original-source-sha256":job.source_sha256}});
-    }
-    const src=await env.TROPICANA_EDITORIAL_R2.get(job.source_key);
-    const nativeSha=src?.checksums?.sha256?hex(src.checksums.sha256):null;
-    const metadataSha=src?.customMetadata?.sha256||null;
-    if(!src||src.size!==job.source_bytes||
-       ((nativeSha||metadataSha)!==job.source_sha256)||
-       !["image/jpeg","image/png","image/webp"].includes(src.httpMetadata?.contentType))
-      return json({error:"source_integrity_HOLD"},409);
-    return new Response(src.body,{headers:{"content-type":job.mime,"cache-control":"private,no-store",
-       "x-content-type-options":"nosniff","x-mg4k-source-representation":"ORIGINAL_RASTER"}});
-  }
-  if(path==="/api/editorial/job/auto-geometry"&&method==="POST"){
-    // Non-destructive, no control points or rejection of the existing V1.
-    // Create one independently reviewed child from the immutable source.
-    if(!canGeometryRetry(job,a))
-      return json({error:"auto_geometry_retry_not_eligible",message:"Ğ”Ğ»Ñ Ñ„Ñ€Ğ¾Ğ½Ñ‚Ğ°Ğ»ÑŒĞ½Ğ¾Ğ³Ğ¾ ĞºĞ°Ğ´Ñ€Ğ° Ğ¸ÑĞ¿Ğ¾Ğ»ÑŒĞ·ÑƒĞ¹Ñ‚Ğµ Ğ¸ÑĞ¿Ñ€Ğ°Ğ²Ğ»ĞµĞ½Ğ¸Ğµ Ğ¿ĞµÑ€ÑĞ¿ĞµĞºÑ‚Ğ¸Ğ²Ñ‹."},409);
-    if((job.revision_num||1)>=12)return json({error:"revision_limit_reached"},409);
-    if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"technical_workflow_missing"},503);
-    const version=(job.revision_num||1)+1;
-    const child=await createEditorialIntakeJob(env,{id:job.owner_session_id},{
-      filename:job.filename,mime:job.mime,source_key:job.source_key,
-      source_sha256:job.source_sha256,bytes:job.source_bytes,
-      parent_job_id:id,root_job_id:job.root_job_id||id,revision_num:version,
-      inherit_access_hash:job.access_hash,correction_plan:null,
-      geometry_retry_reference_sha256:a.q?.master_sha256||job.correction_plan?.parent_master_sha256||job.geometry_retry_reference_sha256||null
-    });
-    const link={
-      schema:2,type:"AUTO_GEOMETRY_REPROCESS_V1",
-      job_id:child.job_id,revision_num:version,
-      source_sha256:job.source_sha256,source_unchanged:true,
-      original_master_sha256:a.q?.master_sha256||job.correction_plan?.parent_master_sha256||null,
-      parent_decision_mutated:false,
-      ...(retrySelection?{retry_selection:retrySelection}:{}),
-      created_at:new Date().toISOString()
-    };
-    const result=await env.TROPICANA_EDITORIAL_R2.put(
-      key(id,"rework/revision.json"),JSON.stringify(link),{
-        onlyIf:new Headers({"If-None-Match":"*"}),
-        httpMetadata:{contentType:"application/json"}
-      });
-    if(!result){
-      await env.TROPICANA_EDITORIAL_R2.delete(key(child.job_id,"job.json"));
-      const existing=await revisionLink(env,id);
-      return json({error:"auto_geometry_revision_conflict",job_id:existing?.job_id||null},409);
-    }
-    let started=false,error=null;
-    try{
-      await env.TROPICANA_TECH_WORKFLOW.create({id:child.job_id,params:{job_id:child.job_id}});
-      started=true;
-    }catch(err){
-      error=String(err?.message||err).slice(0,250);
-      await env.TROPICANA_EDITORIAL_R2.put(key(child.job_id,"processing-state.json"),
-        JSON.stringify({job_id:child.job_id,status:"HOLD",stage:"auto_geometry_dispatch_hold",
-          progress:null,error,message:"ĞĞ²Ñ‚Ğ¾ĞºĞ¾Ñ€Ñ€ĞµĞºÑ†Ğ¸Ñ Ğ½Ğµ Ğ·Ğ°Ğ¿ÑƒÑ‰ĞµĞ½Ğ°. Ğ˜ÑÑ…Ğ¾Ğ´Ğ½Ğ¸Ğº Ğ¸ V1 ÑĞ¾Ñ…Ñ€Ğ°Ğ½ĞµĞ½Ñ‹."}),
-        {httpMetadata:{contentType:"application/json"}});
-    }
-    return json({ok:true,job_id:child.job_id,parent_job_id:id,
-      revision_num:version,source_unchanged:true,
-      parent_decision_mutated:false,status:started?"QUEUED":"HOLD",
-      workflow_started:started,generation_started:false,error},201);
-  }
-
-  if(path==="/api/editorial/job/rework/geometry"&&method==="POST"){
-    const firstGeometryReturn=!a.d&&!!a.q;
-    const previouslyReturned=a.d?.decision==="REWORK_REQUESTED"&&
-      a.d.categories?.length===1&&a.d.categories[0]==="geometry";
-    if(!a.q||(!firstGeometryReturn&&!previouslyReturned))
-      return json({error:"geometry_master_not_ready_or_already_decided"},409);
-    if(a.revision)return json({error:"revision_already_created",job_id:a.revision.job_id},409);
-    let input;try{input=await request.json()}catch{return json({error:"invalid_geometry_input"},400)}
-    const automatic=input?.anchor_mode==="AUTO_FRONT";
-    if(automatic&&effectiveGeometryIntent(a.q)!=="FRONT_CANDIDATE"&&input.dominant_facade_confirmed!==true)return json({error:"frontality_not_confirmed",message:"Ğ¤Ñ€Ğ¾Ğ½Ñ‚Ğ°Ğ»ÑŒĞ½Ğ°Ñ Ğ¿Ğ»Ğ¾ÑĞºĞ¾ÑÑ‚ÑŒ Ğ½Ğµ Ğ¿Ğ¾Ğ´Ñ‚Ğ²ĞµÑ€Ğ¶Ğ´ĞµĞ½Ğ°. Ğ˜ÑĞ¿Ğ¾Ğ»ÑŒĞ·ÑƒĞ¹Ñ‚Ğµ Ğ¿Ğ¾Ğ²Ñ‚Ğ¾Ñ€Ğ½ÑƒÑ ĞºĞ¾Ñ€Ñ€ĞµĞºÑ†Ğ¸Ñ Ñ ÑĞ¾Ñ…Ñ€Ğ°Ğ½ĞµĞ½Ğ¸ĞµĞ¼ Ñ€Ğ°ĞºÑƒÑ€ÑĞ°."},409);
-    if(automatic?input.frontality_requested!==true:input?.facade_assumption_confirmed!==true)
-      return json({error:automatic?"explicit_frontality_request_required":"rectangular_planar_facade_confirmation_required"},422);
-    if(firstGeometryReturn&&(
-      input.commit_parent_return!==true||
-      input.master_sha256!==a.q.master_sha256||
-      typeof input.note!=="string"||
-      input.note.trim().length<12||input.note.trim().length>2000))
-      return json({error:"explicit_geometry_return_confirmation_and_master_hash_required"},422);
-    const pts=input?.source_quad_norm;
-    if(!automatic){
-    if(!Array.isArray(pts)||pts.length!==4||
-       !pts.every(p=>Array.isArray(p)&&p.length===2&&p.every(n=>
-         typeof n==="number"&&Number.isFinite(n)&&n>=.015&&n<=.985)))
-      return json({error:"four_valid_normalized_facade_corners_required"},422);
-    const [tl,tr,br,bl]=pts;
-    const cross=(a,b,c)=>(b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0]);
-    if(!(tl[0]<tr[0]&&bl[0]<br[0]&&tl[1]<bl[1]&&tr[1]<br[1])||
-       pts.some((p,i)=>cross(p,pts[(i+1)%4],pts[(i+2)%4])<=.0025))
-      return json({error:"invalid_quad_order_or_nonconvex_geometry"},422);
-    const lx=(tl[0]+bl[0])/2,rx=(tr[0]+br[0])/2;
-    const ty=(tl[1]+tr[1])/2,by=(bl[1]+br[1])/2;
-    const area=Math.abs(pts.reduce((z,p,i)=>z+
-      p[0]*pts[(i+1)%4][1]-p[1]*pts[(i+1)%4][0],0)/2);
-    if(area<.035||area>.78||rx-lx<.22||by-ty<.18||
-       Math.max(Math.abs(tl[0]-bl[0]),Math.abs(tr[0]-br[0]),
-        Math.abs(tl[1]-tr[1]),Math.abs(bl[1]-br[1]))>.17)
-      return json({error:"facade_quad_outside_safe_limits"},422);
-    }
-    if(!env.TROPICANA_TECH_WORKFLOW)return json({error:"technical_workflow_missing"},503);
-    const v=(job.revision_num||1)+1;
-    if(v>12)return json({error:"revision_limit_reached"},409);
-    const note=firstGeometryReturn?input.note.trim():a.d.note;
-    const noteHash=await hash(new TextEncoder().encode(note));
-    let returnRecord=a.d;
-    if(firstGeometryReturn){
-      returnRecord={
-        schema:1,job_id:id,decision:"REWORK_REQUESTED",
-        source_sha256:job.source_sha256,master_sha256:a.q.master_sha256,
-        at:new Date().toISOString(),owner_session_id:owner.session.id,
-        visual_qa_checks:null,categories:["geometry"],note,
-        revision_num:job.revision_num||1,
-        frontal_review_context:a.q.final_frontal_review?{root_job_id:job.root_job_id||id,technical_version:a.q.technical_version,review:a.q.final_frontal_review}:null
-      };
-      const saved=await env.TROPICANA_EDITORIAL_R2.put(
-        key(id,"technical/decision.json"),JSON.stringify(returnRecord),{
-          onlyIf:new Headers({"If-None-Match":"*"}),
-          httpMetadata:{contentType:"application/json"}
-        });
-      if(!saved)return json({error:"geometry_return_conflict_retry"},409);
-    }
-    const feedback=automatic?await geometryFeedback(env,job):null;
-    const plan={schema:1,type:"GEOMETRY_FACADE_QUAD_V1",parent_job_id:id,
-      ...(feedback?{frontal_review_focus:"UPPER_AND_LOWER_HORIZONTALS"}:{}),
-      parent_master_sha256:returnRecord.master_sha256,remarks_sha256:noteHash,
-      categories:["geometry"],HDR_allowed:false,
-      geometry_transform:"CONTROLLED_PROJECTIVE_WARP",
-      allowed_algorithm:automatic?"AUTO_INFERRED_FACADE_HOMOGRAPHY":"HUMAN_ANCHORED_FACADE_HOMOGRAPHY",
-      ...(automatic?{anchor_mode:"AUTO_FRONT",frontality_requested:true,dominant_facade_confirmed:input.dominant_facade_confirmed===true}:{source_quad_norm:pts.map(p=>p.map(x=>Math.round(x*1e7)/1e7)),facade_assumption_confirmed:true}),
-      no_outpainting:true,human_approval_required:true,
-      source_dimensions:[a.q.width,a.q.height]};
-    const child=await createEditorialIntakeJob(env,{id:job.owner_session_id},{
-      filename:job.filename,mime:job.mime,source_key:job.source_key,
-      source_sha256:job.source_sha256,bytes:job.source_bytes,
-      parent_job_id:id,root_job_id:job.root_job_id||id,revision_num:v,
-      inherit_access_hash:job.access_hash,correction_plan:plan
-    });
-    const link={schema:2,job_id:child.job_id,revision_num:v,
-      source_sha256:job.source_sha256,source_unchanged:true,
-      correction_type:plan.type,anchor_mode:automatic?"AUTO_FRONT":"HUMAN",source_quad_norm:plan.source_quad_norm,
-      parent_master_sha256:returnRecord.master_sha256,remarks_sha256:noteHash,
-      rework_decision_at:returnRecord.at,...(retrySelection?{retry_selection:retrySelection}:{}),created_at:new Date().toISOString()};
-    const written=await env.TROPICANA_EDITORIAL_R2.put(
-      key(id,"rework/revision.json"),JSON.stringify(link),{
-        onlyIf:new Headers({"If-None-Match":"*"}),
-        httpMetadata:{contentType:"application/json"}
-      });
-    if(!written){
-      await env.TROPICANA_EDITORIAL_R2.delete(key(child.job_id,"job.json"));
-      const existing=await revisionLink(env,id);
-      return json({error:"revision_race_conflict",job_id:existing?.job_id||null},409);
-    }
-    let started=false,error=null;
-    try{
-      await env.TROPICANA_TECH_WORKFLOW.create({id:child.job_id,params:{job_id:child.job_id}});
-      started=true;
-    }catch(err){
-      error=String(err?.message||err).slice(0,250);
-      await env.TROPICANA_EDITORIAL_R2.put(key(child.job_id,"processing-state.json"),
-        JSON.stringify({job_id:child.job_id,status:"HOLD",stage:"geometry_dispatch_hold",
-          progress:null,error,message:"ĞšĞ¾Ñ€Ñ€ĞµĞºÑ†Ğ¸Ñ Ğ³ĞµĞ¾Ğ¼ĞµÑ‚Ñ€Ğ¸Ğ¸ Ğ½Ğµ Ğ·Ğ°Ğ¿ÑƒÑ‰ĞµĞ½Ğ°. Ğ˜ÑÑ…Ğ¾Ğ´Ğ½Ğ¸Ğº ÑĞ¾Ñ…Ñ€Ğ°Ğ½Ñ‘Ğ½."}),
-        {httpMetadata:{contentType:"application/json"}});
-    }
-    return json({ok:true,job_id:child.job_id,parent_job_id:id,revision_num:v,
-      status:started?"QUEUED":"HOLD",workflow_started:started,
-      correction_type:plan.type,source_unchanged:true,
-      corrected_master_ready:false,generation_started:false,error},201);
-  }
-
-  if(path==="/api/editorial/job/rework/auto"&&method==="POST"){
-    if(a.d?.decision!=="REWORK_REQUESTED"||!a.q)
-      return json({error:"rework_decision_and_verified_master_required"},409);
-    if(a.revision)return json({error:"revision_already_created",job_id:a.revision.job_id},409);
-    if(!Array.isArray(a.d.categories)||!a.d.categories.length)
-      return json({error:"invalid_rework_remarks"},409);
-    const unsupported=a.d.categories.filter(c=>c!=="exposure"&&c!=="color");
-    if(unsupported.length)
-      return json({ok:false,status:"HOLD",error:"verified_geometry_or_detail_references_required",
-        categories:unsupported,reason:"ĞÑƒĞ¶Ğ½Ñ‹ Ğ´Ğ¾ÑÑ‚Ğ¾Ğ²ĞµÑ€Ğ½Ñ‹Ğµ Ğ¾Ğ¿Ğ¾Ñ€Ğ½Ñ‹Ğµ Ğ³ĞµĞ¾Ğ¼ĞµÑ‚Ñ€Ğ¸Ñ‡ĞµÑĞºĞ¸Ğµ Ñ‚Ğ¾Ñ‡ĞºĞ¸/ĞºĞ°Ğ»Ğ¸Ğ±Ñ€Ğ¾Ğ²ĞºĞ° Ğ¸Ğ»Ğ¸ Ñ€Ğ°Ğ±Ğ¾Ñ‚Ğ° ÑĞ¿ĞµÑ†Ğ¸Ğ°Ğ»Ğ¸ÑÑ‚Ğ°. "+
-        "Ğ‘ĞµĞ· Ğ½Ğ¸Ñ… Ğ°Ğ²Ñ‚Ğ¾Ğ¼Ğ°Ñ‚Ğ¸Ñ‡ĞµÑĞºĞ°Ñ ĞºĞ¾Ñ€Ñ€ĞµĞºÑ†Ğ¸Ñ ÑÑ‚Ğ¸Ñ… Ğ·Ğ°Ğ¼ĞµÑ‡Ğ°Ğ½Ğ¸Ğ¹ Ğ·Ğ°Ğ¿Ñ€ĞµÑ‰ĞµĞ½Ğ°. Ğ˜ÑÑ…Ğ¾Ğ´Ğ½Ğ¸Ğº Ğ¸ V1 ÑĞ¾Ñ…Ñ€Ğ°Ğ½ĞµĞ½Ñ‹.",
-        generation_started:false},409);
-    if(!env.TROPICANA_TECH_WORKFLOW)
-      return json({error:"free_technical_workflow_missing"},503);
-    const version=(job.revision_num||1)+1;
-    if(version>12)return json({error:"revision_limit_reached"},409);
-    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    const params=input?.photometric_parameters,cats=a.d.categories;
-    const valid=(x,lo,hi)=>typeof x==="number"&&Number.isFinite(x)&&x>=lo&&x<=hi;
-    if(!params||typeof params!=="object"||Array.isArray(params)||Object.keys(params).length!==cats.length||
-       Object.keys(params).some(k=>!cats.includes(k))||
-       (cats.includes("exposure")&&(!valid(params.exposure,-.65,.65)||Math.abs(params.exposure)<.05))||
-       (cats.includes("color")&&(!Array.isArray(params.color)||params.color.length!==3||!params.color.every(x=>valid(x,.92,1.08))||Math.max(...params.color.map(x=>Math.abs(x-1)))<.009999)))
-      return json({error:"explicit_photometric_parameters_required",message:"Ğ£ĞºĞ°Ğ¶Ğ¸Ñ‚Ğµ Ğ½ĞµĞ½ÑƒĞ»ĞµĞ²ÑƒÑ ÑĞºÑĞ¿Ğ¾ĞºĞ¾Ñ€Ñ€ĞµĞºÑ†Ğ¸Ñ Ğ² Ğ¿Ñ€ĞµĞ´ĞµĞ»Ğ°Ñ… Â±0,65 EV Ğ¸/Ğ¸Ğ»Ğ¸ ĞºĞ¾ÑÑ„Ñ„Ğ¸Ñ†Ğ¸ĞµĞ½Ñ‚Ñ‹ RGB 0,92â€“1,08."},422);
-    const parent=a.q;
-    if(measuredGeometryHold(parent))return json({error:"geometry_review_required_first",message:"Ğ¡Ğ½Ğ°Ñ‡Ğ°Ğ»Ğ° Ğ¸ÑĞ¿Ñ€Ğ°Ğ²ÑŒÑ‚Ğµ Ğ³ĞµĞ¾Ğ¼ĞµÑ‚Ñ€Ğ¸Ñ Ğ¼Ğ°ÑÑ‚ĞµÑ€Ğ°."},409);
-    const context={source_kind:parent.source_kind,source_signal_bits:parent.source_signal_bits,
-      width:parent.width,height:parent.height,geometry:parent.geometry,
-      raw_decoder:parent.raw_decoder||null,raw_camera_white_balance:parent.raw_camera_white_balance||null,
-      base_color_management:parent.base_color_management||null,
-      source_preview_sha256:parent.source_preview_sha256||null,source_preview_bytes:parent.source_preview_bytes||null,
-      display_white:parent.display_white||null};
-    const noteHash=await hash(new TextEncoder().encode(a.d.note));
-    const plan={schema:1,type:"DETERMINISTIC_TECH_REWORK",
-      parent_job_id:id,parent_master_sha256:a.d.master_sha256,
-      remarks_sha256:noteHash,categories:[...a.d.categories],
-      HDR_allowed:false,geometry_transform:"IDENTITY",
-      allowed_algorithm:"BOUNDED_GLOBAL_PHOTOMETRY",human_approval_required:true,
-      photometric_policy:"EXPLICIT_PARENT_MASTER_V2",photometric_parameters:params,
-      parent_context:context,parent_master_bytes:parent.master_bytes,original_source_sha256:job.source_sha256};
-    // The verified parent TIFF is the pixel input; retain immutable original lineage.
-    const child=await createEditorialIntakeJob(env,{id:job.owner_session_id},{
-      filename:job.filename,mime:job.mime,source_key:job.source_key,
-      source_sha256:job.source_sha256,bytes:job.source_bytes,
-      parent_job_id:id,root_job_id:job.root_job_id||id,revision_num:version,
-      inherit_access_hash:job.access_hash,correction_plan:plan
-    });
-    const link={schema:2,job_id:child.job_id,revision_num:version,
-      source_sha256:job.source_sha256,source_unchanged:true,
-      correction_type:plan.type,correction_categories:plan.categories,
-      remarks_sha256:noteHash,parent_master_sha256:a.d.master_sha256,
-      rework_decision_at:a.d.at,...(retrySelection?{retry_selection:retrySelection}:{}),created_at:new Date().toISOString()};
-    const written=await env.TROPICANA_EDITORIAL_R2.put(
-      key(id,"rework/revision.json"),JSON.stringify(link),{
-      onlyIf:new Headers({"If-None-Match":"*"}),
-      httpMetadata:{contentType:"application/json"}});
-    if(!written){
-      await env.TROPICANA_EDITORIAL_R2.delete(key(child.job_id,"job.json"));
-      const winner=await revisionLink(env,id);
-      return json({error:"revision_race_conflict",job_id:winner?.job_id||null},409);
-    }
-    let started=false,error=null;
-    try{
-      await env.TROPICANA_TECH_WORKFLOW.create({id:child.job_id,params:{job_id:child.job_id}});
-      started=true;
-    }catch(err){
-      error=String(err?.message||err).slice(0,250);
-      await env.TROPICANA_EDITORIAL_R2.put(key(child.job_id,"processing-state.json"),
-        JSON.stringify({job_id:child.job_id,status:"HOLD",
-          stage:"correction_dispatch_hold",progress:null,error,
-          message:"Ğ¢ĞµÑ…Ğ½Ğ¸Ñ‡ĞµÑĞºĞ¸Ğ¹ Ğ¿Ñ€Ğ¾Ñ†ĞµÑÑĞ¾Ñ€ Ğ½Ğµ Ğ·Ğ°Ğ¿ÑƒÑ‰ĞµĞ½. Ğ“ĞµĞ½ĞµÑ€Ğ°Ñ‚Ğ¸Ğ²Ğ½Ñ‹Ğµ ĞºÑ€ĞµĞ´Ğ¸Ñ‚Ñ‹ Ğ½Ğµ Ñ€Ğ°ÑÑ…Ğ¾Ğ´ÑƒÑÑ‚ÑÑ."}),
-        {httpMetadata:{contentType:"application/json"}});
-    }
-    return json({ok:true,job_id:child.job_id,parent_job_id:id,
-      revision_num:version,status:started?"QUEUED":"HOLD",
-      workflow_started:started,source_unchanged:true,
-      correction_type:"DETERMINISTIC_GLOBAL_PHOTOMETRY",
-      corrected_master_ready:false,generation_started:false,error},201);
-  }
-
-  if(path==="/api/editorial/job/revision"&&method==="POST"){
-    if(a.d?.decision!=="REWORK_REQUESTED"&&!a.autoHold)
-      return json({error:"rework_decision_or_auto_hold_required"},409);
-    if(a.revision)return json({error:"revision_already_created",job_id:a.revision.job_id},409);
-    let form;try{form=await request.formData()}catch{return json({error:"invalid_revision_form"},400)}
-    const file=form.get("file");
-    if(!file||typeof file.arrayBuffer!=="function"||file.size<10000||file.size>MAX_UPLOAD||
-      !["image/jpeg","image/png","image/webp"].includes(file.type))
-      return json({error:"valid_revision_image_required_max_8mb"},400);
-    const bytes=await file.arrayBuffer(),newSha=await hash(bytes);
-    if(newSha===job.source_sha256)return json({error:"revision_source_unchanged"},409);
-    const version=(job.revision_num||1)+1;
-    if(version>12)return json({error:"revision_limit_reached"},409);
-    const sourceKey="tropicana-park/editorial-revisions/"+id+"/"+crypto.randomUUID()+
-      (file.type==="image/png"?".png":file.type==="image/webp"?".webp":".jpg");
-    await env.TROPICANA_EDITORIAL_R2.put(sourceKey,bytes,{
-      httpMetadata:{contentType:file.type},customMetadata:{sha256:newSha,parent_job_id:id}
-    });
-    const child=await createEditorialIntakeJob(env,{id:job.owner_session_id},{
-      filename:file.name,mime:file.type,source_key:sourceKey,source_sha256:newSha,bytes:bytes.byteLength,
-      parent_job_id:id,root_job_id:job.root_job_id||id,revision_num:version,
-      inherit_access_hash:job.access_hash
-    });
-    const link={schema:1,job_id:child.job_id,revision_num:version,source_sha256:newSha,
-      parent_master_sha256:a.d?.master_sha256||job.correction_plan?.parent_master_sha256,
-      rework_decision_at:a.d?.at||null,
-      fallback_from_auto_hold:a.autoHold,
-      created_at:new Date().toISOString()};
-    const written=await env.TROPICANA_EDITORIAL_R2.put(key(id,"rework/revision.json"),JSON.stringify(link),{
-      onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}
-    });
-    if(!written){
-      // Only the successful conditional writer owns the new revision. The
-      // losing request has not launched Workflow, so delete its unlinked input.
-      await env.TROPICANA_EDITORIAL_R2.delete([sourceKey,key(child.job_id,"job.json")]);
-      const winner=await revisionLink(env,id);
-      return json({error:"revision_race_conflict",job_id:winner?.job_id||null},409);
-    }
-    let started=false,error=null;
-    try{
-      if(!env.TROPICANA_TECH_WORKFLOW)throw Error("technical_workflow_missing");
-      await env.TROPICANA_TECH_WORKFLOW.create({id:child.job_id,params:{job_id:child.job_id}});
-      started=true;
-    }catch(err){
-      error=String(err?.message||err).slice(0,180);
-      await env.TROPICANA_EDITORIAL_R2.put(key(child.job_id,"processing-state.json"),
-        JSON.stringify({job_id:child.job_id,status:"FAILED",stage:"workflow_dispatch_failed",
-          progress:null,error,message:"Ğ¢ĞµÑ…Ğ½Ğ¸Ñ‡ĞµÑĞºĞ°Ñ Ğ¾Ğ±Ñ€Ğ°Ğ±Ğ¾Ñ‚ĞºĞ° V"+version+" Ğ½Ğµ Ğ·Ğ°Ğ¿ÑƒÑ‰ĞµĞ½Ğ°."}),
-        {httpMetadata:{contentType:"application/json"}});
-    }
-    return json({ok:true,job_id:child.job_id,parent_job_id:id,root_job_id:job.root_job_id||id,
-      revision_num:version,source_sha256:newSha,
-      status:started?"QUEUED":"FAILED",workflow_started:started,error,generation_started:false},201);
-  }
-
-  if(path==="/api/editorial/job/rejected-preview"&&method==="GET"){
-    if(a.q||a.processing?.status!=="FAILED")return json({error:"rejected_preview_not_available"},409);
-    const obj=await env.TROPICANA_EDITORIAL_R2.get(key(id,"diagnostics/rejected-preview.jpg"));
-    if(!rejectedPreviewVerified(obj,job))return json({error:"rejected_preview_integrity_HOLD"},409);
-    return new Response(obj.body,{headers:{"content-type":"image/jpeg","cache-control":"private,no-store","x-content-type-options":"nosniff"}});
-  }
-  if(path==="/api/editorial/job/preview"&&method==="GET"){
-    if(!a.q)return json({error:"technical_preview_not_ready"},409);
-    const obj=await env.TROPICANA_EDITORIAL_R2.get(key(id,"technical/fullres-preview.jpg"));
-    if(!obj||obj.httpMetadata?.contentType!=="image/jpeg"||
-       obj.size!==a.q.preview_bytes||obj.customMetadata?.sha256!==a.q.preview_sha256||
-       !obj.checksums?.sha256||hex(obj.checksums.sha256)!==a.q.preview_sha256)
-      return json({error:"technical_preview_integrity_HOLD"},409);
-    return new Response(obj.body,{headers:{"content-type":"image/jpeg",
-      "cache-control":"private,no-store","x-content-type-options":"nosniff"}});
-  }
-  if(path==="/api/editorial/job/import-preview"&&method==="GET"){
-    if(!a.imported||!a.output)return json({error:"mg4k_import_not_ready"},409);
-    const q=a.output,o=await env.TROPICANA_EDITORIAL_R2.get(q.preview_key);
-    if(!o||o.size!==q.preview_bytes||o.httpMetadata?.contentType!=="image/jpeg"||hex(o.checksums?.sha256||new ArrayBuffer(0))!==q.preview_sha256)
-      return json({error:"editorial_import_preview_lineage_HOLD"},409);
-    return new Response(o.body,{headers:{"content-type":"image/jpeg","cache-control":"private,no-store","x-content-type-options":"nosniff","x-editorial-master-sha256":q.master_sha256}});
-  }
-  if(path==="/api/editorial/job/import-status"&&method==="GET") {
-    if(!a.imported)return json({error:"mg4k_import_not_ready"},409);
-    const m=a.imported;
-    return json({ok:true,job_id:id,project:job.project,filename:job.filename,
-      stage:"MG4K_MASTER_IMPORTED",source_sha256:job.source_sha256,
-      master_sha256:m.master_sha256,master_bytes:m.master_bytes,
-      master_bit_depth:m.master_bit_depth,locked:true,output_kind:a.output.output_kind,canvas_run_id:a.output.canvas_run_id||null,
-      locks:m.locks,mg4k_locks:m.mg4k_locks,
-      human_QA_at:m.QA.at,generation_started:false,
-      message:"Ğ¤Ğ°Ğ¹Ğ» Ğ² Ñ…Ñ€Ğ°Ğ½Ğ¸Ğ»Ğ¸Ñ‰Ğµ MG 4K. Ğ¥ÑƒĞ´Ğ¾Ğ¶ĞµÑÑ‚Ğ²ĞµĞ½Ğ½Ğ°Ñ Ğ³ĞµĞ½ĞµÑ€Ğ°Ñ†Ğ¸Ñ Ğ½Ğµ Ğ·Ğ°Ğ¿ÑƒÑĞºĞ°Ğ»Ğ°ÑÑŒ."});
-  }
-
-  if(path==="/api/editorial/job/decision"&&method==="POST") {
-    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    if(!["APPROVED","REWORK_REQUESTED"].includes(input?.decision))return json({error:"invalid_decision"},400);
-    const categories=input?.categories;
-    if(input.decision==="REWORK_REQUESTED"&&
-       (!Array.isArray(categories)||!categories.length||categories.length>DEFECT_TYPES.length||
-        new Set(categories).size!==categories.length||!categories.every(x=>DEFECT_TYPES.includes(x))||
-        typeof input.note!=="string"||input.note.trim().length<12||input.note.trim().length>2000))
-      return json({error:"structured_rework_remarks_required"},400);
-    if(input.decision==="APPROVED"&&
-      !["preview_reviewed","geometry","materials","no_hdr"].every(k=>input.checks?.[k]===true))
-      return json({error:"visual_QA_checklist_required"},400);
-    if(a.d)return json(a.d.decision===input.decision?{ok:true,idempotent:true,decision:a.d.decision}:{error:"decision_already_recorded"},a.d.decision===input.decision?200:409);
-    if(!a.q)return json({error:"technical_master_not_ready_or_failed_QA"},409);
-    if(input.master_sha256!==a.q.master_sha256)return json({error:"master_hash_mismatch"},409);
-    const geometryOverride=input.decision==="APPROVED"&&measuredGeometryHold(a.q);
-    if(geometryOverride){
-      if(input.operator_geometry_override!==true||input.preview_sha256!==a.q.preview_sha256)
-        return json({error:"geometry_correction_HOLD"},409);
-      const preview=await env.TROPICANA_EDITORIAL_R2.head(key(id,"technical/fullres-preview.jpg"));
-      if(!preview||preview.size!==a.q.preview_bytes||preview.httpMetadata?.contentType!=="image/jpeg"||
-        preview.customMetadata?.sha256!==a.q.preview_sha256||!preview.checksums?.sha256||hex(preview.checksums.sha256)!==a.q.preview_sha256)
-        return json({error:"technical_preview_integrity_HOLD"},409);
-    }
-    const d={schema:1,job_id:id,decision:input.decision,source_sha256:job.source_sha256,
-      master_sha256:a.q.master_sha256,at:new Date().toISOString(),owner_session_id:owner.session.id,
-      visual_qa_checks:input.decision==="APPROVED"?input.checks:null,
-      auto_canvas_paid_confirmed:input.decision==="APPROVED"&&input.auto_canvas_paid_confirmed===true,
-      operator_geometry_override:geometryOverride?{decision:"USER_ACCEPTED",automatic_verdict:"HOLD",reason:geometryHoldReason(a.q),preview_sha256:a.q.preview_sha256}:null,
-      categories:input.decision==="REWORK_REQUESTED"?categories:null,
-      note:input.decision==="REWORK_REQUESTED"?input.note.trim():null,
-      revision_num:job.revision_num||1,
-      frontal_review_context:a.q.final_frontal_review?{root_job_id:job.root_job_id||id,technical_version:a.q.technical_version,review:a.q.final_frontal_review}:null};
-    const result=await env.TROPICANA_EDITORIAL_R2.put(key(id,"technical/decision.json"),JSON.stringify(d),{
-      onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}
-    });
-    if(!result)return json({error:"decision_race_retry_status"},409);
-    // Only the newly recorded, explicitly authorized decision can dispatch
-    // an automatic generation. Status reads, reloads and duplicate decisions
-    // never initiate paid work. No missing canvas means no provider call.
-    if(d.auto_canvas_paid_confirmed&&canvasPlan(a.q,job)){
-      let canvas_start;
-      try{
-        const response=await dispatchCanvasFill(env,id,job,{...a,d,approved:true},{master_sha256:d.master_sha256,paid_confirmed:true});
-        canvas_start={...(await response.json()),http_status:response.status};
-      }catch(error){canvas_start={ok:false,error:"canvas_auto_dispatch_failed",http_status:503};}
-      return json({ok:true,decision:d.decision,at:d.at,job_id:id,canvas_start});
-    }
-    const output=d.decision==="APPROVED"?finalMaster(job,a.q,a.canvas):null;
-    const project_save=output?await trySaveProjectResult(env,job,output):null;
-    return json({ok:true,decision:d.decision,at:d.at,job_id:id,project_save});
-  }
-
-  if(path==="/api/editorial/job/geometry-feedback"&&method==="POST"){
-    let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    if(!FRONT_FEEDBACK.has(input?.label))return json({error:"invalid_geometry_feedback"},422);
-    const draft=await draftMaster(env,job,a);
-    if(!draft||input.master_sha256!==draft.q.master_sha256)return json({error:"draft_version_mismatch"},409);
-    const value={schema:1,source_sha256:job.source_sha256,owner_session_id:job.owner_session_id,
-      job_id:id,reviewed_job_id:draft.job.job_id,master_sha256:draft.q.master_sha256,label:input.label,at:new Date().toISOString()};
-    // Preserve each observation, even though the latest label remains available for legacy rework UI.
-    await env.TROPICANA_EDITORIAL_R2.put(key(id,"diagnostics/geometry-feedback-history/"+crypto.randomUUID()+".json"),JSON.stringify(value),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
-    await env.TROPICANA_EDITORIAL_R2.put(geometryFeedbackKey(job),JSON.stringify(value),{httpMetadata:{contentType:"application/json"}});
-    return json({ok:true,label:value.label});
-  }
-  if(path==="/api/editorial/job/draft-download"&&method==="GET"){
-    const draft=await draftMaster(env,job,a);
-    if(!draft)return json({error:"verified_draft_not_available"},409);
-    const {q}=draft;
-    const master=await env.TROPICANA_EDITORIAL_R2.get(q.master_key);
-    if(!master||master.size!==q.master_bytes||master.httpMetadata?.contentType!=="image/tiff"||
-      !master.checksums?.sha256||hex(master.checksums.sha256)!==q.master_sha256)
-      return json({error:"draft_integrity_HOLD"},409);
-    return new Response(master.body,{headers:{
-      "content-type":"image/tiff","content-length":String(master.size),
-      "content-disposition":'attachment; filename="MG4K_DRAFT_UNAPPROVED_'+draft.job.job_id+'.tif"',
-      "x-editorial-review":"DRAFT_GEOMETRY_NOT_APPROVED",
-      "cache-control":"private,no-store","x-content-type-options":"nosniff"
-    }});
-  }
-  if(path==="/api/editorial/job/download"&&method==="GET") {
-    if(!a.approved)return json({error:"human_QA_approval_required"},409);
-    const master=await env.TROPICANA_EDITORIAL_R2.get(a.q.master_key);
-    if(!master||master.size!==a.q.master_bytes)return json({error:"master_missing"},409);
-    return new Response(master.body,{headers:{
-      "content-type":"image/tiff","content-length":String(master.size),
-      "content-disposition":'attachment; filename="MG4K_TECH_MASTER_'+id+'.tif"',
-      "cache-control":"private, no-store","x-content-type-options":"nosniff"
-    }});
-  }
-
-  if(path==="/api/editorial/job/handoff"&&method==="POST") {
-    let handoffInput={};
-    if(request.body){
-      try{handoffInput=await request.json()}catch{return json({error:"invalid_handoff_json"},400)}
-    }
-    const target=String(handoffInput?.target_id||"marins-mg4k");
-    if(target!=="marins-mg4k")
-      return json({error:"receiver_not_integrated_for_16bit_TIFF",
-        requested_target:target,available_target:"marins-mg4k"},409);
-    if(!a.approved)return json({error:"human_QA_approval_required"},409);
-    const output=a.output;
-    if(!output)return json({error:"canvas_visual_review_required_before_handoff"},409);
-    // A browser-local Spatial receipt is evidence only. Registration and
-    // approval are separate immutable server records.
-    const spatialGate=spatialHandoffGate({job,tech:a.q,decision:a.d,output,
-      candidate:a.spatialCandidate,candidateRecordSha:a.spatialCandidateSha,approval:a.spatialApproval});
-    if(!spatialGate.allowed)return json({
-      error:spatialGate.code,spatial_handoff_required:spatialGate.required,
-      message:"Spatial-ĞºĞ°Ğ½Ğ´Ğ¸Ğ´Ğ°Ñ‚ Ñ‚Ñ€ĞµĞ±ÑƒĞµÑ‚ Ğ¾Ñ‚Ğ´ĞµĞ»ÑŒĞ½Ğ¾Ğ³Ğ¾ ÑĞµÑ€Ğ²ĞµÑ€Ğ½Ğ¾Ğ³Ğ¾ source-bound ÑƒÑ‚Ğ²ĞµÑ€Ğ¶Ğ´ĞµĞ½Ğ¸Ñ."
-    },409);
-    const saved=await trySaveProjectResult(env,job,output);
-    if(!saved.ok)return json({error:saved.error},409);
-    const transfer=await importIntoMg4k(env,job,output);
-    if(transfer.error)return json({error:transfer.error},transfer.code);
-    const manifest={
-      schema:2,type:"MG4K_TECHNICAL_HANDOFF",job_id:id,project:job.project,
-      source_key:job.source_key,source_sha256:job.source_sha256,
-      master_key:output.master_key,master_sha256:output.master_sha256,
-      master_bytes:output.master_bytes,master_bit_depth:16,output_kind:output.output_kind,project_result_key:saved.key,
-      parent_master_sha256:output.parent_master_sha256||null,canvas_run_id:output.canvas_run_id||null,
-      QA:{decision:"APPROVED",at:a.d.at,source_sha256:a.d.source_sha256,master_sha256:a.d.master_sha256},
-      locks:LOCKS,mg4k_locks:{camera:"hard",composition:"hard",geometry:"hard",architecture:"hard",facade_details:"hard",textures:"hard",text_signage:"hard",interior:"hard",furniture:"hard"},
-      mg4k_master_key:transfer.dest,mg4k_master_bytes:transfer.size,
-      spatial_approval:spatialGate.required?{
-        schema:spatialGate.approval.schema,candidate_sha256:spatialGate.approval.candidateSha,
-        approved_at:spatialGate.approval.approvedAt,
-        scene_sha256:spatialGate.approval.sceneSha,pose_receipt_sha256:spatialGate.approval.poseReceiptSha,
-        protection_mask_sha256:spatialGate.approval.protectionMaskSha,
-        protection_receipt_sha256:spatialGate.approval.protectionReceiptSha,
-        uncertainty_sha256:spatialGate.approval.uncertaintySha,
-        unknown_pixels:spatialGate.approval.unknownPixels,
-        unknown_pixels_policy:spatialGate.approval.unknownPixelsPolicy,
-        hidden_geometry_verified:false
-      }:null,
-      generation_authorized:false,stage:"MG4K_MASTER_IMPORTED"
-    };
-    const result=await env.TROPICANA_EDITORIAL_R2.put(key(id,output.handoff_record),JSON.stringify(manifest),{
-      onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}
-    });
-    // Stages an immutable manifest; does not create or launch an expensive MG4K job.
-    if(!result) {
-      const old=await env.TROPICANA_EDITORIAL_R2.get(key(id,output.handoff_record));
-      if(!old)return json({error:"handoff_conflict"},409);
-      const existing=await old.json();
-      if(existing.master_sha256!==manifest.master_sha256)return json({error:"handoff_hash_conflict"},409);
-    }
-    return json({ok:true,job_id:id,stage:"MG4K_MASTER_IMPORTED",
-      project_result_key:saved.key,mg4k_import_url:"/?editorial_import="+encodeURIComponent(id),
-      message:"Ğ£Ñ‚Ğ²ĞµÑ€Ğ¶Ğ´Ñ‘Ğ½Ğ½Ñ‹Ğ¹ TIFF Ğ¿ĞµÑ€ĞµĞ½ĞµÑÑ‘Ğ½ Ğ² Ñ…Ñ€Ğ°Ğ½Ğ¸Ğ»Ğ¸Ñ‰Ğµ MG 4K; Ñ…ÑƒĞ´Ğ¾Ğ¶ĞµÑÑ‚Ğ²ĞµĞ½Ğ½Ğ°Ñ Ğ³ĞµĞ½ĞµÑ€Ğ°Ñ†Ğ¸Ñ Ğ½Ğµ Ğ·Ğ°Ğ¿ÑƒÑĞºĞ°Ğ»Ğ°ÑÑŒ.",
-      generation_started:false});
-  }
-  return json({error:"job_api_not_found"},404);
-}
+YªçŠx-®éÜj×¢ëiºÚ+Š§j[h‘éÜ¢éíãÎüá:-jZ.¶›­–)Ş³V–×÷'B·&VEFV6†æ–6Ä6æF–FFRÆF–væ÷7F–57FGW7Òg&öÒ"âöVF—F÷&–ÅöF–væ÷7F–5÷&÷Fö6öÂæ§2#°¦–×÷'B·7F–Ä†æFöfdvFWÒg&öÒ"â÷7F–Åö†æFöfeövFRæÖ§2#°¦–×÷'B·fÆ–FFU7F–Ä'F–f7D†VG2ÇfÆ–FFU7F–Å&V6V—E6VÖçF–72ÇfÆ–FFTæF—fU&÷FV7F–öäÖ6µ7G&VÒÇfÆ–FFTæF—fUVæ6W'F–çG”Ö6µ7G&VÒÇfÆ–FFU÷6UVæ¶æ÷väÖ6µ7G&VÒÆ'V–ÆE7F–Ä6æF–FFRÆ'V–ÆE7F–Ä&÷fÇÒg&öÒ"â÷7F–Åö6æF–FFU÷G&ç67F–öâæÖ§2#°¦–×÷'Bµ5D”ÅõUÄôEõôÄ”5’Å5D”ÅõUÄôEõEDÅôÕ2Å5D”ÅõUÄôEô%D”d5E2ÇfÆ–FFU7F–ÅWÆöD–çFVçE&WVW7BÆ'V–ÆE7F–ÅWÆöD–çFVçBÇ7F–ÅWÆöDFW67&—F÷"Æ6öç7FçEF–ÖT†W„WVÇÒg&öÒ"â÷7F–Åö'F–f7E÷WÆöBæÖ§2#°¦–×÷'B¶vVöÖWG'”W‡W&–Væ6U7FGW2ÆvVöÖWG'”W‡W&–Væ6U&Wf–WrÇ&V6÷&DvVöÖWG'”W‡W&–Væ6TfVVF&6²Æ66WDvVöÖWG'”6æF–FFRÇ&VD6æF–FFU&Wf–WwÒg&öÒ"âöVF—F÷&–ÅövVöÖWG'•öW‡W&–Væ6Ræ§2#°¦–×÷'B¶gVÆÄW‡FVçE&öögÒg&öÒ"âöVF—F÷&–ÅögVÆÅöW‡FVçE÷&ööbæ§2#°¢òòW"×WÆöBVF—F÷&–Â†÷Fò&V6÷&G2â†—7F÷&–6ÂE43“ƒ‚õc’õc'F–f7G2&RæWfW"×WFFVBà¦–×÷'B¶6çf5ÆâÇ&VD6çf57FFRÆ6çf4÷WGWEfW&–f–VBÆ6çf4vVöÖWG'”6öç6VçEfÆ–GÒg&öÒ"âöVF—F÷&–Åö6çf5öf–ÆÂæ§2#°¦–×÷'B¶æÇ—¦U66VæRÇ66VæUVæF–ærÇ66VæTf÷%7FGW7Òg&öÒ"âöVF—F÷&–Å÷66VæUö–çFVÆÆ–vVæ6Ræ§2#°¦6öç7B$ôõBÒ'G&÷–6æ×&²öVF—F÷&–ÂÖ¦ö'2ò#°¦6öç7B–Dô²Ò–BÓâõå³Ó–Öe×³‡ÒÕ³Ó–Öe×³GÒÕ³Ó–Öe×³GÒÕ³Ó–Öe×³GÒÕ³Ó–Öe×³'ÒBö’çFW7B…7G&–ær†–GÇÂ""’“°¦6öç7B§6öâÒ‡‚Ç7FGW3Ó#’Óâ&W7öç6Ræ§6öâ‡‚Ç·7FGW2Æ†VFW'3§²&66†RÖ6öçG&öÂ#¢'&—fFRÂæò×7F÷&R"Â'‚Ö6öçFVçB×G—RÖ÷F–öç2#¢&æ÷6æ–fb'×Ò“°¦6öç7B¶W’Ò†–BÆæÖR’Óâ$ôõB¶–B²"ò"¶æÖS°¦6öç7B4„Òõå³Ó–Öe×³cGÒBó°¦6öç7BDTdT5EõE•U3Ôö&¦V7Bæg&VW¦R…²&vVöÖWG'’"Â&W‡÷7W&R"Â&6öÆ÷""Â&FWF–Â"Â&ÖFW&–Ç2"Â&÷F†W"%Ò“°¦6öç7BÔ…õUÄôCÓ‚£#B£#C° ¦6öç7BÄô4µ2Òö&¦V7Bæg&VW¦R‡¶vVöÖWG'“¢$„$B"ÇW'7V7F—fS¢$„$B"Æ6ö×÷6—F–öã¢$„$B"Æ&6†—FV7GW&S¢$„$B"ÆÖFW&–Ç3¢$„$B"Æ–FVçF—G“¢$„$B"Ç6÷W&6S¢$”ÔÕUD$ÄR"Æ†G#¢%$ô„”$•DTB"ÆvVæW&F–öã¢$…TÔåõôd•%5B'Ò“°¦6öç7B†6‚Ò7–æ2'—FW2Óâ²ââææWrV–çC„'&’†v—B7'—Fòç7V'FÆRæF–vW7B‚%4„Ó#Sb"Æ'—FW2’•ÒæÖ‡cÓçbçFõ7G&–ærƒb’çE7F'Bƒ"Â#"’’æ¦ö–â‚""“°¦6öç7B6†'—FW3Ö†WƒÓåV–çC„'&’æg&öÒ…7G&–ær††W‚’æÖF6‚‚òç³'Òör—ÇÅµÒÆƒÓç'6T–çB†‚Ãb’’æ'VffW#°¦6öç7B†WƒÖ'—FW3Óå²ââææWrV–çC„'&’†'—FW2•ÒæÖ‡cÓçbçFõ7G&–ærƒb’çE7F'Bƒ"Â#"’’æ¦ö–â‚""“°¦6öç7B&æFöÔ†WƒÖÆVæwFƒÓç¶6öç7B'—FW3ÖæWrV–çC„'&’†ÆVæwF‚“¶7'—FòævWE&æFöÕfÇVW2†'—FW2“·&WGW&â†W‚†'—FW2æ'VffW"—Ó°  ¦W‡÷'B7–æ2gVæ7F–öâ7&VFTVF—F÷&–Ä–çF¶T¦ö"†VçbÇ6W76–öâÇ¶f–ÆVæÖRÆÖ–ÖRÇ6÷W&6Uö¶W’Ç6÷W&6U÷6†#SbÆ'—FW2À¢&VçEö¦ö%ö–CÖçVÆÂÇ&ö÷Eö¦ö%ö–CÖçVÆÂÇ&Wf—6–öåöçVÓÓÆ–æ†W&—Eö66W75ö†6ƒÖçVÆÂÀ¢6÷'&V7F–öå÷ÆãÖçVÆÂÆvVöÖWG'•÷&WG'•÷&VfW&Væ6U÷6†#ScÖçVÆÂÆ66WFVE÷&Wf–Wuö6öçFW‡CÖçVÆÇÒ’°¢6öç7B–CÖ7'—Fòç&æFöÕUT”B‚“°¢6öç7BFö¶VãÖ7'—Fòç&æFöÕUT”B‚’ç&WÆ6TÆÂ‚"Ò"Â""’¶7'—Fòç&æFöÕUT”B‚’ç&WÆ6TÆÂ‚"Ò"Â""“°¢6öç7B7F×ÖæWrFFR‚’çFô•4õ7G&–ær‚“°¢6öç7B&V6÷&C×°¢66†VÖ£Æ¦ö%ö–C¦–BÆ÷væW%÷6W76–öåö–C§6W76–öâæ–BÀ¢66W75ö†6ƒ¦–æ†W&—Eö66W75ö†6‡ÇÆv—B†6‚†æWrFW‡DVæ6öFW"‚’æVæ6öFR‡Fö¶Vâ’’À¢&VçEö¦ö%ö–BÇ&ö÷Eö¦ö%ö–BÇ&Wf—6–öåöçVÒÆ6÷'&V7F–öå÷ÆâÆvVöÖWG'•÷&WG'•÷&VfW&Væ6U÷6†#SbÆ66WFVE÷&Wf–Wuö6öçFW‡BÀ¢&ö¦V7C¢'G&÷–6æ×&²"Æf–ÆVæÖS¥7G&–ær†f–ÆVæÖWÇÂ&–ÖvR"’ç6Æ–6RƒÃ#‚’À¢Ö–ÖRÇ6÷W&6Uö¶W’Ç6÷W&6U÷6†#SbÇ6÷W&6Uö'—FW3¦'—FW2Æ7&VFVEöC§7F×À¢7FGW3§&VçEö¦ö%ö–Cò%TUTTB#¢$t•D”äuõDT4…õ$ô4U54”är"Ç7FvS§&VçEö¦ö%ö–Cò'&Wf—6–öå÷VWVVB#¢'6÷W&6U÷7F÷&VB"Ç&öw&W73§&VçEö¦ö%ö–Có¦çVÆÂÀ¢ÖW76vS¢-
+M²í]İÒâ
+-]]İ}]­òíí-­]İR}ı=]İâ"À¢Æö6·3¤Äô4µ2ÆWFõövVæW&F–öã¦fÇ6RÇFV6†æ–6ÅöÖ7FW%÷&VG“¦fÇ6P¢Ó°¢v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB†¶W’†–BÂ&¦ö"æ§6öâ"’Ä¥4ôâç7G&–æv–g’‡&V6÷&B’Ç¶‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'×Ò“°¢&WGW&â²ââç&V6÷&BÆ¦ö%÷Fö¶Vã¦–æ†W&—Eö66W75ö†6ƒöçVÆÃ§Fö¶VçÓ°§Ğ ¦7–æ2gVæ7F–öâ÷væVB‡&WVW7BÆVçbÇW&ÂÆWF†÷&—¦U6W76–öâÆ–B’°¢–b‚–Dô²†–B’—&WGW&âçVÆÃ°¢6öç7Bö&£Öv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¶W’†–BÂ&¦ö"æ§6öâ"’“°¢–b‚ö&¢—&WGW&âçVÆÃ°¢6öç7B¦ö#Öv—Bö&¢æ§6öâ‚“°¢–b†¦ö"æ¦ö%ö–BÓÖ–B—&WGW&âçVÆÃ°¢6öç7B6W76–öãÖv—BWF†÷&—¦U6W76–öâ‡&WVW7BÇW&ÂÆVçb“°¢6öç7B6ÖU6W76–öãÒ6W76–öâbf¦ö"æ÷væW%÷6W76–öåö–CÓÓ×6W76–öâæ–C°¢6öç7B&V&W#Õ7G&–ær‡&WVW7Bæ†VFW'2ævWB‚'‚ÖVF—F÷&–ÂÖ¦ö"×Fö¶Vâ"—ÇÂ""“°¢6öç7BFö¶Väô³Òõå¶ÖcÓ•×³cGÒBòçFW7B†&V&W"’bb¦ö"æ66W75ö†6‚b`¢†v—B†6‚†æWrFW‡DVæ6öFW"‚’æVæ6öFR†&V&W"’’“ÓÓÖ¦ö"æ66W75ö†6ƒ°¢–b‚6ÖU6W76–öâbbFö¶Väô²—&WGW&âçVÆÃ°¢&WGW&â¶¦ö"Ç6W76–öã§6W76–öâbg6ÖU6W76–öã÷6W76–öã§¶–C¦¦ö"æ÷væW%÷6W76–öåö–GÒÆWF…öÖöFS§6ÖU6W76–öãò%4U54”ôâ#¢$¤ô%õDô´Tâ'Ó°§Ğ ¢òòöæÇ’G'W7FVBFV6†æ–6Â&ö6W76÷"v—F‚#"w&—FR66W726âV&Æ—6‚Wf–FVæ6Rà¢òòWÆöF–ær¥TrFöW2æ÷BÖçVf7GW&RbÖ&—B$rÖFW&—fVBFV6†æ–6ÂÖ7FW"à ¦gVæ7F–öâ&÷fVDvVöÖWG'•7FæF&B†—°¢6öç7BcÖòæwV–FUöf—BÇÖòæwV–FUö÷WGWE÷ÆÖòævVöÖWG'•ö66WFæ6S°¢–b‚gÇÂÇÆòçöÆ–7’ÓÒ$tTóõd•5TÅõ5DäD$Eõc'ÇÆç7FGW2ÓÒ%52'ÇÆæFV6—6–öâÓÒ$UDõô44UDTB"—&WGW&âfÇ6S°¢6öç7BÆSÒ†âÆÒ“ÓäçVÖ&W"æ—4f–æ—FR†â’bfããÓbfãÃÖÓ°¢6öç7BÖWG&–73Ò‡bÆÒÇÇ‚“ÓâbbfÆR‡bæÖVF–åöFVrÆÒ’bfÆR‡bç“öFVrÇ’bfÆR‡bæÖ…öFVrÇ‚“°¢6öç7B–G3Öbç&–Ö'•÷—#òæ–G7ÇÅµÒÇ&÷w3×æÖV7W&VÖVçG7ÇÅµÒÇ7W÷'CÖbæ–æFWVæFVçE÷7W÷'Eö–G7ÇÅµÓ°¢–b‚'&’æ—4'&’†–G2—ÇÂ'&’æ—4'&’‡&÷w2—ÇÂ'&’æ—4'&’‡7W÷'B—ÇÆ–G2æÆVæwF‚ÓÓ'ÇÆæWr6WB†–G2’ç6—¦RÓÓ"—&WGW&âfÇ6S°¢6öç7B7F—fS×&÷w2æf–ÇFW"‡#Óç"çfW'F–6Å÷ÓÓ×G'VR’ÆÖV7W&VCÖ7F—fRæf–ÇFW"‡#Óç"ç&VFWFV7FVCÓÓ×G'VR“°¢6öç7B7G&öæsÖ7F—fRæf–ÇFW"‡#Óç"æ6Æ76–f–6F–öãÓÓÒ$4õ%$ô$õ$DTEõdU%D”4Åô4äD”DDR"’Ç6Ó×7G&öæræf–ÇFW"‡#Óç"ç&VFWFV7FVCÓÓ×G'VR“°¢6öç7B'”–CÖæWrÖ†ÖV7W&VBæÖ‡#Óå·"æ–BÇ%Ò’’Ç&ö¦V7FVCÖæWrÖ‚†bç&ö¦V7FVEöwV–FW7ÇÅµÒ’æÖ‡#Óå·"æ–BÇ%Ò’“°¢6öç7BƒÖbæ†÷&—¦öçÇÇ·ÒÆ‡×æ†÷&—¦öçÇÇ·ÒÆ–æCÖ‡æ–æFWVæFVçEö÷WGWGÇÇ·Ó°¢6öç7B&Vf÷&S×æÆÅö&Vf÷&RÆgFW#×æÆÅögFW"ÆWƒ×æW†6ÇVFVEö–G7ÇÅµÒÆfWƒÖbç6÷W&6UöævÆUöf–ÇFW#òæW†6ÇVFVEö–G7ÇÅµÓ°¢6öç7BvV³ÖÖV7W&VBæf–ÇFW"‡#ÓäçVÖ&W"æ—4f–æ—FR‡"ç&W6–GVÅöFVr’bg"ç&W6–GVÅöFVsããSR“°¢6öç7BF–væ÷7F–4ö³×vV²æÆVæwFƒãbfÖWG&–72†gFW"ÂãCRÃãcRÃ"ã#R’b`¢vV²æWfW'’‡#Óç"æ6Æ76–f–6F–öãÓÓÒ%Tä4Ä54”d”TB"bfÆR‡"ç&W6–GVÅöFVrÃ"ã#R’bdçVÖ&W"æ—4f–æ—FR‡"æ&Vf÷&UöFVr’b`¢ÆR‡"ç&W6–GVÅöFVrÇ"æ&Vf÷&UöFVr’bfÆR‡&ö¦V7FVBævWB‡"æ–B“òç&W6–GVÅöFVrÃ"ã#R’b`¢ÖF‚æ'2‡"ç&W6–GVÅöFVr×&ö¦V7FVBævWB‡"æ–B’ç&W6–GVÅöFVr“ÃÒãb’b`¢vV²æÆVæwFƒÃÒãR¦ÖV7W&VBæÆVæwF‚bdÖF‚æ'2„ÖF‚æÖ‚‚ââçvV²æÖ‡#Óç"ç&W6–GVÅöFVr’’ÖgFW"æÖ…öFVr“ÃRÓbb`¢bç&–Ö'•÷¦W&õöÆö6³òç7FGW3ÓÓÒ%52#°¢&WGW&âbæf—Eö&6—3ÓÓÒ$4õ%$ô$õ$DTB"bf–G2æWfW'’†“Óæ'”–BævWB†’“òæ6Æ76–f–6F–öãÓÓÒ$4õ%$ô$õ$DTEõdU%D”4Åô4äD”DDR"bfÆR†'”–BævWB†’“òç&W6–GVÅöFVrÂãCR’bfÆR‡&ö¦V7FVBævWB†’“òç&W6–GVÅöFVrÂãR’’b`¢æWr6WB‡7W÷'Bæf–ÇFW"†“Óâ–G2æ–æ6ÇVFW2†’’’’ç6—¦SãÓbbfÖWG&–72†bæ–æFWVæFVçE÷7W÷'EöÖWG&–72ÂãCRÃã#RÃãSR’bfÖWG&–72†bæ6÷'&ö&÷&FVE÷&ö¦V7FVEöÖWG&–72ÂãCRÃã#RÃãSR’b`¢7F—fRæÆVæwFƒãÓ‚bg6ÒæÆVæwFƒãÓ‚bfÖV7W&VBæÆVæwFƒãÒãsR¦7F—fRæÆVæwF‚bg6ÒæÆVæwFƒãÒãsR§7G&öæræÆVæwF‚bfæWr6WB‡6ÒæÖ‡#Óç"æ&æB’’ç6—¦SãÓ"b`¢†ÖWG&–72†gFW"ÂãCRÃã#RÃãSR—ÇÆF–væ÷7F–4ö²’bfÖWG&–72‡æ6÷'&ö&÷&FVEögFW"ÂãCRÃã#RÃãSR’bdçVÖ&W"æ—4f–æ—FR†&Vf÷&SòæÖVF–åöFVr’bf&Vf÷&RæÖVF–åöFVsãbfgFW"æÖVF–åöFVsÃÒã#¦&Vf÷&RæÖVF–åöFVrb`¢‚ç7FGW3ÓÓÒ$u$TU2"bfÆR„ÖF‚æ'2†‚ç&ö¦V7FVEöÆ–æSòçF–ÇEöFVr’ÂãCR’b`¢‚†‡ç7FGW3ÓÓÒ%52"bfÆR„ÖF‚æ'2†‡æ÷WGWEöÆ–æSòçF–ÇEöFVr’ÂãCR’bfÆR†‡ç&W6–GVÅ÷—F6…öFVrÃãR’—ÇÀ¢†‡ç7FGW3ÓÓÒ$„ôÄB"bf–æBç7FGW3ÓÓÒ%TådU$”d”TB"bf–æBç&V6öãÓÓÒ$ÔD4„TEôdÔ”Å•ô”å5Tdd”4”TåB"’’b`¢'&’æ—4'&’†W‚’bd'&’æ—4'&’†fW‚’bd¥4ôâç7G&–æv–g’…²ââææWr6WB†W‚•Òç6÷'B‚’“ÓÓÔ¥4ôâç7G&–æv–g’…²ââææWr6WB†fW‚•Òç6÷'B‚’’b`¢–G2ç6öÖR†“ÓæW‚æ–æ6ÇVFW2†’’’bfæWr6WB‡&÷w2æÖ‡#Óç"æ–B’’ç6—¦SÓÓ×&÷w2æÆVæwFƒ°§Ğ ¦7–æ2gVæ7F–öâfW&–f–VEFV6‚†VçbÆ¦ö"’°¢6öç7B&ööcÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¶W’†¦ö"æ¦ö%ö–BÂ'FV6†æ–6Â÷æ§6öâ"’“°¢–b‚&ööb—&WGW&âçVÆÃ°¢ÆWB·G'—·Öv—B&ööbæ§6öâ‚—Ö6F6‡·&WGW&âçVÆÇĞ¢6öç7B6÷W&6T¶–æCÕ7G&–ær‡òç6÷W&6Uö¶–æGÇÂ%$5DU""“°¢6öç7BW‡V7FVCÖ¶W’†¦ö"æ¦ö%ö–BÂ'FV6†æ–6ÂöÖ7FW#bçF–b"“°¢6öç7BvVöÓÖ¦ö"æ6÷'&V7F–öå÷ÆãòçG—SÓÓÒ$tTôÔUE%•ôd4DUõTEõc#°¢6öç7B&VçE†÷FóÖ¦ö"æ6÷'&V7F–öå÷Æãòç†÷FöÖWG&–5÷öÆ–7“ÓÓÒ$U…Ä”4•Eõ$TåEôÔ5DU%õc"#°¢6öç7B&VçE7F–Ã×&VçE†÷Fòbf¦ö"æ6÷'&V7F–öå÷Æâç&VçEö6öçFW‡CòævVöÖWG'’ÓÒ$”DTåD•E•ôäõô4õ%$T5D”ôâ#°¢6öç7Bó×æWFõö÷F–75ö6÷'&V7F–öâÆs×æWFõövVöÖWG'•ö6÷'&V7F–öã°¢6öç7B×æWFõ÷fW'F–6Å÷W'7V7F—fUö6÷'&V7F–öâÇƒ×æWFõ÷†÷FöÖWG&–5ö6÷'&V7F–öã°¢6öç7B÷F–74F—7F÷'F–öãÖóòæF—7F÷'F–öâÂ÷F–744Öóòæ6‡&öÖF–5ö&W'&F–öâÂ÷F–75f–væWGFSÖóòçf–væWGF–æs°¢6öç7BWFô÷F–73Ò¦ö"æ6÷'&V7F–öå÷Æâbf÷F–74F—7F÷'F–öãòç7FGW3ÓÓÒ$Ä”TB#°¢6öç7BWFõ&öÆÃÒ¦ö"æ6÷'&V7F–öå÷Æâbfsòç7FGW3ÓÓÒ$Ä”TB#°¢6öç7BWFõW'7V7F—fSÒ¦ö"æ6÷'&V7F–öå÷Æâbfòç7FGW3ÓÓÒ$Ä”TB#°¢6öç7BWFõ7F–ÃÖWFô÷F–77ÇÆWFõ&öÆÇÇÆWFõW'7V7F—fS°¢6öç7B&F–ÃÖ÷F–74F—7F÷'F–öãòç&W6–GVÅ÷&F–Åö6÷'&V7F–öã°¢6öç7B&F–Å&ööcÖ÷F–74F—7F÷'F–öãòæ6÷'&V7F–öåö&6—3ÓÓÒ$ÔT5U$TEõÅTÔ%ôÄ”äU2"b`¢&F–ÃòçöÆ–7“ÓÓÒ%ÅTÔ%ôÄ”äUôuT$Eõc"bg&F–Ãòç7FGW3ÓÓÒ$Ä”TB"bg&F–ÃòævVöÖWG'•÷G&ç6f÷&ÓÓÓÒ%$D”ÅõÅTÔ%ôÄ”äUô4õ%$T5D”ôâ"b`¢&F–Ãòæ&Vf÷&Sòç7FGW3ÓÓÒ%$U4”ETÅô5U%dEU$UôDUDT5DTB"bg&F–ÃòægFW#òç7FGW3ÓÓÒ%5E$”t…Eõt•D„”åôÔT5U$TEõDôÄU$ä4R"b`¢çVÖ&W"æ—4f–æ—FR‡&F–Ãòæ&Vf÷&SòæÖVF–åöFWf–F–öåög&7F–öâ’bdçVÖ&W"æ—4f–æ—FR‡&F–ÃòægFW#òæÖVF–åöFWf–F–öåög&7F–öâ’b`¢&F–ÂægFW"æÖVF–åöFWf–F–öåög&7F–öãÇ&F–Âæ&Vf÷&RæÖVF–åöFWf–F–öåög&7F–öâ¢ãsRb`¢&F–Âæ&Vf÷&RçfÆ–FF–öå÷7W÷'CãÒãcRbg&F–Âæ&Vf÷&RçfÆ–FF–öåö–×&÷fVÖVçCãÒã3bg&F–Âä„E%öÆ–VCÓÓÖfÇ6Rbg&F–ÂævVæW&F—fU÷&ö6W76–æsÓÓÖfÇ6S°¢6öç7B÷F–757FvS×3Óç2be²$Ä”TB"Â$äõô4„ätUôäTTDTB"Â$„ôÄB%Òæ–æ6ÇVFW2…7G&–ær‡2ç7FGW7ÇÂ""’’b`¢2ä„E%öÆ–VCÓÓÖfÇ6Rbg2ævVæW&F—fU÷&ö6W76–æsÓÓÖfÇ6S°¢6öç7B÷F–75×3Óç3òç7FGW3ÓÓÒ$Ä”TB#ò%52#§3òç7FGW3ÓÓÒ$äõô4„ätUôäTTDTB#ò$äõô4„ätUôäTTDTB#¢$„ôÄB#°¢–b‡æ¦ö%ö–BÓÖ¦ö"æ¦ö%ö–GÇÇç6÷W&6U÷6†#SbÓÖ¦ö"ç6÷W&6U÷6†#SgÇÀ¢çFV6†æ–6Å÷7FGW2ÓÒ%DT4„ä”4Åõõ52'ÇÇä„E%öÆ–VBÓÖfÇ6WÇÀ¢çf—'GVÅöW‡÷7W&W2ÓÖfÇ6WÇÇæÆö6Åô„E"ÓÖfÇ6WÇÀ¢çö6†V6·3òä„E%ô%4TåBÓÒ%52'ÇÀ¢çö6†V6·3òå4õU$4Uõ4„#SbÓÒ%52'ÇÀ¢²%$5DU""Â$4ÔU$õ$r%Òæ–æ6ÇVFW2‡6÷W&6T¶–æB—ÇÀ¢‡6÷W&6T¶–æCÓÓÒ$4ÔU$õ$r"bb€¢ç&uöFV6öFW"ÓÒ'&w’Óã#‚ãôÆ–%&r'ÇÀ¢çö6†V6·3òå$uô4ÔU$õt%ôÄ”TBÓÒ%52'ÇÀ¢'&’æ—4'&’‡ç&uö6ÖW&÷v†—FUö&Ææ6R—ÇÇç&uö6ÖW&÷v†—FUö&Ææ6RæÆVæwFƒÃ7ÇÀ¢æ&6Uö6öÆ÷%öÖævVÖVçCòç7FGW2ÓÒ$4ÔU$õt%ôÄ”TB'ÇÀ¢4„çFW7B…7G&–ær‡ç6÷W&6U÷&Wf–Wu÷6†#SgÇÂ""’—ÇÀ¢çVÖ&W"æ—4–çFVvW"‡ç6÷W&6U÷&Wf–Wuö'—FW2—ÇÇç6÷W&6U÷&Wf–Wuö'—FW3Ã ¢’—ÇÀ¢†vVöÓğ¢‡çö6†V6·3òätTôÔUE%•õE$å4dõ$ÕôUd”DTä4TBÓÒ%52'ÇÀ¢çö6†V6·3òätTôÔUE%•õTä4„ätTBÓÒ$äõEôÄ”4$ÄR"“ ¢†WFõ7F–ÇÇÇ&VçE7F–Â“ğ¢‡çö6†V6·3òätTôÔUE%•õE$å4dõ$ÕôUd”DTä4TBÓÒ%52'ÇÀ¢çö6†V6·3òätTôÔUE%•õTä4„ätTBÓÒ$äõEôÄ”4$ÄR"“ ¢çö6†V6·3òätTôÔUE%•õTä4„ätTBÓÒ%52"—ÇÀ¢‚¦ö"æ6÷'&V7F–öå÷ÆâbgçFV6†æ–6Å÷fW'6–öâÓÒ$UDõõDT4…ôÔ5DU%õc""—ÇÀ¢‚¦ö"æ6÷'&V7F–öå÷Æâbb‚÷ÇÂwÇÂÇÂ‚’—ÇÀ¢‚¦ö"æ6÷'&V7F–öå÷Æâbb€¢óòæVæv–æRÓÒ$UDõõ$ôd”ÄTEôõD”55õc"'ÇÆóòä„E%öÆ–VBÓÖfÇ6WÇÀ¢óòævVæW&F—fU÷&ö6W76–ærÓÖfÇ6WÇÀ¢÷F–757FvR†÷F–74F—7F÷'F–öâ—ÇÂ÷F–757FvR†÷F–744—ÇÂ÷F–757FvR†÷F–75f–væWGFR—ÇÀ¢çö6†V6·3òäUDõôÄTå5ôD•5Dõ%D”ôåô4õ%$T5DTBÓÖ÷F–75†÷F–74F—7F÷'F–öâ—ÇÀ¢çö6†V6·3òäUDõô4ô4õ%$T5DTBÓÖ÷F–75†÷F–744—ÇÀ¢çö6†V6·3òäUDõõd”täUED”äuô4õ%$T5DTBÓÖ÷F–75†÷F–75f–væWGFR—ÇÀ¢çö6†V6·3òäUDõôõD”55ô4õ%$T5DTBÓÖ÷F–75†÷F–74F—7F÷'F–öâ—ÇÀ¢çö6†V6·3òäUDõôõD”55õ$ôd”ÄUõdU$”d”TBÓÒ†óòç&öf–ÆU÷fW&–f–VCÓÓ×G'VSò%52#¢$„ôÄB"—ÇÀ¢†÷F–74F—7F÷'F–öãòæ6÷'&V7F–öåö&6—3ÓÓÒ$ÔT5U$TEõÅTÔ%ôÄ”äU2"bb&F–Å&ööb—ÇÀ¢‚…²$Ä”TB"Â$äõô4„ätUôäTTDTB%Òæ–æ6ÇVFW2†÷F–74F—7F÷'F–öãòç7FGW2’bb&F–Å&öögÇÀ¢²$Ä”TB"Â$äõô4„ätUôäTTDTB%Òæ–æ6ÇVFW2†÷F–744òç7FGW2—ÇÀ¢²$Ä”TB"Â$äõô4„ätUôäTTDTB%Òæ–æ6ÇVFW2†÷F–75f–væWGFSòç7FGW2’’bfóòç&öf–ÆU÷fW&–f–VBÓ×G'VR—ÇÀ¢†÷F–74F—7F÷'F–öãòç7FGW3ÓÓÒ$Ä”TB"bb€¢çVÖ&W"æ—4f–æ—FR†÷F–74F—7F÷'F–öãòæ7&÷ö&Vög&7F–öâ—ÇÀ¢÷F–74F—7F÷'F–öâæ7&÷ö&Vög&7F–öãÃÇÆ÷F–74F—7F÷'F–öâæ7&÷ö&Vög&7F–öãâã# ¢’—ÇÀ¢†÷F–744òç7FGW3ÓÓÒ$Ä”TB"bb€¢çVÖ&W"æ—4f–æ—FR†÷F–744òç6†–gE÷“““•÷‚—ÇÀ¢çVÖ&W"æ—4f–æ—FR†÷F–744òæ–çfÆ–Eö6ö÷&F–æFUög&7F–öâ—ÇÀ¢÷F–744æ–çfÆ–Eö6ö÷&F–æFUög&7F–öãâã ¢’—ÇÀ¢†÷F–75f–væWGFSòç7FGW3ÓÓÒ$Ä”TB"bb€¢çVÖ&W"æ—4f–æ—FR†÷F–75f–væWGFSòæv–å÷““’—ÇÀ¢÷F–75f–væWGFRæv–å÷“““ããSWÇÀ¢çVÖ&W"æ—4f–æ—FR†÷F–75f–væWGFSòæ6Æ—VE÷—†VÅög&7F–öâ—ÇÀ¢÷F–75f–væWGFRæ6Æ—VE÷—†VÅög&7F–öãâã`¢’¢’—ÇÀ¢†WFõ&öÆÂbb€¢çö6†V6·3òäUDõôtTôÔUE%•ô4õ%$T5DTBÓÒ%52'ÇÀ¢sòæVæv–æRÓÒ$UDõô4ÔU$õ$ôÄÅõ4dUô5$õõc'ÇÀ¢sòævVöÖWG'•÷G&ç6f÷&ÒÓÒ$UDõô4ÔU$õ$ôÄÅô4õ%$T5D”ôâ'ÇÀ¢sòä„E%öÆ–VBÓÖfÇ6WÇÆsòævVæW&F—fU÷&ö6W76–ærÓÖfÇ6WÇÀ¢çVÖ&W"æ—4f–æ—FR†sòçfW'F–6Å÷&W6–GVÅö&Vf÷&UöFVr—ÇÀ¢çVÖ&W"æ—4f–æ—FR†sòçfW'F–6Å÷&W6–GVÅögFW%öFVr—ÇÀ¢ÖF‚æ'2†rçfW'F–6Å÷&W6–GVÅögFW%öFVr“âãCÇÀ¢ÖF‚æ'2†rçfW'F–6Å÷&W6–GVÅögFW%öFVr“ãÔÖF‚æ'2†rçfW'F–6Å÷&W6–GVÅö&Vf÷&UöFVr’¢ãCÇÀ¢çVÖ&W"æ—4f–æ—FR†sòæ7&÷ö&Vög&7F–öâ—ÇÆræ7&÷ö&Vög&7F–öãÃÇÆræ7&÷ö&Vög&7F–öãâãWÇÀ¢çVÖ&W"æ—4f–æ—FR†sòæÆ÷7E÷6Æ–VçEöVFvUög&7F–öâ—ÇÆræÆ÷7E÷6Æ–VçEöVFvUög&7F–öãâãSWÇÀ¢†sòæ–çfÆ–Eö&÷&FW%ög&7F–öâÓÓbbgVÆÄW‡FVçE&ööb†r’—ÇÀ¢çVÖ&W"æ—4f–æ—FR†sòæ6†ævVEöÖVåö'6öÇWFUög&7F–öâ—ÇÀ¢ræ6†ævVEöÖVåö'6öÇWFUög&7F–öãÂã7ÇÀ¢'&’æ—4'&’†sòæ÷W&F–öç2—ÇÆræ÷W&F–öç2æÆVæwFƒÓÓÓ ¢’—ÇÀ¢†WFõW'7V7F—fRbb€¢çö6†V6·3òäUDõõdU%D”4ÅõU%5T5D•dUô4õ%$T5DTBÓÒ%52'ÇÀ¢²$UDõõdU%D”4ÅõU%5T5D•dUõc"Â$uT”DUô4ÔU$õ$õDD”ôåõc%Òæ–æ6ÇVFW2†òæVæv–æR—ÇÀ¢†òæVæv–æSÓÓÒ$uT”DUô4ÔU$õ$õDD”ôåõc"bb€¢æwV–FU÷öÆ–7’ÓÒ$d•„TEôtTôÔUE%•ôuT”DU5õc'ÇÀ¢õå¶ÖcÓ•×³cGÒBòçFW7B†æwV–FU÷&Vv—7G'•÷6†#SgÇÂ""—ÇÀ¢æwV–FUöf—Còç&Vv—7G'•÷6†#SbÓÖæwV–FU÷&Vv—7G'•÷6†#SgÇÀ¢æwV–FUöf—CòçF&vWEö÷&–VçFF–öåöFVrÓÓ“ÇÀ¢†æwV–FUöf—CòæÖöFVÅövFRÓÒ%52"bb&÷fVDvVöÖWG'•7FæF&B†’—ÇÀ¢'&’æ—4'&’†æwV–FUöf—Còç&–Ö'•÷—#òæ–G2—ÇÆæwV–FUöf—Bç&–Ö'•÷—"æ–G2æÆVæwF‚ÓÓ'ÇÀ¢æWr6WB†æwV–FUöf—Bç&–Ö'•÷—"æ–G2’ç6—¦RÓÓ'ÇÀ¢'&’æ—4'&’†æwV–FUöf—Còæ–æFWVæFVçE÷7W÷'Eö–G2—ÇÆæwV–FUöf—Bæ–æFWVæFVçE÷7W÷'Eö–G2æÆVæwFƒÃgÇÀ¢æwV–FUöf—Bæ–æFWVæFVçE÷7W÷'Eö–G2ç6öÖR†–CÓææwV–FUöf—Bç&–Ö'•÷—"æ–G2æ–æ6ÇVFW2†–B’—ÇÀ¢æwV–FUöf—Còç6÷W&6UöævÆUöf–ÇFW#òçöÆ–7’ÓÒ%4õU$4UõdU%D”4ÅôätÄUôTådTÄõUõc'ÇÀ¢æwV–FUöf—Bç6÷W&6UöævÆUöf–ÇFW"ç7FvRÓÒ%õ5EôõD”55õ$Uõt%'ÇÀ¢'&’æ—4'&’†æwV–FUöf—Bç6÷W&6UöævÆUöf–ÇFW"æW†6ÇVFVEö–G2—ÇÀ¢æwV–FUöf—Bç6÷W&6UöævÆUöf–ÇFW"æW†6ÇVFVEö–G2ç6öÖR†–CÓææwV–FUöf—Bç&–Ö'•÷—"æ–G2æ–æ6ÇVFW2†–B—ÇÆæwV–FUöf—Bæ–æFWVæFVçE÷7W÷'Eö–G2æ–æ6ÇVFW2†–B’—ÇÀ¢'&’æ—4'&’†æwV–FUö÷WGWE÷òæW†6ÇVFVEö–G2—ÇÀ¢¥4ôâç7G&–æv–g’…²ââææwV–FUöf—Bç6÷W&6UöævÆUöf–ÇFW"æW†6ÇVFVEö–G5Òç6÷'B‚’’ÓÔ¥4ôâç7G&–æv–g’…²ââææwV–FUö÷WGWE÷æW†6ÇVFVEö–G5Òç6÷'B‚’—ÇÀ¢'&’æ—4'&’†æwV–FUöf—Bç6÷W&6UöævÆUöf–ÇFW"ç&V6÷&G2—ÇÀ¢æwV–FUöf—Bç6÷W&6UöævÆUöf–ÇFW"ç&V6÷&G2æWfW'’‡#ÓäçVÖ&W"æ—4f–æ—FR‡"ç6–væVEöævÆUöFVr’bdçVÖ&W"æ—4f–æ—FR‡"æW‡V7FVE÷fW'F–6ÅöævÆUöFVr’bdçVÖ&W"æ—4f–æ—FR‡"æævÆUöÆ–Ö—EöFVr’bdçVÖ&W"æ—4f–æ—FR‡"æFWf–F–öåög&öÕ÷göFVr’bb€¢æwV–FUöf—Bç6÷W&6UöævÆUöf–ÇFW"æW†6ÇVFVEö–G2æ–æ6ÇVFW2‡"æ–B“ğ¢"ç&öÆSÓÓÒ$”ä4Ä”äTEõÄäUô…•õD„U4•2"bdÖF‚æ'2‡"ç6–væVEöævÆUöFVr“ç"æævÆUöÆ–Ö—EöFVrbg"æFWf–F–öåög&öÕ÷göFVsã3 ¢"ç&öÆSÓÓÒ%dU%D”4Åô4äD”DDR"’—ÇÀ¢æwV–FUöf—Còæ†÷&—¦öãòçöÆ–7’ÓÒ$”äDUTäDTåEô„õ$•¤ôåDÅõdä•4„”äuôdÔ”Ä”U5õc'ÇÀ¢²$u$TU2"Â$”ädU%$TEôôäÅ’%Òæ–æ6ÇVFW2†æwV–FUöf—Bæ†÷&—¦öâç7FGW2—ÇÀ¢æwV–FUöf—Bæ†÷&—¦öâæ÷F†W%÷W'7V7F—fUöÆ–æW5ö†÷&—¦öçFÆ—¦VBÓÖfÇ6WÇÀ¢çVÖ&W"æ—4f–æ—FR†æwV–FUöf—Bæ†÷&—¦öâç&ö¦V7FVEöÆ–æSòçF–ÇEöFVr—ÇÀ¢ÖF‚æ'2†æwV–FUöf—Bæ†÷&—¦öâç&ö¦V7FVEöÆ–æRçF–ÇEöFVr“âãCWÇÀ¢†æwV–FUöf—Bæ†÷&—¦öâç7FGW3ÓÓÒ$u$TU2"bb&÷fVDvVöÖWG'•7FæF&B†’bb€¢æwV–FUö÷WGWE÷òæ†÷&—¦öãòç7FGW2ÓÒ%52'ÇÀ¢çVÖ&W"æ—4f–æ—FR†æwV–FUö÷WGWE÷æ†÷&—¦öâæ÷WGWEöÆ–æSòçF–ÇEöFVr—ÇÀ¢ÖF‚æ'2†æwV–FUö÷WGWE÷æ†÷&—¦öâæ÷WGWEöÆ–æRçF–ÇEöFVr“âãCWÇÀ¢çVÖ&W"æ—4f–æ—FR†æwV–FUö÷WGWE÷æ†÷&—¦öâç&W6–GVÅ÷—F6…öFVr—ÇÀ¢æwV–FUö÷WGWE÷æ†÷&—¦öâç&W6–GVÅ÷—F6…öFVsããP¢’—ÇÀ¢†æwV–FUöf—Bæ†÷&—¦öâç7FGW3ÓÓÒ$”ädU%$TEôôäÅ’"bfæwV–FUö÷WGWE÷òæ†÷&—¦öãòç7FGW2ÓÒ%TådU$”d”TB"—ÇÀ¢æwV–FUö÷WGWE÷òç6÷W&6U÷&Vv—7G'•÷6†#SbÓÖæwV–FU÷&Vv—7G'•÷6†#SgÇÀ¢†æwV–FUö÷WGWE÷òç7FGW2ÓÒ%52"bb&÷fVDvVöÖWG'•7FæF&B†’—ÇÀ¢æwV–FUö÷WGWE÷òæÖWF†öBÓÒ$”äDUTäDTåEôõUEUEôÅ4Eõ5D”ÅôÔD4‚'ÇÀ¢æwV–FUö÷WGWE÷òæ6÷'&ö&÷&FVEögFW#òæ6÷VçCÃ‡ÇÀ¢çVÖ&W"æ—4f–æ—FR†æwV–FUö÷WGWE÷òæ6÷'&ö&÷&FVEögFW#òæÖ…öFVr—ÇÀ¢‚&÷fVDvVöÖWG'•7FæF&B†’bb€¢æwV–FUö÷WGWE÷æ6÷'&ö&÷&FVEögFW"æÖ…öFVsãã'ÇÀ¢æwV–FUö÷WGWE÷æ6÷'&ö&÷&FVEögFW"ç“öFVsããWÇÀ¢æwV–FUö÷WGWE÷æ6÷'&ö&÷&FVEögFW"æÖVF–åöFVsâãCWÇÀ¢'&’æ—4'&’†æwV–FUö÷WGWE÷òæ&æG2—ÇÆæwV–FUö÷WGWE÷æ&æG2æÆVæwFƒÃ7ÇÀ¢æwV–FUö÷WGWE÷æ&æG2æWfW'’†#Óæ"ç7FGW3ÓÓÒ%52"bf"æ6÷VçCÓÓÖ"æÖV7W&VEö6÷VçB’’—ÇÀ¢æ7&÷ö&Vög&7F–öâÓÓÇÆæ†÷&—¦öçFÅöFWF…÷&W6W'fVEö'•öFW6–vâÓ×G'VWÇÀ¢æf6FUög&öçFÆ—G•ö6†ævVBÓÖfÇ6P¢’—ÇÀ¢òævVöÖWG'•÷G&ç6f÷&ÒÓÒ$UDõõdU%D”4ÅõU%5T5D•dUô4õ%$T5D”ôâ'ÇÀ¢òä„E%öÆ–VBÓÖfÇ6WÇÆòævVæW&F—fU÷&ö6W76–ærÓÖfÇ6WÇÀ¢çVÖ&W"æ—4f–æ—FR†òæ7&÷ö&Vög&7F–öâ—ÇÆæ7&÷ö&Vög&7F–öãÃÇÆæ7&÷ö&Vög&7F–öãâã3ÇÀ¢çVÖ&W"æ—4f–æ—FR†òæ–çfÆ–Eö&÷&FW%ög&7F–öâ—ÇÆæ–çfÆ–Eö&÷&FW%ög&7F–öãÃÇÀ¢†æ–çfÆ–Eö&÷&FW%ög&7F–öãâã"bb€¢æ6çf5÷öÆ–7•÷fW'6–öâÓÓ7ÇÆæ6çf5÷&Wf–Wsòç7FGW2ÓÒ$$4´u$õTäEôd”ÄÄTB'ÇÀ¢æ6çf5÷&Wf–Wsòç6÷W&6UöW‡FVçE÷&W6W'fVBÓ×G'VWÇÀ¢æ6çf5÷&Wf–Wsòæ&Ææµ÷—†VÇ5öW†6ÇVFVEög&öÕövVöÖWG'•õÓ×G'VWÇÀ¢æ6çf5÷&Wf–WsòævVæW&F—fUöf–ÆÂÓÖfÇ6WÇÀ¢æ6çf5÷&Wf–Wsòæ&6¶w&÷VæEög&7F–öâÓÖæ–çfÆ–Eö&÷&FW%ög&7F–öçÇÀ¢æ6çf5÷&Wf–Wsòæ&6¶w&÷VæEög&7F–öãâãCWÇÆæ7&÷ö&Vög&7F–öâÓÓÇÀ¢¥4ôâç7G&–æv–g’†æ6çf5÷&Wf–Wsòæ&6¶w&÷VæE÷&v#b’ÓÒ%³3#sc‚Ã3#sc‚Ã3#sc…Ò'ÇÀ¢'&’æ—4'&’†æ6çf5÷&Wf–Wsòç&ö¦V7FVE÷6÷W&6Uö6÷&æW'5öæ÷&Ò—ÇÀ¢æ6çf5÷&Wf–Wrç&ö¦V7FVE÷6÷W&6Uö6÷&æW'5öæ÷&ÒæÆVæwF‚ÓÓGÇÀ¢æ6çf5÷&Wf–Wrç&ö¦V7FVE÷6÷W&6Uö6÷&æW'5öæ÷&ÒæWfW'’‡Óä'&’æ—4'&’‡’bgæÆVæwFƒÓÓÓ"bgæWfW'’‡ƒÓäçVÖ&W"æ—4f–æ—FR‡‚’bgƒãÓbgƒÃÓ’¢’—ÇÀ¢çVÖ&W"æ—4f–æ—FR†òæÖ…ö6÷&æW%öG&–gEög&7F–öâ—ÇÆæÖ…ö6÷&æW%öG&–gEög&7F–öãâã—ÇÀ¢çVÖ&W"æ—4f–æ—FR†òçfW'F–6Å÷&W6–GVÅögFW%öFVr—ÇÄÖF‚æ'2†çfW'F–6Å÷&W6–GVÅögFW%öFVr“âãCWÇÀ¢†òæf6FUög&öçFÆ—G•ö6†ævVCÓÓ×G'VRbb€¢æg&öçFÆ—G•÷&Wf–Wsòç7FGW2ÓÒ$Ä”TB'ÇÀ¢æg&öçFÆ—G•÷&Wf–Wsòæ–çFVçBÓÒ$e$ôåEô4äD”DDR'ÇÀ¢æg&öçFÆ—G•÷&Wf–WsòægFW#òç7FGW2ÓÒ$äõô4„ätUôäTTDTB'ÇÀ¢çVÖ&W"æ—4f–æ—FR†æg&öçFÆ—G•÷&Wf–Wsòæ&Vf÷&Sòç“öFVr—ÇÀ¢çVÖ&W"æ—4f–æ—FR†æg&öçFÆ—G•÷&Wf–WsòægFW#òç“öFVr—ÇÀ¢æg&öçFÆ—G•÷&Wf–WrægFW"ç“öFVsâã3ÇÀ¢æg&öçFÆ—G•÷&Wf–WrægFW"ç“öFVsãÖæg&öçFÆ—G•÷&Wf–Wræ&Vf÷&Rç“öFVr¢ãsWÇÀ¢æ†÷&—¦öçFÅöFWF…÷&W6W'fVEö'•öFW6–vâÓÖfÇ6WÇÀ¢æ÷W&F–öç3òç6öÖR†÷Óæ÷æ÷ÓÓÒ%õ5EõdU%D”4Åôe$ôåEôÄ”täÔTåB"¢’—ÇÀ¢çVÖ&W"æ—4f–æ—FR†òæ6†ævVEöÖVåö'6öÇWFUög&7F–öâ—ÇÆæ6†ævVEöÖVåö'6öÇWFUög&7F–öãÂã'ÇÀ¢'&’æ—4'&’†òæ÷W&F–öç2—ÇÆæ÷W&F–öç2æÆVæwFƒÓÓÓ ¢’—ÇÀ¢‚¦ö"æ6÷'&V7F–öå÷Æâbb€¢²$Ä”TB"Â$äõô4„ätUôäTTDTB"Â$„ôÄB%Òæ–æ6ÇVFW2…7G&–ær†óòç7FGW7ÇÂ""’—ÇÀ¢²$Ä”TB"Â$äõô4„ätUôäTTDTB"Â$„ôÄB%Òæ–æ6ÇVFW2…7G&–ær†sòç7FGW7ÇÂ""’—ÇÀ¢²$Ä”TB"Â$äõô4„ätUôäTTDTB"Â$„ôÄB%Òæ–æ6ÇVFW2…7G&–ær†òç7FGW7ÇÂ""’—ÇÀ¢²$Ä”TB"Â$äõô4„ätUôäTTDTB"Â$„ôÄB%Òæ–æ6ÇVFW2…7G&–ær‡ƒòç7FGW7ÇÂ""’—ÇÀ¢ƒòæVæv–æRÓÒ$UDõôäUUE$Åõ„õDôÔUE%•õc'ÇÀ¢ƒòä„E%öÆ–VBÓÖfÇ6WÇÇƒòævVæW&F—fU÷&ö6W76–ærÓÖfÇ6WÇÀ¢ƒòæÆö6Å÷FöæUöÖ–ærÓÖfÇ6WÇÀ¢‡ƒòçöÆ–7•÷fW'6–öãÓÓÓ"bb€¢‚çöÆ–7’ÓÒ$Ud”DTä4UôôäÅ•õc"'ÇÀ¢‚ç7FGW2ÓÒ$„ôÄB'ÇÇ‚æW‡÷7W&U÷7FGW2ÓÒ$„ôÄB'ÇÇ‚æ6öÆ÷%÷7FGW2ÓÒ$„ôÄB'ÇÀ¢‚æW‡÷7W&UöWbÓÓÇÇ‚æ6†ævVEöÖVåö'6öÇWFUög&7F–öâÓÓÇÀ¢'&’æ—4'&’‡‚æv–å÷&v"—ÇÇ‚æv–å÷&v"æÆVæwF‚ÓÓ7ÇÇ‚æv–å÷&v"ç6öÖR‡ƒÓç‚ÓÓ—ÇÀ¢'&’æ—4'&’‡‚æ÷W&F–öç2—ÇÇ‚æ÷W&F–öç2æÆVæwF‚ÓÓÇÀ¢‚æFV6—6–öâÓÒ%$U4U%dUõ4õU$4UõDôäUôäEô4ôÄõ"'ÇÀ¢‚æWf–FVæ6Sòæ76W76ÖVçBÓÒ$ô%4U%dD”ôåôôäÅ’'ÇÀ¢‚æWf–FVæ6SòæW‡÷7W&U÷&VfW&Væ6U÷fW&–f–VBÓÖfÇ6WÇÀ¢‚æWf–FVæ6SòææWWG&Å÷&VfW&Væ6U÷fW&–f–VBÓÖfÇ6P¢’—ÇÀ¢‡ƒòçöÆ–7•÷fW'6–öãÓÓÓ2bb€¢‚çöÆ–7’ÓÒ$$õTäDTEõ44TäUõ„õDôÔUE%•õc2'ÇÀ¢‚ç7FGW2ÓÒ$Ä”TB'ÇÀ¢²$Ä”TB"Â$„ôÄB%Òæ–æ6ÇVFW2‡‚æW‡÷7W&U÷7FGW2—ÇÀ¢²$Ä”TB"Â$„ôÄB%Òæ–æ6ÇVFW2‡‚æ6öÆ÷%÷7FGW2—ÇÀ¢çVÖ&W"æ—4f–æ—FR‡‚æW‡÷7W&UöWb—ÇÇ‚æW‡÷7W&UöWcÃÇÇ‚æW‡÷7W&UöWcâ‡6÷W&6T¶–æCÓÓÒ$4ÔU$õ$r"bg‚æWf–FVæ6SòæF&µ÷&uö†VG&ööÓòçöÆ–7“ÓÓÒ$D$µõ$uôtÄô$Åôt”åõc"bg‚æWf–FVæ6RæF&µ÷&uö†VG&ööÒçfW'F–6Å÷G&6·3ãÓ‚bg‚æWf–FVæ6RæF&µ÷&uö†VG&ööÒæ†÷&—¦öçFÅöÆ–æW3ãÓ#bg‚æWf–FVæ6SòæÆ–v‡F–æu÷&öf–ÆSÓÓÒ$Äõuô´U•ô$4„•DT5EU$Uô4äD”DDR"bg‚æWf–FVæ6Sòç66VæUö&6—3ÓÓÒ$ÔT5U$TEô$4„•DT5EU$Uô…•õD„U4•2"bg‚æv–å÷&v#òæWfW'’‡ƒÓçƒÓÓÓ’bg‚æWf–FVæ6SòæF—7Æ•öÇVÖ–ææ6U÷W&6VçF–ÆW3òçSâã2bg‚æWf–FVæ6RæF—7Æ•öÇVÖ–ææ6U÷W&6VçF–ÆW2çSÃÒã3Rbg‚æWf–FVæ6RæF—7Æ•öÇVÖ–ææ6U÷W&6VçF–ÆW2ç“SâãcRbg‚æWf–FVæ6RæF—7Æ•öÇVÖ–ææ6U÷W&6VçF–ÆW2ç“SÂã#"bg‚æWf–FVæ6RæF—7Æ•öÇVÖ–ææ6U÷W&6VçF–ÆW2ç““Âã3Rbg‚æWf–FVæ6Rç6÷W&6U÷6GW&FVEög&7F–öãÂãbg‚æWf–FVæ6RæF—7Æ•öÇVÖ–ææ6U÷W&6VçF–ÆW2ç“R×‚æWf–FVæ6RæF—7Æ•öÇVÖ–ææ6U÷W&6VçF–ÆW2çSâãSóãS¢ãS—ÇÀ¢'&’æ—4'&’‡‚æv–å÷&v"—ÇÇ‚æv–å÷&v"æÆVæwF‚ÓÓ7ÇÇ‚æv–å÷&v"ç6öÖR‡ƒÓâçVÖ&W"æ—4f–æ—FR‡‚—ÇÇƒÂã“wÇÇƒãã2—ÇÀ¢‡‚æW‡÷7W&U÷7FGW3ÓÓÒ$Ä”TB"’ÓÒ‡‚æW‡÷7W&UöWcã—ÇÀ¢‡‚æ6öÆ÷%÷7FGW3ÓÓÒ$Ä”TB"’Ó×‚æv–å÷&v"ç6öÖR‡ƒÓç‚ÓÓ—ÇÀ¢‚æFV6—6–öâÓÒ$$õTäDTEô4õ%$T5D”ôåõTäD”äuõd•5TÅõ'ÇÀ¢‚æWf–FVæ6Sòæ76W76ÖVçBÓÒ$$õTäDTEô„UU$•5D”5ôäõEô4Ä”%$DTB'ÇÀ¢²$e$ôåDÂ"Â%4UTDõôe$ôåDÂ"Â$ätÄR%Òæ–æ6ÇVFW2‡‚æWf–FVæ6Sòç66VæU÷G—R—ÇÀ¢‚æWf–FVæ6SòæW‡÷7W&U÷&VfW&Væ6U÷fW&–f–VBÓÖfÇ6WÇÇ‚æWf–FVæ6SòææWWG&Å÷&VfW&Væ6U÷fW&–f–VBÓÖfÇ6WÇÀ¢‚æWf–FVæ6SòæW‡÷7W&UöæÇ—6—3òægW6–öâÓÖfÇ6WÇÀ¢‚æWf–FVæ6SòæW‡÷7W&UöæÇ—6—3òç&V6÷fW'5öÖ—76–æuöFWF–ÂÓÖfÇ6WÇÀ¢çVÖ&W"æ—4f–æ—FR‡‚æWf–FVæ6SòææWuö6Æ—VEög&7F–öâ—ÇÇ‚æWf–FVæ6RææWuö6Æ—VEög&7F–öãÃÇÇ‚æWf–FVæ6RææWuö6Æ—VEög&7F–öãâãÇÀ¢‚æWf–FVæ6RææWuö6Æ—VEög&7F–öâÓ×‚æ6Æ—VE÷—†VÅög&7F–öçÇÀ¢‚æWf–FVæ6SòæÆ–VEöW‡÷7W&UöWbÓ×‚æW‡÷7W&UöWgÇÀ¢¥4ôâç7G&–æv–g’‡‚æWf–FVæ6SòæÆ–VEöv–å÷&v"’ÓÔ¥4ôâç7G&–æv–g’‡‚æv–å÷&v"—ÇÀ¢‡‚æ6öÆ÷%÷7FGW3ÓÓÒ$Ä”TB"bb‡‚æWf–FVæ6SòææWWG&Å÷f÷FU÷F–ÆW3ãÓb’—ÇÀ¢‡‚æWf–FVæ6SòæÆ–v‡F–æu÷&öf–ÆSÓÓÒ$Äõuô´U•ô$4„•DT5EU$Uô4äD”DDR"bb‡‚æ6öÆ÷%÷7FGW2ÓÒ$„ôÄB'ÇÇ‚æW‡÷7W&U÷&V6öâÓÒ$Äõuô´U•ô$4„•DT5EU$Uô„TE$ôôÒ'ÇÂ²%4õU$4Uô$õTäEõ4TÔåD”2"Â$ÔT5U$TEô$4„•DT5EU$Uô…•õD„U4•2%Òæ–æ6ÇVFW2‡‚æWf–FVæ6Sòç66VæUö&6—2’’—ÇÀ¢'&’æ—4'&’‡‚æ÷W&F–öç2—ÇÇ‚æ÷W&F–öç2ç6öÖR†óÓâ²$tÄô$ÅôÄ”äT%ôU…õ5U$R"Â$tÄô$Åô$õTäDTEõ$t%ôt”â%Òæ–æ6ÇVFW2†óòæ÷’¢’—ÇÀ¢‡ƒòç7FGW3ÓÓÒ$Ä”TB"bb€¢çVÖ&W"æ—4f–æ—FR‡ƒòæ6†ævVEöÖVåö'6öÇWFUög&7F–öâ—ÇÇ‚æ6†ævVEöÖVåö'6öÇWFUög&7F–öãÂãWÇÀ¢çVÖ&W"æ—4f–æ—FR‡ƒòæ6Æ—VE÷—†VÅög&7F–öâ—ÇÇ‚æ6Æ—VE÷—†VÅög&7F–öãâãgÇÀ¢'&’æ—4'&’‡ƒòæ÷W&F–öç2—ÇÇ‚æ÷W&F–öç2æÆVæwFƒÓÓÓ ¢’¢’—ÇÀ¢çö6†V6·3òåD”deõ$TD$4²ÓÒ%52'ÇÀ¢†¦ö"æ6÷'&V7F–öå÷Æâbb€¢æ6÷'&V7F–öå÷7FGW2ÓÒ$Ä”TB'ÇÀ¢æ6÷'&V7F–öãòç&VçEö¦ö%ö–BÓÖ¦ö"æ6÷'&V7F–öå÷Æâç&VçEö¦ö%ö–GÇÀ¢æ6÷'&V7F–öãòç&VçEöÖ7FW%÷6†#SbÓÖ¦ö"æ6÷'&V7F–öå÷Æâç&VçEöÖ7FW%÷6†#SgÇÀ¢æ6÷'&V7F–öãòç&VÖ&·5÷6†#SbÓÖ¦ö"æ6÷'&V7F–öå÷Æâç&VÖ&·5÷6†#SgÇÀ¢æÖ7FW%÷6†#ScÓÓÖ¦ö"æ6÷'&V7F–öå÷Æâç&VçEöÖ7FW%÷6†#SgÇÀ¢‚çVÖ&W"æ—4f–æ—FR‡æ6÷'&V7F–öãòæ6†ævVEöÖVåö'6öÇWFUög&7F–öâ—ÇÀ¢æ6÷'&V7F–öâæ6†ævVEöÖVåö'6öÇWFUög&7F–öãÂã7ÇÀ¢æ6÷'&V7F–öâæ6†ævVEöÖVåö'6öÇWFUög&7F–öãâã“’—ÇÀ¢'&’æ—4'&’‡æ6÷'&V7F–öãòæ÷W&F–öç2—ÇÀ¢æ6÷'&V7F–öâæ÷W&F–öç2æÆVæwFƒÃÇÀ¢æ6÷'&V7F–öãòæ6÷'&V7F–öå÷7FGW2ÓÒ$Ä”TB'ÇÀ¢æ6÷'&V7F–öãòævVöÖWG'•÷G&ç6f÷&ÒÓÒ†vVöÓò$4ôåE$ôÄÄTEõ$ô¤T5D•dUõt%#¢$”DTåD•E’"—ÇÀ¢†¦ö"æ6÷'&V7F–öå÷Æâæg&öçFÅ÷&Wf–Wuöfö7W3ÓÓÒ%UU%ôäEôÄõtU%ô„õ$•¤ôåDÅ2"b`¢²'WW""Â&Æ÷vW"%ÒæWfW'’†&æCÓç°¢6öç7Bc×æ6÷'&V7F–öãòæWFöÖF–5öæ6†÷%öWf–FVæ6Sòç&W6–GVÅõòæ†÷&—¦öçFÅö&æG3òå¶&æEÓ°¢&WGW&âçVÖ&W"æ—4–çFVvW"‡còç7W÷'B’bgbç7W÷'CãÓ2bdçVÖ&W"æ—4f–æ—FR‡bæ&Vf÷&U÷“öFVr’b`¢bæ&Vf÷&U÷“öFVsãÓbdçVÖ&W"æ—4f–æ—FR‡bægFW%÷“öFVr’bgbægFW%÷“öFVsãÓb`¢bægFW%÷“öFVsÃÔÖF‚æÖ–â‚ãsÄÖF‚æÖ‚‚ã3RÇbæ&Vf÷&U÷“öFVr²ãR’“°¢Ò’—ÇÀ¢†¦ö"æ6÷'&V7F–öå÷Æâææ6†÷%öÖöFSÓÓÒ$UDõôe$ôåB"bb‡æ6÷'&V7F–öãòææ6†÷%öÖöFRÓÒ$UDõôe$ôåB'ÇÇæ6÷'&V7F–öãòæ6÷'&V7F–öåö6Æ72ÓÒ$UDõô”ädU%$TEõ$ô¤T5D•dR'ÇÂæ6÷'&V7F–öãòæWFöÖF–5öæ6†÷%öWf–FVæ6Sòç&W6–GVÅõ’—ÇÀ¢†vVöÒbb‡æ6÷'&V7F–öãòçW'7V7F—fUö6÷'&V7FVBÓ×G'VWÇÀ¢æ6÷'&V7F–öãòæöfe÷ÆæUövVöÖWG'•÷&Wf–Wu÷&WV—&VBÓ×G'VWÇÀ¢‡æ6÷'&V7F–öãòæ–çfÆ–Eö&÷&FW%ög&7F–öãâãbbgVÆÄW‡FVçE&ööb‡æ6÷'&V7F–öâ’—ÇÀ¢çVÖ&W"æ—4f–æ—FR‡æ6÷'&V7F–öãòæÖ…öæ÷&ÖÆ—¦VEöF—7Æ6VÖVçB—ÇÀ¢æ6÷'&V7F–öâæÖ…öæ÷&ÖÆ—¦VEöF—7Æ6VÖVçCâã‚’—ÇÀ¢æ6÷'&V7F–öãòævVæW&F—fU÷&ö6W76–ærÓÖfÇ6P¢’—ÇÀ¢‡&VçE†÷Fòbb‡æ6÷'&V7F–öãòç†÷FöÖWG&–5÷öÆ–7’ÓÒ$U…Ä”4•Eõ$TåEôÔ5DU%õc"'ÇÀ¢æ6÷'&V7F–öãòævVöÖWG'•÷&VfW&Væ6RÓÒ%dU$”d”TEõ$TåEôÔ5DU"'ÇÀ¢æ6÷'&V7F–öãòç†÷FöÖWG&–5÷&ÖWFW'3òæW‡÷7W&RÓÖ¦ö"æ6÷'&V7F–öå÷Æâç†÷FöÖWG&–5÷&ÖWFW'3òæW‡÷7W&WÇÀ¢¥4ôâç7G&–æv–g’‡æ6÷'&V7F–öãòç†÷FöÖWG&–5÷&ÖWFW'3òæ6öÆ÷"’ÓÔ¥4ôâç7G&–æv–g’†¦ö"æ6÷'&V7F–öå÷Æâç†÷FöÖWG&–5÷&ÖWFW'3òæ6öÆ÷"—ÇÀ¢çö6†V6·3òå$TåEôÔ5DU%õ4„#SbÓÒ%52'ÇÇçö6†V6·3òå$TåEôtTôÔUE%•õ$U4U%dTBÓÒ%52'ÇÀ¢çVÖ&W"æ—4f–æ—FR‡æ6÷'&V7F–öãòæ6Æ—VE÷—†VÅög&7F–öâ—ÇÇæ6÷'&V7F–öâæ6Æ—VE÷—†VÅög&7F–öãâãÇÀ¢çVÖ&W"æ—4f–æ—FR‡æ6÷'&V7F–öãòææWuö&Æ6µög&7F–öâ—ÇÇæ6÷'&V7F–öâææWuö&Æ6µög&7F–öãâãÇÀ¢ç&VçEö–çWE÷6†#SbÓÖ¦ö"æ6÷'&V7F–öå÷Æâç&VçEöÖ7FW%÷6†#SgÇÀ¢çv–GF‚ÓÖ¦ö"æ6÷'&V7F–öå÷Æâç&VçEö6öçFW‡Bçv–GF‡ÇÇæ†V–v‡BÓÖ¦ö"æ6÷'&V7F–öå÷Æâç&VçEö6öçFW‡Bæ†V–v‡B’—ÇÀ¢ævVöÖWG'’ÓÒ‡&VçE†÷Fóö¦ö"æ6÷'&V7F–öå÷Æâç&VçEö6öçFW‡BævVöÖWG'“¦vVöÓò$4ôåE$ôÄÄTEõ$ô¤T5D•dUõt%# ¢WFõW'7V7F—fSò$UDõõdU%D”4ÅõU%5T5D•dUô4õ%$T5D”ôâ# ¢WFõ&öÆÃò$UDõô4ÔU$õ$ôÄÅô4õ%$T5D”ôâ# ¢WFô÷F–73ò$UDõôÄTå5õ$ôd”ÄUô4õ%$T5D”ôâ#¢$”DTåD•E•ôäõô4õ%$T5D”ôâ"—ÇÀ¢³‚ÃeÒæ–æ6ÇVFW2‡ç6÷W&6U÷6–væÅö&—G2—ÇÀ¢çVÖ&W"æ—4–çFVvW"‡çv–GF‚—ÇÇçv–GFƒÃ3#ÇÀ¢çVÖ&W"æ—4–çFVvW"‡æ†V–v‡B—ÇÇæ†V–v‡CÃ3#ÇÀ¢æÖ7FW%ö&—EöFWF‚ÓÓgÇÀ¢æÖ7FW%ö¶W’ÓÖW‡V7FVGÇÂ4„çFW7B…7G&–ær‡æÖ7FW%÷6†#SgÇÂ""’—ÇÀ¢çVÖ&W"æ—4–çFVvW"‡æÖ7FW%ö'—FW2—ÇÇæÖ7FW%ö'—FW3Ã#—&WGW&âçVÆÃ°¢6öç7B†VCÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"æ†VB†W‡V7FVB“°¢–b‚†VGÇÆ†VBç6—¦RÓ×æÖ7FW%ö'—FW7ÇÆ†VBæ‡GGÖWFFFòæ6öçFVçEG—RÓÒ&–ÖvR÷F–fb'ÇÀ¢†VBæ7W7FöÔÖWFFFòç6†#SbÓ×æÖ7FW%÷6†#SgÇÀ¢†VBæ6†V6·7V×3òç6†#SgÇÆ†W‚††VBæ6†V6·7V×2ç6†#Sb’Ó×æÖ7FW%÷6†#Sb—&WGW&âçVÆÃ°¢6öç7Bf—'7CÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†W‡V7FVBÇ·&ævS§¶öfg6WC£ÆÆVæwFƒ£G×Ò“°¢–b‚f—'7B—&WGW&âçVÆÃ°¢6öç7B6–væGW&SÖæWrV–çC„'&’†v—Bf—'7Bæ'&”'VffW"‚’“°¢6öç7BF–fc×6–væGW&RæÆVæwFƒÓÓÓBbb€¢‡6–væGW&U³ÓÓÓÓs2bg6–væGW&U³ÓÓÓÓs2bb‡6–væGW&U³%ÓÓÓÓC'ÇÇ6–væGW&U³%ÓÓÓÓC2’bg6–væGW&U³5ÓÓÓÓ—ÇÀ¢‡6–væGW&U³ÓÓÓÓsrbg6–væGW&U³ÓÓÓÓsrbg6–væGW&U³%ÓÓÓÓbb‡6–væGW&U³5ÓÓÓÓC'ÇÇ6–væGW&U³5ÓÓÓÓC2’¢“°¢–b‚F–fb—&WGW&âçVÆÃ°¢&WGW&â°§Ğ¦7–æ2gVæ7F–öâ&Wf—6–öäÆ–æ²†VçbÆ–B—°¢6öç7BóÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¶W’†–BÂ'&Wv÷&²÷&Wf—6–öâæ§6öâ"’“°¢&WGW&âóöòæ§6öâ‚“¦çVÆÃ°§Ğ¦7–æ2gVæ7F–öâFV6—6–öâ†VçbÆ–B’°¢6öç7BóÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¶W’†–BÂ'FV6†æ–6ÂöFV6—6–öâæ§6öâ"’“°¢&WGW&âóöòæ§6öâ‚“¦çVÆÃ°§Ğ¢òòF†R&÷fVB6çf2&W7VÇB—26W&FR–Ö×WF&ÆR÷WGWBÂæWfW"&Ww&—FRöbDT4‚à¦gVæ7F–öâf–æÄÖ7FW"†¦ö"ÇÆ6çf2—°¢–b‚—&WGW&âçVÆÃ°¢–b‚6çf2be·æ6÷'&V7F–öâÇæWFõ÷fW'F–6Å÷W'7V7F—fUö6÷'&V7F–öâÇæWFõövVöÖWG'•ö6÷'&V7F–öåÒç6öÖR†gVÆÄW‡FVçE&ööb’—&WGW&âçVÆÃ°¢–b‚6çf2—&WGW&â²ââçÆ÷WGWEö¶–æC¢%DT4…ôÔ5DU""Æ†æFöfe÷&V6÷&C¢&†æFöfbæ§6öâ"Ç&Wf–Wuö¶W“¦¶W’†¦ö"æ¦ö%ö–BÂ'FV6†æ–6ÂögVÆÇ&W2×&Wf–Wræ§r"—Ó°¢–b†6çf2æ6åöF÷væÆöBÓ×G'VWÇÆ6çf2æFV6—6–öâÓÒ$$õdTB'ÇÆ6çf2æÖ7FW%÷6†#SbÓ×æÖ7FW%÷6†#SgÇÂ6çf2ç&ööb—&WGW&âçVÆÃ°¢6öç7BÖ6çf2ç&ööbÆföÆFW#Ò&6çf2Öf–ÆÂò"¶6çf2ç'Våö–B²"ò#°¢&WGW&â²ââçÆÖ7FW%ö¶W“¦¶W’†¦ö"æ¦ö%ö–BÆföÆFW"²&f–ÆÆVCbçF–b"’ÆÖ7FW%÷6†#Sc§æ÷WGWE÷6†#SbÆÖ7FW%ö'—FW3§æ÷WGWEö'—FW2À¢&Wf–Wuö¶W“¦¶W’†¦ö"æ¦ö%ö–BÆföÆFW"²'&Wf–Wræ§r"’Ç&Wf–Wu÷6†#Sc§ç&Wf–Wu÷6†#SbÇ&Wf–Wuö'—FW3§ç&Wf–Wuö'—FW2À¢÷WGWEö¶–æC¢$4åd5ôd”ÄÄTB"Æ6çf5÷'Våö–C¦6çf2ç'Våö–BÇ&VçEöÖ7FW%÷6†#Sc§æÖ7FW%÷6†#SbÆ†æFöfe÷&V6÷&C¦föÆFW"²&†æFöfbæ§6öâ'Ó°§Ğ¢òòf–æÂ&W7VÇG2&R–Ö×WF&ÆR&ö¦V7B'F–f7G2Â–æFWVæFVçBöbF†RÔsD²7Fv–ær'VffW"à¦gVæ7F–öâ&ö¦V7E&W7VÇD¶W’†¦ö"Æ÷WGWB—°¢&WGW&â$ôõBç&WÆ6R‚öVF—F÷&–ÂÖ¦ö'5ÂòBòÂ'&W7VÇG2ò"’¶¦ö"æ¦ö%ö–B²"ò"¶÷WGWBæÖ7FW%÷6†#Sb²"çF–b#°§Ğ¦7–æ2gVæ7F–öâ&ö¦V7E&W7VÇDW†—7G2†VçbÆ¦ö"Æ÷WGWB—°¢–b‚÷WGWB—&WGW&âfÇ6S°¢6öç7BF&vWCÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"æ†VB‡&ö¦V7E&W7VÇD¶W’†¦ö"Æ÷WGWB’“°¢&WGW&â‡F&vWBbgF&vWBç6—¦SÓÓÖ÷WGWBæÖ7FW%ö'—FW2bgF&vWBæ‡GGÖWFFFòæ6öçFVçEG—SÓÓÒ&–ÖvR÷F–fb"b`¢F&vWBæ7W7FöÔÖWFFFòæVF—F÷&–Åö¦ö%ö–CÓÓÖ¦ö"æ¦ö%ö–BbgF&vWBæ7W7FöÔÖWFFFòç6†#ScÓÓÖ÷WGWBæÖ7FW%÷6†#Sbb`¢†W‚‡F&vWBæ6†V6·7V×3òç6†#SgÇÆæWr'&”'VffW"ƒ’“ÓÓÖ÷WGWBæÖ7FW%÷6†#Sb“°§Ğ¦7–æ2gVæ7F–öâ6fU&ö¦V7E&W7VÇB†VçbÆ¦ö"Æ÷WGWB—°¢–b‚÷WGWB—&WGW&â¶ö³¦fÇ6RÆW'&÷#¢&&÷fVEöf–æÅö÷WGWE÷&WV—&VB'Ó°¢6öç7BFW7C×&ö¦V7E&W7VÇD¶W’†¦ö"Æ÷WGWB“°¢–b†v—B&ö¦V7E&W7VÇDW†—7G2†VçbÆ¦ö"Æ÷WGWB’—&WGW&â¶ö³§G'VRÆ¶W“¦FW7BÆ–FV×÷FVçC§G'VWÓ°¢6öç7B6÷W&6SÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†÷WGWBæÖ7FW%ö¶W’“°¢–b‚6÷W&6WÇÇ6÷W&6Rç6—¦RÓÖ÷WGWBæÖ7FW%ö'—FW7ÇÇ6÷W&6Ræ‡GGÖWFFFòæ6öçFVçEG—RÓÒ&–ÖvR÷F–fb'ÇÀ¢†W‚‡6÷W&6Ræ6†V6·7V×3òç6†#SgÇÆæWr'&”'VffW"ƒ’’ÓÖ÷WGWBæÖ7FW%÷6†#Sb—&WGW&â¶ö³¦fÇ6RÆW'&÷#¢'&ö¦V7E÷&W7VÇE÷6÷W&6Uö–çFVw&—G’'Ó°¢v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB†FW7BÇ6÷W&6Ræ&öG’Ç¶öæÇ”–c¦æWr†VFW'2‡²$–bÔæöæRÔÖF6‚#¢"¢'Ò’Ç6†#Sc§6†'—FW2†÷WGWBæÖ7FW%÷6†#Sb’À¢‡GGÖWFFF§¶6öçFVçEG—S¢&–ÖvR÷F–fb'ÒÆ7W7FöÔÖWFFF§·6†#Sc¦÷WGWBæÖ7FW%÷6†#SbÆVF—F÷&–Åö¦ö%ö–C¦¦ö"æ¦ö%ö–BÇ6÷W&6U÷6†#Sc¦¦ö"ç6÷W&6U÷6†#SbÆ÷WGWEö¶–æC¦÷WGWBæ÷WGWEö¶–æBÇ÷7FGW3¢$$õdTB"Æf–ÆVæÖS¦¦ö"æf–ÆVæÖWÇÂ&–ÖvR'×Ò“°¢&WGW&âv—B&ö¦V7E&W7VÇDW†—7G2†VçbÆ¦ö"Æ÷WGWB“÷¶ö³§G'VRÆ¶W“¦FW7GÓ§¶ö³¦fÇ6RÆW'&÷#¢'&ö¦V7E÷&W7VÇE÷fW&–f–6F–öåöf–ÆVB'Ó°§Ğ¦7–æ2gVæ7F–öâG'•6fU&ö¦V7E&W7VÇB†VçbÆ¦ö"Æ÷WGWB—°¢G'—·&WGW&âv—B6fU&ö¦V7E&W7VÇB†VçbÆ¦ö"Æ÷WGWB—Ö6F6‡·&WGW&â¶ö³¦fÇ6RÆW'&÷#¢'&ö¦V7E÷&W7VÇE÷6fUöf–ÆVB'Ó·Ğ§Ğ¦7–æ2gVæ7F–öâf–Æ&–Æ—G’†VçbÆ¦ö"’°¢6öç7BÖv—BfW&–f–VEFV6‚†VçbÆ¦ö"’ÆCÖv—BFV6—6–öâ†VçbÆ¦ö"æ¦ö%ö–B“°¢6öç7B&÷fVCÒ‡bfBbfBæFV6—6–öãÓÓÒ$$õdTB"bfBæÖ7FW%÷6†#ScÓÓ×æÖ7FW%÷6†#SbbfBç6÷W&6U÷6†#ScÓÓ×ç6÷W&6U÷6†#Sb“°¢òòvVöÖWG'’v&æ–æw2&Ræ÷BFV6†æ–6ÂÖ–çFVw&—G’f–ÇW&W3²æWfW"6÷VçBv&æ–ær6öç6VçB2vVöÖWG'’&÷fÂà¢6öç7B6ä66WD6çf5v&æ–æsÒ&÷fVBbb6çf5Æâ‡Æ¦ö"’bfvVöÖWG'”†öÆE&V6öâ‡“ÓÓÒ$e$ôåDÅô„U5õTä4ôäd•$ÔTB#°¢6öç7Bv&æ–ætö&¦V7CÖ6ä66WD6çf5v&æ–æsöv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¶W’†¦ö"æ¦ö%ö–BÂ'FV6†æ–6Âö6çf2×v&æ–æræ§6öâ"’“¦çVÆÃ°¢6öç7Bv&æ–æs×v&æ–ætö&¦V7Cöv—Bv&æ–ætö&¦V7Bæ§6öâ‚’æ6F6‚‚‚“ÓæçVÆÂ“¦çVÆÃ°¢6öç7B6çf5v&æ–æsÖ6ä66WD6çf5v&æ–ærbf6çf4vVöÖWG'”6öç6VçEfÆ–B‡v&æ–ærÆ¦ö"Ç“°¢6öç7B6çf3Öv—B&VD6çf57FFR†VçbÆ¦ö"“°¢6öç7B÷WGWCÖ&÷fVCöf–æÄÖ7FW"†¦ö"ÇÆ6çf2“¦çVÆÃ°¢6öç7B&ö¦V7E6fVCÖv—B&ö¦V7E&W7VÇDW†—7G2†VçbÆ¦ö"Æ÷WGWB“°¢6öç7B·7F–Ä6æF–FFTö&¦V7BÇ7F–Ä&÷fÄö&¦V7EÓÖv—B&öÖ—6RæÆÂ…°¢VçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¶W’†¦ö"æ¦ö%ö–BÂ'7F–Âö6æF–FFRæ§6öâ"’’À¢VçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¶W’†¦ö"æ¦ö%ö–BÂ'7F–Âö&÷fÂæ§6öâ"’¢Ò“°¢ÆWB7F–Ä6æF–FFSÖçVÆÂÇ7F–Ä&÷fÃÖçVÆÃ°¢G'—°¢7F–Ä6æF–FFS×7F–Ä6æF–FFTö&¦V7Cöv—B7F–Ä6æF–FFTö&¦V7Bæ§6öâ‚“¦çVÆÃ°¢7F–Ä&÷fÃ×7F–Ä&÷fÄö&¦V7Cöv—B7F–Ä&÷fÄö&¦V7Bæ§6öâ‚“¦çVÆÃ°¢Ö6F6‡·Ğ¢6öç7B7F–Ä6æF–FFU6†Õ4„çFW7B…7G&–ær‡7F–Ä6æF–FFTö&¦V7Còæ7W7FöÔÖWFFFòç6†#SgÇÂ""’“ğ¢7F–Ä6æF–FFTö&¦V7Bæ7W7FöÔÖWFFFç6†#Sc¦çVÆÃ°¢ÆWB–×÷'FVCÖçVÆÃ°¢–b†÷WGWBbfVçbåDTÕô%TddU%õ#r—°¢6öç7B&V6÷&CÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¶W’†¦ö"æ¦ö%ö–BÆ÷WGWBæ†æFöfe÷&V6÷&B’“°¢–b‡&V6÷&B—°¢6öç7BÓÖv—B&V6÷&Bæ§6öâ‚“°¢6öç7BF&vWCÖÒç66†VÖÓÓÓ"bfÒæÖ7FW%÷6†#ScÓÓÖ÷WGWBæÖ7FW%÷6†#SbbfÒævVæW&F–öåöWF†÷&—¦VCÓÓÖfÇ6P¢öv—BVçbåDTÕô%TddU%õ#ræ†VB†ÒæÖsFµöÖ7FW%ö¶W’“¦çVÆÃ°¢–b‡F&vWBbgF&vWBç6—¦SÓÓÖ÷WGWBæÖ7FW%ö'—FW2bgF&vWBæ7W7FöÔÖWFFFòçFV6†æ–6ÅöÖ7FW%÷6†#ScÓÓÖ÷WGWBæÖ7FW%÷6†#Sbbf†W‚‡F&vWBæ6†V6·7V×3òç6†#SgÇÆæWr'&”'VffW"ƒ’“ÓÓÖ÷WGWBæÖ7FW%÷6†#Sb¢–×÷'FVCÖÓ°¢Ğ¢Ğ¢6öç7B&ö6W74ö&¦V7CÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¶W’†¦ö"æ¦ö%ö–BÂ'&ö6W76–ær×7FFRæ§6öâ"’“°¢ÆWB&ö6W76–æsÖçVÆÃ°¢–b‡&ö6W74ö&¦V7B—·G'—·&ö6W76–æsÖv—B&ö6W74ö&¦V7Bæ§6öâ‚—Ö6F6‡·×Ğ¢6öç7BWFô†öÆCÒ†¦ö"æ6÷'&V7F–öå÷Æâbg&ö6W76–æsòç7FGW3ÓÓÒ$„ôÄB"“°¢6öç7B&Wf—6–öãÖv—B&Wf—6–öäÆ–æ²†VçbÆ¦ö"æ¦ö%ö–B“°¢6öç7B—5&sÖ¦ö"æÖ–ÖSÓÓÒ&Æ–6F–öâ÷‚Ö6ÖW&×&r#°¢6öç7B&Wf–Wu7FFTö&¦V7CÖ—5&söv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¶W’†¦ö"æ¦ö%ö–BÂ'&Wf–Wr×7FFRæ§6öâ"’“¦çVÆÃ°¢ÆWB&Wf–Wu7FFSÖçVÆÃ°¢–b‡&Wf–Wu7FFTö&¦V7B—·G'—·&Wf–Wu7FFSÖv—B&Wf–Wu7FFTö&¦V7Bæ§6öâ‚—Ö6F6‡·×Ğ¢6öç7B&Wf–Wt†VCÖ—5&söv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"æ†VB†¶W’†¦ö"æ¦ö%ö–BÂ'&Wf–Wr÷6÷W&6R×&Wf–Wræ§r"’“¦çVÆÃ°¢6öç7B&Wf–Wu&VG“Ò—5&wÇÂ‡&Wf–Wu7FFSòç7FGW3ÓÓÒ%$TE’"b`¢&Wf–Wu7FFRç6÷W&6U÷6†#ScÓÓÖ¦ö"ç6÷W&6U÷6†#Sbb`¢&Wf–Wt†VBbg&Wf–Wt†VBç6—¦SÓÓ×&Wf–Wu7FFRç&Wf–Wuö'—FW2b`¢&Wf–Wt†VBæ‡GGÖWFFFòæ6öçFVçEG—SÓÓÒ&–ÖvRö§Vr"b`¢&Wf–Wt†VBæ7W7FöÔÖWFFFòç6†#ScÓÓ×&Wf–Wu7FFRç&Wf–Wu÷6†#Sbb`¢&Wf–Wt†VBæ7W7FöÔÖWFFFòç6÷W&6U÷6†#ScÓÓÖ¦ö"ç6÷W&6U÷6†#Sbb`¢&Wf–Wt†VBæ6†V6·7V×3òç6†#Sbbf†W‚‡&Wf–Wt†VBæ6†V6·7V×2ç6†#Sb“ÓÓ×&Wf–Wu7FFRç&Wf–Wu÷6†#Sb“°¢&WGW&â·ÆBÆ&÷fVBÆ–×÷'FVBÇ&ö6W76–ærÇ&Wf—6–öâÆWFô†öÆBÇ&Wf–Wu&VG’Ç&Wf–Wu7FFRÆ6çf2Æ÷WGWBÇ&ö¦V7E6fVBÀ¢7F–Ä6æF–FFRÇ7F–Ä6æF–FFU6†Ç7F–Ä&÷fÂÆ6ä66WD6çf5v&æ–ærÆ6çf5v&æ–æwÓ°§Ğ¢òò7V66W76gVÂD”db&VF&6²—2æ÷B&ööböb6÷'&V7FVB6ÖW&vVöÖWG'’à¦gVæ7F–öâÖV7W&VDvVöÖWG'”†öÆB‡—°¢–b‚—&WGW&âfÇ6S°¢–b‡æf–æÅ÷ÇVÖ%öÆ–æU÷&Wf–Wsòç7FGW3ÓÓÒ%$U4”ETÅô5U%dEU$UôDUDT5DTB'ÇÇæWFõö÷F–75ö6÷'&V7F–öãòçÇVÖ%öÆ–æU÷&Wf–Wsòç7FGW3ÓÓÒ%$U4”ETÅô5U%dEU$UôDUDT5DTB"—&WGW&âG'VS°¢–b‡æ6÷'&V7F–öãòçW'7V7F—fUö6÷'&V7FVCÓÓ×G'VR—&WGW&âfÇ6S°¢6öç7Bg×æWFõ÷fW'F–6Å÷W'7V7F—fUö6÷'&V7F–öã°¢–b‡gòæVæv–æSÓÓÒ$uT”DUô4ÔU$õ$õDD”ôåõc"bggç7FGW3ÓÓÒ$„ôÄB"—&WGW&âG'VS°¢–b‡gòç7FGW3ÓÓÒ$„ôÄB"bbõ4dUô5$õÄ4åd5ôÄ”Ô•BòçFW7B‡gç&V6öçÇÂ""’bggæWf–FVæ6SòææwVÆ%÷7W÷'E÷&F–óãÒãƒ—&WGW&âG'VS°¢6öç7Bg&öçFÃ×gòæg&öçFÆ—G•÷&Wf–Ws°¢–b‡æWFõövVöÖWG'•öæÇ—6—3òç6VÖçF–5öGf–6SòæÖöFSÓÓÒ$Ô”åõÄäR"bb†g&öçFÃòæ–çFVçCÓÓÒ$e$ôåEô4äD”DDR"be²$Ä”TB"Â$äõô4„ätUôäTTDTB%Òæ–æ6ÇVFW2†g&öçFÂç7FGW2’’—&WGW&âG'VS°¢–b†g&öçFÃòæ–çFVçCÓÓÒ$e$ôåEô4äD”DDR"bfg&öçFÂç7FGW3ÓÓÒ$„ôÄB"—&WGW&âG'VS°¢6öç7B×æWFõövVöÖWG'•öæÇ—6—2ÇcÖòçfW'F–6Ç3°¢6öç7B–çFVçCÖòç66VæSòæ–çFVçC°¢òò7G&öærF—7G&–'WFVBWf–FVæ6Röb&W6–GVÂF–ÇB×W7Bæ÷B&R†–FFVâ'’Tä´äõtâ66VæR6Æ76–f–6F–öâà¢6öç7BVæ6÷'&V7FVC×æWFõövVöÖWG'•ö6÷'&V7F–öãòç7FGW2ÓÒ$Ä”TB"bggòç7FGW2ÓÒ$Ä”TB#°¢6öç7B&÷FV7FVE66VæSÖòç6VÖçF–5öGf–6SòæÖöFSÓÓÒ%$U4U%dUôDUD‚"be²%õ%E$•B"Â%$Uõ%DtR"Â%äõ$Ô"Â$ÄäE44R"Â%5DtR%Òæ–æ6ÇVFW2†ç6VÖçF–5öGf–6RçG—R“°¢–b‚&÷FV7FVE66VæRbgVæ6÷'&V7FVBbggòç7FGW3ÓÓÒ$„ôÄB"bgcòç7FGW3ÓÓÒ$„ôÄB"b`¢†òçfW'F–6Å÷G&6µö6÷VçGÇÃ“ãÓbbgbç7F–Å÷…÷7ããÒã3bgbç7F–Å÷•÷7ããÒã#Rb`¢çVÖ&W"æ—4f–æ—FR‡bæÖVF–å÷F–ÇEöFVr’bdÖF‚æ'2‡bæÖVF–å÷F–ÇEöFVr“ãÒãsR—&WGW&âG'VS°¢–b‚&÷FV7FVE66VæRbgVæ6÷'&V7FVBbfòæWf–FVæ6UöVç6VÖ&ÆRb`¢†çfW'F–6Å÷G&6µö6÷VçGÇÃ“ãÓbbgcòç7F–Å÷…÷7ããÒã3bgcòç7F–Å÷•÷7ããÒã#Rb`¢‚‡còç7FGW3ÓÓÒ$4äD”DDUôdõ%õdÄ”DD”ôâ"bdÖF‚æ'2‡bæÖVF–å÷F–ÇEöFVr“ãÒãSR—ÇÀ¢‡gòæWf–FVæ6SòæÖWF†öCÓÓÒ$D•5E$”%UDTEõE$4µô4ôå4Tå5U5õc"bfçfW'F–6Å÷“ö'5öFVsãÓãR’’—&WGW&âG'VS°¢–b‚²$ätÄR"Â$e$ôåEô4äD”DDR%Òæ–æ6ÇVFW2†–çFVçB—ÇÇcòç7FGW2ÓÒ$4äD”DDUôdõ%õdÄ”DD”ôâ"—&WGW&âfÇ6S°¢&WGW&âçVÖ&W"æ—4f–æ—FR‡bæÖVF–å÷F–ÇEöFVr’bdÖF‚æ'2‡bæÖVF–å÷F–ÇEöFVr“âãSRb`¢æWFõövVöÖWG'•ö6÷'&V7F–öãòç7FGW2ÓÒ$Ä”TB"bgæWFõ÷fW'F–6Å÷W'7V7F—fUö6÷'&V7F–öãòç7FGW2ÓÒ$Ä”TB#°§Ğ¦gVæ7F–öâvVöÖWG'”†öÆE&V6öâ‡—°¢–b‚ÖV7W&VDvVöÖWG'”†öÆB‡’—&WGW&âçVÆÃ°¢–b‡æf–æÅ÷ÇVÖ%öÆ–æU÷&Wf–Wsòç7FGW3ÓÓÒ%$U4”ETÅô5U%dEU$UôDUDT5DTB'ÇÇæWFõö÷F–75ö6÷'&V7F–öãòçÇVÖ%öÆ–æU÷&Wf–Wsòç7FGW3ÓÓÒ%$U4”ETÅô5U%dEU$UôDUDT5DTB"—&WGW&â%$U4”ETÅô5U%dEU$R#°¢6öç7Bg×æWFõ÷fW'F–6Å÷W'7V7F—fUö6÷'&V7F–öã°¢–b‡æWFõövVöÖWG'•öæÇ—6—3òç6VÖçF–5öGf–6SòæÖöFSÓÓÒ$Ô”åõÄäR'ÇÇgòæg&öçFÆ—G•÷&Wf–Wsòæ–çFVçCÓÓÒ$e$ôåEô4äD”DDR"bggæg&öçFÆ—G•÷&Wf–Wrç7FGW3ÓÓÒ$„ôÄB"—&WGW&â$e$ôåDÅô„U5õTä4ôäd•$ÔTB#°¢–b‡gòç7FGW3ÓÓÒ$„ôÄB"bbõ4dUô5$õÄ4åd5ôÄ”Ô•BòçFW7B‡gç&V6öçÇÂ""’—&WGW&â$eTÄÅôU…DTåEôÄ”Ô•B#°¢&WGW&â%dU%D”4Å5õTä4ôäd•$ÔTB#°§Ğ¢òòF†R&R×&öÆÂ66VæRÆ&VÂ—2æ÷BWF†÷&—FF—fRgFW"&ö¦V7F—fR6÷'&V7F–öâà¦gVæ7F–öâVffV7F—fTvVöÖWG'”–çFVçB‡—°¢6öç7B&Vf÷&S×òæWFõövVöÖWG'•öæÇ—6—3òç66VæSòæ–çFVçGÇÂ%Tä´äõtâ#°¢6öç7B6VÖçF–3×òæWFõövVöÖWG'•öæÇ—6—3òç6VÖçF–5öGf–6S°¢–b‡6VÖçF–3òæÖöFSÓÓÒ%$U4U%dUôDUD‚"—&WGW&â6VÖçF–2çG—SÓÓÒ$ätÄR'ÇÅ²$„”Åô”åDU$”õ""Â%U%5T5D•dUô”åDU$”õ"%Òæ–æ6ÇVFW2‡6VÖçF–2çG—R“ò$ätÄR#¢%Tä´äõtâ#°¢6öç7B—F6ƒ×òæWFõ÷fW'F–6Å÷W'7V7F—fUö6÷'&V7F–öã°¢6öç7BgFW#×—F6ƒòç7FGW3ÓÓÒ$Ä”TB#÷—F6‚æg&öçFÆ—G•÷&Wf–Wsòæ–çFVçC¦çVÆÃ°¢–b†&Vf÷&SÓÓÒ$ätÄR'ÇÆgFW#ÓÓÒ$ätÄR"—&WGW&â$ätÄR#°¢&WGW&âgFW#ÓÓÒ$e$ôåEô4äD”DDR#ò$e$ôåEô4äD”DDR#¦&Vf÷&SÓÓÒ$e$ôåEô4äD”DDR"bb‚gFW'ÇÆgFW#ÓÓÒ$e$ôåEô4äD”DDR"“ò$e$ôåEô4äD”DDR#¢%Tä´äõtâ#°§Ğ¦gVæ7F–öâ6ävVöÖWG'•&WG'’†¦ö"Æ—°¢–b†ç&Wf—6–öçÇÆæ&÷fVGÇÂ†¦ö"ç&Wf—6–öåöçV×ÇÃ“ãÓ"—&WGW&âfÇ6S°¢–b‚çbf¦ö"ç&VçEö¦ö%ö–Bbe²$„ôÄB"Â$d”ÄTB%Òæ–æ6ÇVFW2†ç&ö6W76–æsòç7FGW2’—&WGW&âG'VS°¢–b†æWFô†öÆBbf¦ö"æ6÷'&V7F–öå÷ÆãòçG—SÓÓÒ$tTôÔUE%•ôd4DUõTEõc"—&WGW&âG'VS°¢–b‚ç—&WGW&âfÇ6S°¢–b†æBbb†æBæFV6—6–öãÓÓÒ%$Utõ$µõ$UTU5DTB"bfæBæ6FVv÷&–W3òæÆVæwFƒÓÓÓbfæBæ6FVv÷&–W5³ÓÓÓÒ&vVöÖWG'’"’—&WGW&âfÇ6S°¢6öç7BgÖçæWFõ÷fW'F–6Å÷W'7V7F—fUö6÷'&V7F–öã°¢–b‡gòç7FGW3ÓÓÒ$Ä”TB"bbgæg&öçFÆ—G•÷&Wf–Wr—&WGW&âG'VS°¢–b‡gòæg&öçFÆ—G•÷&Wf–Wsòç7FGW3ÓÓÒ$„ôÄB'ÇÇgòç7FGW3ÓÓÒ$„ôÄB"bbõ4dUô5$õÄ4åd5ôÄ”Ô•BòçFW7B‡gç&V6öçÇÂ""’—&WGW&âG'VS°¢–b†æCòæFV6—6–öãÓÓÒ%$Utõ$µõ$UTU5DTB"bfVffV7F—fTvVöÖWG'”–çFVçB†ç’ÓÒ$e$ôåEô4äD”DDR"—&WGW&âG'VS°¢–b†VffV7F—fTvVöÖWG'”–çFVçB†ç“ÓÓÒ$ätÄR"bfçæWFõövVöÖWG'•öæÇ—6—2—&WGW&âG'VS°¢–b†ÖV7W&VDvVöÖWG'”†öÆB†ç’—&WGW&âG'VS°¢–b†çæWFõövVöÖWG'•ö6÷'&V7F–öãòçöÆ–7•÷fW'6–öãÓÓÓ"—&WGW&âfÇ6S°¢&WGW&âÖV7W&VDvVöÖWG'”†öÆB†ç—ÇÂ‚æBbbçæWFõövVöÖWG'•ö6÷'&V7F–öâbb†¦ö"ç&Wf—6–öåöçV×ÇÃ“ÓÓÓ—ÇÀ¢†çæWFõövVöÖWG'•öæÇ—6—3òç66VæSòæ–çFVçCÓÓÒ$ätÄR"“°§Ğ¦gVæ7F–öâ6÷W&6UfW&–f–6F–öâ†¦ö"Æ—°¢6öç7BÖçÆ6†V6·3×òçö6†V6·7ÇÇ·Ó°¢òòF†—2—2G'WF†gVÂ&V6÷&BöbWFöÖFVB6†V6·2ÂäõBâ&÷fÂöb†÷FòVÆ—G’à¢6öç7B6†ô³Ö6†V6·2å4õU$4Uõ4„#ScÓÓÒ%52"bgòç6÷W&6U÷6†#ScÓÓÖ¦ö"ç6÷W&6U÷6†#Sc°¢6öç7B&7FW$ô³×6†ô²be³‚ÃeÒæ–æ6ÇVFW2‡òç6÷W&6U÷6–væÅö&—G2’b`¢çVÖ&W"æ—4–çFVvW"‡òçv–GF‚’bdçVÖ&W"æ—4–çFVvW"‡òæ†V–v‡B’b`¢çv–GFƒãÓ3#bgæ†V–v‡CãÓ3#°¢6öç7BWFôÆWfVÆÆVC×&7FW$ô²bf6†V6·2äUDõôtTôÔUE%•ô4õ%$T5DTCÓÓÒ%52#°¢6öç7BWFõW'7V7F—fS×&7FW$ô²bf6†V6·2äUDõõdU%D”4ÅõU%5T5D•dUô4õ%$T5DTCÓÓÒ%52#°¢6öç7B÷F–73×òæWFõö÷F–75ö6÷'&V7F–öçÇÆçVÆÃ°¢6öç7BF—7F÷'F–öãÖ÷F–73òæF—7F÷'F–öçÇÆçVÆÃ°¢6öç7B6Ö÷F–73òæ6‡&öÖF–5ö&W'&F–öçÇÆçVÆÃ°¢6öç7Bf–væWGFSÖ÷F–73òçf–væWGF–æwÇÆçVÆÃ°¢6öç7BWFô÷F–73×&7FW$ô²bf6†V6·2äUDõôÄTå5ôD•5Dõ%D”ôåô4õ%$T5DTCÓÓÒ%52#°¢6öç7BvVöÖWG'”ÖöF–f–VC×&7FW$ô²bf6†V6·2ätTôÔUE%•õE$å4dõ$ÕôUd”DTä4TCÓÓÒ%52"b`¢ævVöÖWG'“ÓÓÒ$4ôåE$ôÄÄTEõ$ô¤T5D•dUõt%#°¢6öç7BvVöÖWG'•Væ6†ævVC×&7FW$ô²bf6†V6·2ätTôÔUE%•õTä4„ätTCÓÓÒ%52"b`¢ævVöÖWG'“ÓÓÒ$”DTåD•E•ôäõô4õ%$T5D”ôâ#°¢&WGW&â°¢7FGW3§6†ô²bg&7FW$ô³ò%DT4„ä”4Åõ52#§ò$”ä4ôÕÄUDUôUd”DTä4R#¢%TäD”är"À¢6†#Se÷7FGW3§6†ô³ò%52#§ò$äõEô4ôäd•$ÔTB#¢%TäD”är"À¢&7FW%÷7FGW3§&7FW$ô³ò%52#§ò$äõEô4ôäd•$ÔTB#¢%TäD”är"À¢vVöÖWG'•÷&W6W'fF–öã¦ÖV7W&VDvVöÖWG'”†öÆB‡“ò$tTôÔUE%•ô„ôÄB#§òæ6÷'&V7F–öãòævVöÖWG'•÷&VfW&Væ6SÓÓÒ%dU$”d”TEõ$TåEôÔ5DU""bgævVöÖWG'’ÓÒ$”DTåD•E•ôäõô4õ%$T5D”ôâ#ò$4õ%$T5DTEõTäD”äuô…TÔåõ#¦vVöÖWG'”ÖöF–f–VCò$4õ%$T5DTEõTäD”äuô…TÔåõ# ¢WFõW'7V7F—fSò$UDõõU%5T5D•dUõTäD”äuô…TÔåõ# ¢WFôÆWfVÆÆVCò$UDõôÄUdTÄÄTEõTäD”äuô…TÔåõ# ¢WFô÷F–73ò$UDõôõD”55õTäD”äuô…TÔåõ# ¢vVöÖWG'•Væ6†ævVCò%52#§ò$äõEô4ôäd•$ÔTB#¢%TäD”är"À¢Ö–ÖS¦¦ö"æÖ–ÖRÇ6÷W&6Uö'—FW3¦¦ö"ç6÷W&6Uö'—FW2À¢6÷W&6U÷6†#Sc¦¦ö"ç6÷W&6U÷6†#SbÀ¢6÷W&6Uö¶–æC§òç6÷W&6Uö¶–æGÇÂ%$5DU""À¢&uöFV6öFW#§òç&uöFV6öFW'ÇÆçVÆÂÀ¢v–GFƒ§&7FW$ô³÷çv–GFƒ¦çVÆÂÆ†V–v‡C§&7FW$ô³÷æ†V–v‡C¦çVÆÂÀ¢6–væÅö&—G3§&7FW$ô³÷ç6÷W&6U÷6–væÅö&—G3¦çVÆÂÀ¢Ç†ö†æFÆ–æs§&7FW$ô³ò‡æÇ†ö†æFÆ–æwÇÂ&æöæR"“¦çVÆÂÀ¢÷F–6Å÷&öf–ÆS¦6†V6·2äUDõôõD”55õ$ôd”ÄUõdU$”d”TCÓÓÒ%52#ò%dU$”d”TB# ¢÷F–73ò$„ôÄEõ$ôd”ÄUôäõEõdU$”d”TB#¢$äõEõU$dõ$ÔTB"À¢÷F–6Åö6÷'&V7F–öã¦F—7F÷'F–öãòç7FGW3ÓÓÒ$Ä”TB#ò%$ôd”ÄUôÄ”TEõTäD”äuõd•5TÅõ# ¢F—7F÷'F–öãòç7FGW3ÓÓÒ$äõô4„ätUôäTTDTB#ò$äõô4„ätUôäTTDTB# ¢F—7F÷'F–öãòç7FGW3ÓÓÒ$„ôÄB#ò$„ôÄEõTä4Ä”%$DTB#¢$äõEõU$dõ$ÔTB"À¢÷F–6Åö6÷'&V7F–öå÷&V6öã¦F—7F÷'F–öãòç&V6öçÇÆçVÆÂÀ¢ÇVÖ%öÆ–æU÷&Wf–Ws§òæf–æÅ÷ÇVÖ%öÆ–æU÷&Wf–WwÇÆçVÆÂÀ¢g&öçFÅöÆö6µ÷&Wf–Ws§òæf–æÅög&öçFÅ÷&Wf–WwÇÆçVÆÂÀ¢÷F–6Å÷ÇVÖ%öÆ–æU÷&Wf–Ws¦÷F–73òçÇVÖ%öÆ–æU÷&Wf–WwÇÆçVÆÂÀ¢÷F–6Å÷&öf–ÆU÷7G&VæwFƒ¦F—7F÷'F–öãòç&öf–ÆU÷7G&VæwFƒóöF—7F÷'F–öãòç&öf–ÆU÷7FvSòç&öf–ÆU÷7G&VæwFƒóöçVÆÂÀ¢&W6–GVÅ÷&F–Åö6÷'&V7F–öã¦÷F–73òç&W6–GVÅ÷&F–Åö6÷'&V7F–öçÇÆçVÆÂÀ¢6‡&öÖF–5ö&W'&F–öã¦6òç7FGW3ÓÓÒ$Ä”TB#ò%$ôd”ÄUôÄ”TEõTäD”äuõd•5TÅõ# ¢6òç7FGW3ÓÓÒ$äõô4„ätUôäTTDTB#ò$äõô4„ätUôäTTDTB# ¢6òç7FGW3ÓÓÒ$„ôÄB#ò$„ôÄB#¢$äõEõU$dõ$ÔTB"À¢6‡&öÖF–5ö&W'&F–öå÷&V6öã¦6òç&V6öçÇÆçVÆÂÀ¢f–væWGF–æs§f–væWGFSòç7FGW3ÓÓÒ$Ä”TB#ò%$ôd”ÄUôÄ”TEõTäD”äuõd•5TÅõ# ¢f–væWGFSòç7FGW3ÓÓÒ$äõô4„ätUôäTTDTB#ò$äõô4„ätUôäTTDTB# ¢f–væWGFSòç7FGW3ÓÓÒ$„ôÄB#ò$„ôÄB#¢$äõEõU$dõ$ÔTB"À¢f–væWGF–æu÷&V6öã§f–væWGFSòç&V6öçÇÆçVÆÂÀ¢W'7V7F—fUö6÷'&V7F–öã¦vVöÖWG'”ÖöF–f–VCò$4ôåE$ôÄÄTEõ$ô¤T5D•dUõTäD”äuõd•5TÅõ# ¢WFõW'7V7F—fSò$UDõõdU%D”4ÅõU%5T5D•dUõTäD”äuõd•5TÅõ# ¢WFôÆWfVÆÆVCò$UDõô4ÔU$õ$ôÄÅõTäD”äuõd•5TÅõ#¢$äõEõU$dõ$ÔTB"À¢W‡÷7W&Uö6÷'&V7F–öã§òæWFõ÷†÷FöÖWG&–5ö6÷'&V7F–öãòæW‡÷7W&U÷7FGW7ÇÂ$äõEõU$dõ$ÔTB"À¢†÷FöÖWG&–5÷öÆ–7“§òæWFõ÷†÷FöÖWG&–5ö6÷'&V7F–öãòçöÆ–7—ÇÆçVÆÂÀ¢†÷FöÖWG&–5öWf–FVæ6S§òæWFõ÷†÷FöÖWG&–5ö6÷'&V7F–öãòæWf–FVæ6WÇÆçVÆÂÀ¢W‡÷7W&Uö6÷'&V7F–öå÷&V6öã§òæWFõ÷†÷FöÖWG&–5ö6÷'&V7F–öãòæW‡÷7W&U÷&V6öçÇÆçVÆÂÀ¢6öÆ÷%ö6÷'&V7F–öå÷&V6öã§òæWFõ÷†÷FöÖWG&–5ö6÷'&V7F–öãòæ6öÆ÷%÷&V6öçÇÆçVÆÂÀ¢6öÆ÷%ö6÷'&V7F–öã§òç6÷W&6Uö¶–æCÓÓÒ$4ÔU$õ$r"bf6†V6·2å$uô4ÔU$õt%ôÄ”TCÓÓÒ%52#ğ¢‡òæWFõ÷†÷FöÖWG&–5ö6÷'&V7F–öãòæ6öÆ÷%÷7FGW3ÓÓÒ$Ä”TB#ò$4ÔU$õt%õÅU5õ$U4”ETÅôÄ”TB# ¢òæWFõ÷†÷FöÖWG&–5ö6÷'&V7F–öãòæ6öÆ÷%÷7FGW3ÓÓÒ$äõô4„ätUôäTTDTB#ò$4ÔU$õt%ôÄ”TB# ¢$4ÔU$õt%ôÄ”TEõ$U4”ETÅô„ôÄB"“ ¢òæWFõ÷†÷FöÖWG&–5ö6÷'&V7F–öãòæ6öÆ÷%÷7FGW7ÇÂ$äõEõU$dõ$ÔTB"À¢f—7VÅ÷&Wf–Ws¦æCòæFV6—6–öãÓÓÒ$$õdTB#ò$”ä4ÅTDTEô”åô$õdTEõDT4…õ# ¢æCòæFV6—6–öãÓÓÒ%$Utõ$µõ$UTU5DTB#ò%$Utõ$µõ$UTU5DTB#¢%TäD”äuô…TÔåõ"À¢fW&–f–VE÷&ööe÷6†§òæÖ7FW%÷6†#SgÇÆçVÆÀ¢Ó°§Ğ¦gVæ7F–öâ&V¦V7FVE&Wf–WufW&–f–VB†ö&¢Æ¦ö"—°¢&WGW&â†ö&¢bfö&¢ç6—¦SãÓBbfö&¢ç6—¦SÃÓcB£#B£#Bbfö&¢æ‡GGÖWFFFòæ6öçFVçEG—SÓÓÒ&–ÖvRö§Vr"b`¢ö&¢æ7W7FöÔÖWFFFòæ¶–æCÓÓÒ%TådU$”d”TEõDT4…õ$Ud”Ur"bfö&¢æ7W7FöÔÖWFFFòæ¦ö%ö–CÓÓÖ¦ö"æ¦ö%ö–Bb`¢ö&¢æ7W7FöÔÖWFFFòç6÷W&6U÷6†#ScÓÓÖ¦ö"ç6÷W&6U÷6†#Sbbe4„çFW7B†ö&¢æ7W7FöÔÖWFFFòç6†#SgÇÂ""’b`¢ö&¢æ6†V6·7V×3òç6†#Sbbf†W‚†ö&¢æ6†V6·7V×2ç6†#Sb“ÓÓÖö&¢æ7W7FöÔÖWFFFç6†#Sb“°§Ğ¦6öç7BÄ•dUõ5DtUôäÔU3Õ²&÷F–72"Â'†÷FöÖWG'’"Â&vVöÖWG'’"Â'&V¦V7FVB%Ó°¦gVæ7F–öâ7FvU&Wf–Wt¶W’†¦ö"Ç7FvR—·&WGW&â¶W’†¦ö"æ¦ö%ö–BÇ7FvSÓÓÒ'&V¦V7FVB#ò&F–væ÷7F–72÷&V¦V7FVB×&Wf–Wræ§r#¢&F–væ÷7F–72÷7FvRÒ"·7FvR²"æ§r"“·Ğ¦7–æ2gVæ7F–öâ7FvU&Wf–WtWf–FVæ6R†VçbÆ¦ö"Ç7FvR—°¢–b‚Ä•dUõ5DtUôäÔU2æ–æ6ÇVFW2‡7FvR’—&WGW&âçVÆÃ°¢6öç7BƒÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"æ†VB‡7FvU&Wf–Wt¶W’†¦ö"Ç7FvR’’ÆÓÖƒòæ7W7FöÔÖWFFF°¢6öç7B|ïÎ-¢G§²ÚîÆ­y×&6U÷6†#Sc¦¦ö"ç6÷W&6U÷6†#SbÇ6÷W&6U÷Væ6†ævVC§G'VRÇ&VçEöFV6—6–öåö×WFFVC¦fÇ6RÀ¢66WFVE÷&Wf–Wuö6öçFW‡C¦6öçFW‡BÆ7&VFVEöC¦æWrFFR‚’çFô•4õ7G&–ær‚—Ó°¢6öç7B6fVCÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB†¶W’†–BÂ'&Wv÷&²÷&Wf—6–öâæ§6öâ"’Ä¥4ôâç7G&–æv–g’†Æ–æ²’Ç°¢öæÇ”–c¦æWr†VFW'2‡²$–bÔæöæRÔÖF6‚#¢"¢'Ò’Æ‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'×Ò“°¢–b‚6fVB—¶v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"æFVÆWFR†¶W’†6†–ÆBæ¦ö%ö–BÂ&¦ö"æ§6öâ"’“·&WGW&â§6öâ‡¶W'&÷#¢'&Wf—6–öå÷&6Uö6öæfÆ–7B'ÒÃC’“·Ğ¢ÆWB7F'FVCÖfÇ6S°¢G'—¶v—BVçbåE$õ”4äõDT4…õtõ$´dÄõræ7&VFR‡¶–C¦6†–ÆBæ¦ö%ö–BÇ&×3§¶¦ö%ö–C¦6†–ÆBæ¦ö%ö–G×Ò“·7F'FVC×G'VS·Ğ¢6F6‚†W'&÷"—¶v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB†¶W’†6†–ÆBæ¦ö%ö–BÂ'&ö6W76–ær×7FFRæ§6öâ"’Ä¥4ôâç7G&–æv–g’‡°¢¦ö%ö–C¦6†–ÆBæ¦ö%ö–BÇ7FGW3¢$„ôÄB"Ç7FvS¢&66WFVE÷&Wv÷&µöF—7F6…ö†öÆB"Ç&öw&W73¦çVÆÂÀ¢W'&÷#¥7G&–ær†W'&÷#òæÖW76vWÇÆW'&÷"’ç6Æ–6RƒÃ#S’ÆÖW76vS¢-	Míí-­İR}ı=]İâ	ıİı-½’-İ"í]İÒâ ¢Ò’Ç¶‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'×Ò“·Ğ¢&WGW&â§6öâ‡¶ö³§G'VRÆ¦ö%ö–C¦6†–ÆBæ¦ö%ö–BÇ&VçEö¦ö%ö–C¦–BÇ&Wf—6–öåöçVÓ§fW'6–öâÇ7FGW3§7F'FVCò%TUTTB#¢$„ôÄB"À¢v÷&¶fÆ÷u÷7F'FVC§7F'FVBÇ6÷W&6U÷Væ6†ævVC§G'VRÇ&VçEöFV6—6–öåö×WFFVC¦fÇ6RÆvVæW&F–öå÷7F'FVC¦fÇ6WÒÃ#“°¢Ğ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"övVöÖWG'’ÖW‡W&–Væ6RÖfVVF&6²"bfÖWF†öCÓÓÒ%õ5B"—°¢ÆWB–çWC·G'—¶–çWCÖv—B&WVW7Bæ§6öâ‚—Ö6F6‡·&WGW&â§6öâ‡¶W'&÷#¢&–çfÆ–Eö§6öâ'ÒÃC—Ğ¢6öç7BWfVçCÖv—B&V6÷&DvVöÖWG'”W‡W&–Væ6TfVVF&6²†VçbÆ¦ö"Æ–çWB“°¢&WGW&âWfVçCö§6öâ‡¶ö³§G'VRÆWfVçGÒÃ#“¦§6öâ‡¶W'&÷#¢&6æF–FFUöfVVF&6µö–çfÆ–Eö÷%ö–çFVw&—G•ô„ôÄB'ÒÃC#"“°¢Ğ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"÷7FGW2"bfÖWF†öCÓÓÒ$tUB"—°¢6öç7B÷WC×7FFR†¦ö"Æ“°¢÷WBç&V¦V7FVE÷&Wf–Wuöf–Æ&ÆSÖ÷WBç7FGW3ÓÓÒ$d”ÄTB"bbçbg&V¦V7FVE&Wf–WufW&–f–VB†v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"æ†VB†¶W’†–BÂ&F–væ÷7F–72÷&V¦V7FVB×&Wf–Wræ§r"’’Æ¦ö"“°¢6öç7B7FvW3Ò†v—B&öÖ—6RæÆÂ„Ä•dUõ5DtUôäÔU2æÖ‡7FvSÓç7FvU&Wf–WtWf–FVæ6R†VçbÆ¦ö"Ç7FvR’’’’æf–ÇFW"„&ööÆVâ“°¢÷WBç7FvU÷&Wf–Ww3Öv—B&öÖ—6RæÆÂ‡7FvW2æÖ†7–æ2WcÓâ‡²ââæWbÆ66WFVC¢v—B7FvU&Wf–Wr†VçbÆ¦ö"ÆWb—Ò’’“°¢÷WBæ6å÷&W7VÖU÷&ö6W76–æsÒv—B6å&W7VÖUFV6†æ–6Â†VçbÆ¦ö"Æ“°¢÷WBæ6å÷&WG'•öf–ÆVCÕ²$d”ÄTB"Â$„ôÄB"Â%ô”åDTu$•E•ô„ôÄB"Â$tTôÔUE%•ô„ôÄB%Òæ–æ6ÇVFW2†÷WBç7FGW2’bbç&Wf—6–öâbb†¦ö"ç&Wf—6–öåöçV×ÇÃ“Ã#°¢÷WBæ6å÷&Wv÷&µ÷7FvS×7FvW2æÆVæwFƒãbbç&Wf—6–öâbb†¦ö"ç&Wf—6–öåöçV×ÇÃ“Ã"be²%TUTTB"Â%$ô4U54”är"Â%DT4„ä”4ÅõõTäD”är"Â$t•D”äuô…TÔåõ"Â$d”ÄTB"Â$„ôÄB"Â%ô”åDTu$•E•ô„ôÄB"Â$tTôÔUE%•ô„ôÄB%Òæ–æ6ÇVFW2†÷WBç7FGW2“°¢6öç7B¶G&gBÆfVVF&6µÓÖv—B&öÖ—6RæÆÂ…¶G&gDÖ7FW"†VçbÆ¦ö"Æ’ÆvVöÖWG'”fVVF&6²†VçbÆ¦ö"•Ò“°¢÷WBæG&gE÷&W7VÇCÖG&gC÷·&Wf—6–öã¦G&gBæ¦ö"ç&Wf—6–öåöçV×ÇÃÇ&Wf–÷W3¦G&gBç&Wf–÷W2À¢6†#Sc¦G&gBçæÖ7FW%÷6†#SbÆvVöÖWG'•ö&÷fVC¦fÇ6WÓ¦çVÆÃ°¢÷WBævVöÖWG'•öfVVF&6³ÖfVVF&6³òæÆ&VÇÇÆçVÆÃ°¢6öç7B&V6÷&CÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¶W’†–BÂ'66VæRÖ–çFVÆÆ–vVæ6Ræ§6öâ"’“°¢6öç7B66VæS×&V6÷&Cöv—B&V6÷&Bæ§6öâ‚“¦çVÆÃ°¢÷WBç66VæUö–çFVÆÆ–vVæ6S×66VæSòç6÷W&6U÷6†#ScÓÓÖ¦ö"ç6÷W&6U÷6†#Sc÷66VæTf÷%7FGW2‡66VæR“¦çVÆÃ°¢÷WBç66VæU÷f—6–öåöf–Æ&ÆSÒVçbäõTå$õUDU%ô•ô´U’be²&–ÖvRö§Vr"Â&–ÖvR÷ær"Â&–ÖvR÷vV'%Òæ–æ6ÇVFW2†¦ö"æÖ–ÖR’bf¦ö"ç6÷W&6Uö'—FW3ÃÔÔ…õUÄôC°¢&WGW&â§6öâ†÷WB“°¢Ğ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"öF–væ÷7F–72"bfÖWF†öCÓÓÒ$tUB"—°¢òòW"Ö÷væW"f÷&Vç6–2vFS²æò6V7&WG2Â&—fFRö&¦V7BU$Ç2÷"&rÖVF–à¢6öç7Bö&£Öv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¶W’†–BÂ'FV6†æ–6Â÷æ§6öâ"’“°¢6öç7B&ööcÖö&£öv—Bö&¢æ§6öâ‚’æ6F6‚‚‚“ÓæçVÆÂ“¦çVÆÃ°¢6öç7BÖ7FW$¶W“Ö¶W’†–BÂ'FV6†æ–6ÂöÖ7FW#bçF–b"“°¢6öç7B†VC×&ööcöv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"æ†VB†Ö7FW$¶W’“¦çVÆÃ°¢6öç7B&Vf—ƒÖ†VCöv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†Ö7FW$¶W’Ç·&ævS§¶öfg6WC£ÆÆVæwFƒ£G×Ò“¦çVÆÃ°¢6öç7B'—FW3×&Vf—ƒöæWrV–çC„'&’†v—B&Vf—‚æ'&”'VffW"‚’“¦æWrV–çC„'&’‚“°¢6öç7B6–væGW&SÖ'—FW2æÆVæwFƒÓÓÓBbb€¢†'—FW5³ÓÓÓÓs2bf'—FW5³ÓÓÓÓs2bb†'—FW5³%ÓÓÓÓC'ÇÆ'—FW5³%ÓÓÓÓC2’bf'—FW5³5ÓÓÓÓ—ÇÀ¢†'—FW5³ÓÓÓÓsrbf'—FW5³ÓÓÓÓsrbf'—FW5³%ÓÓÓÓbb†'—FW5³5ÓÓÓÓC'ÇÆ'—FW5³5ÓÓÓÓC2’’“°¢6öç7B6†V6·3×°¢FV6†æ–6Å÷&ööe÷&W6VçC¢&ööbÀ¢FV6†æ–6Å÷7FGW5÷73§&ööcòçFV6†æ–6Å÷7FGW3ÓÓÒ%DT4„ä”4Åõõ52"À¢6÷W&6U÷&ööeöÖF6ƒ§&ööcòç6÷W&6U÷6†#ScÓÓÖ¦ö"ç6÷W&6U÷6†#SbÀ¢ö†G%ö'6VçC§&ööcòä„E%öÆ–VCÓÓÖfÇ6RÀ¢Ö7FW%÷6—¦UöÖF6ƒ¢††VBbg&ööbbf†VBç6—¦SÓÓ×&ööbæÖ7FW%ö'—FW2’À¢Ö7FW%ö6öçFVçE÷G—S¦†VCòæ‡GGÖWFFFòæ6öçFVçEG—SÓÓÒ&–ÖvR÷F–fb"À¢Ö7FW%ö7W7FöÕ÷6†öÖF6ƒ¢††VBbg&ööbbf†VBæ7W7FöÔÖWFFFòç6†#ScÓÓ×&ööbæÖ7FW%÷6†#Sb’À¢Ö7FW%ö6†V6·7VÕöÖF6ƒ¢††VBbg&ööbbf†VBæ6†V6·7V×3òç6†#Sbb`¢†W‚††VBæ6†V6·7V×2ç6†#Sb“ÓÓ×&ööbæÖ7FW%÷6†#Sb’À¢Ö7FW%÷F–fe÷6–væGW&S§6–væGW&RÀ¢&ævU÷&W7öç6Uö'—FW3¦'—FW2æÆVæwF‚À¢6W'fW%÷FV6†æ–6Å÷÷fW&–f–VC¢ç¢Ó°¢6öç7B6æF–FFSÖv—B&VEFV6†æ–6Ä6æF–FFR†VçbÆ–BÆ¦ö"“°¢6öç7B&ö6W76–æsÖF–væ÷7F–57FGW2†ç&ö6W76–ær“°¢6öç7B&tW'&÷#Õ7G&–ær‡&ö6W76–æræW'&÷'ÇÂ""“°¢6öç7B'G3×&tW'&÷"æÖF6‚‚õçFV6†æ–6Åõ÷&ööeô„ôÄC¢…´Õ¥õÒ²’ƒó£¢…´Õ¥òÅÒ²’“òBò“°¢&WGW&â§6öâ‡¶ö³§G'VRÇ66†VÖ£ÇöÆ–7“¢$Ô$”å5ôD”täõ5D”5õ$õDô4ôÅõc"Ç7FvS¢'FV6†æ–6Åö–çFVw&—G•öF–væ÷7F–2"À¢¦ö%ö–C¦–BÇ6÷W&6U÷6†#Sc¦¦ö"ç6÷W&6U÷6†#SbÇ&Wf—6–öåöçVÓ¦¦ö"ç&Wf—6–öåöçV×ÇÃÇ&VçEö¦ö%ö–C¦¦ö"ç&VçEö¦ö%ö–GÇÆçVÆÂÀ¢÷fW&ÆÃ¦çò%52#¢$„ôÄB"Æ6†V6·2Ç&ö6W76–ærÀ¢f–ÆVEöw&÷W§'G3òå³×ÇÆçVÆÂÆf–ÆVEö7&—FW&–§'G3òå³%Óòç7Æ—B‚"Â"—ÇÅµÒÀ¢6æF–FFUöf–Æ&ÆS¢6æF–FFRÆ6æF–FFRÀ¢æõövVæW&F–öå÷7F'FVC¦¦ö"æWFõövVæW&F–öâÓ×G'VWÒ“°¢Ğ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"÷&V6†V6²"bfÖWF†öCÓÓÒ%õ5B"—°¢6öç7BfW&–f–VCÖv—BfW&–f–VEFV6‚†VçbÆ¦ö"“°¢–b‡fW&–f–VB—°¢v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB†¶W’†–BÂ'&ö6W76–ær×7FFRæ§6öâ"’Ä¥4ôâç7G&–æv–g’‡°¢¦ö%ö–C¦–BÇ7FGW3¢$t•D”äuô…TÔåõ"Ç7FvS¢'FV6†æ–6Å÷÷fW&–f–VB"À¢&öw&W73£ÆÖW76vS¢%DT4‚Ô5DU"ıí-]]Òâ
+-İ-R]=â]íMİ­íÂâ"À¢vVæW&F–öå÷7F'FVC¦fÇ6RÇWFFVEöC¦æWrFFR‚’çFô•4õ7G&–ær‚¢Ò’Ç¶‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'×Ò“°¢&WGW&â§6öâ‡¶ö³§G'VRÇ7FGW3¢$t•D”äuô…TÔåõ"ÇFV6†æ–6ÅöÖ7FW%÷&VG“§G'VWÒ“°¢Ğ¢&WGW&â§6öâ‡¶ö³¦fÇ6RÇ7FGW3¢%ô”åDTu$•E•ô„ôÄB"À¢ÖW76vS¢-	ıí-]­ıí­İRıí½â	í-­í-RM=İí-­2M½òı}İ²â'ÒÃC’“°¢Ğ ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"÷&Wf–Wr×&WG'’"bfÖWF†öCÓÓÒ%õ5B"—°¢–b†¦ö"æÖ–ÖRÓÒ&Æ–6F–öâ÷‚Ö6ÖW&×&r'ÇÆ¦ö"ç7FGW2ÓÒ$t•D”äuõDT4…õ$ô4U54”är'ÇÆç&ö6W76–æwÇÆçÇÆæB¢&WGW&â§6öâ‡¶W'&÷#¢'&Wf–Wu÷&WG'•öæ÷EöÆÆ÷vVB'ÒÃC’“°¢–b†ç&Wf–Wu&VG’—&WGW&â§6öâ‡¶ö³§G'VRÇ7FGW3¢%$TE’'Ò“°¢–b‚VçbåE$õ”4äõDT4…õtõ$´dÄõr—&WGW&â§6öâ‡¶W'&÷#¢'FV6†æ–6Å÷v÷&¶fÆ÷uöæ÷Eö6öæf–wW&VB'ÒÃS2“°¢6öç7B÷&–v–æÃÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"æ†VB†¦ö"ç6÷W&6Uö¶W’“°¢–b‚÷&–v–æÇÇÆ÷&–v–æÂç6—¦RÓÖ¦ö"ç6÷W&6Uö'—FW7ÇÂ†÷&–v–æÂæ6†V6·7V×3òç6†#Scö†W‚†÷&–v–æÂæ6†V6·7V×2ç6†#Sb“¦÷&–v–æÂæ7W7FöÔÖWFFFòç6†#Sb’ÓÖ¦ö"ç6÷W&6U÷6†#Sb¢&WGW&â§6öâ‡¶W'&÷#¢&–Ö×WF&ÆUö÷&–v–æÅö–çFVw&—G•ô„ôÄB'ÒÃC’“°¢6öç7B7FFT¶W“Ö¶W’†–BÂ'&Wf–Wr×7FFRæ§6öâ"’ÆöÆCÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB‡7FFT¶W’“°¢6öç7B&WcÖöÆCöv—BöÆBæ§6öâ‚“¦çVÆÃ°¢6öç7BvSÔFFRææ÷r‚’ÔFFRç'6R‡&WcòçWFFVEöGÇÇ&WcòæGÇÆ¦ö"æ7&VFVEöB“°¢–b‡&Wbbe²%TUTTB"Â%$ô4U54”är%Òæ–æ6ÇVFW2‡&Wbç7FGW2’bfvSÃ3c—&WGW&â§6öâ‡¶ö³§G'VRÇ7FGW3§&Wbç7FGW7ÒÃ#"“°¢6öç7BÖ&³Öv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB‡7FFT¶W’Ä¥4ôâç7G&–æv–g’‡¶¦ö%ö–C¦–BÇ7FGW3¢%TUTTB"Ç7FvS¢'&Wf–Wu÷&WG'’"ÇWFFVEöC¦æWrFFR‚’çFô•4õ7G&–ær‚—Ò’Ç¶öæÇ”–c¦öÆC÷¶WFtÖF6†W3¦öÆBæWFwÓ¦æWr†VFW'2‡²$–bÔæöæRÔÖF6‚#¢"¢'Ò’Æ‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'×Ò“°¢–b‚Ö&²—&WGW&â§6öâ‡¶ö³§G'VRÇ7FGW3¢%TUTTB'ÒÃ#"“°¢G'—¶v—BVçbåE$õ”4äõDT4…õtõ$´dÄõræ7&VFR‡¶–C¦7'—Fòç&æFöÕUT”B‚’Ç&×3§¶¦ö%ö–C¦–BÇ&Wf–WuööæÇ“§G'VW×Ò—Ğ¢6F6‚†W'&÷"—¶v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB‡7FFT¶W’Ä¥4ôâç7G&–æv–g’‡¶¦ö%ö–C¦–BÇ7FGW3¢$d”ÄTB"Ç7FvS¢'&Wf–WuöF—7F6…öf–ÆVB"ÆW'&÷#¥7G&–ær†W'&÷#òæÖW76vWÇÆW'&÷"’ç6Æ–6RƒÃ#’ÇWFFVEöC¦æWrFFR‚’çFô•4õ7G&–ær‚—Ò’Ç¶‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'×Ò“·&WGW&â§6öâ‡¶W'&÷#¢'&Wf–WuöF—7F6…öf–ÆVB'ÒÃS2—Ğ¢&WGW&â§6öâ‡¶ö³§G'VRÇ7FGW3¢%TUTTB'ÒÃ#"“°¢Ğ ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"÷&ö6W72"bfÖWF†öCÓÓÒ%õ5B"—°¢òòW‡Æ–6—BW6W"7F–öâöæÇ’â†—7F÷&–6Â&Wv÷&²¦ö'2†fRF†V—"÷vâwV&FVBVçG'—ö–çG2à¢–b†¦ö"ç7FGW2ÓÒ$t•D”äuõDT4…õ$ô4U54”är'ÇÆç&ö6W76–æwÇÆçÇÆæB¢&WGW&â§6öâ‡¶W'&÷#¢'FV6†æ–6Å÷&ö6W76–æuöÇ&VG•÷7F'FVEö÷%öæ÷EöÆÆ÷vVB'ÒÃC’“°¢–b‚ç&Wf–Wu&VG’—&WGW&â§6öâ‡¶W'&÷#¢'6÷W&6U÷&Wf–Wuö×W7Eö&U÷f—6–&ÆUö&Vf÷&U÷&ö6W76–ær'ÒÃC’“°¢6öç7B66VæU&V6÷&CÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¶W’†–BÂ'66VæRÖ–çFVÆÆ–vVæ6Ræ§6öâ"’“°¢–b‡66VæU&V6÷&Bbg66VæUVæF–ær†v—B66VæU&V6÷&Bæ§6öâ‚’’—&WGW&â§6öâ‡¶W'&÷#¢'66VæUöæÇ—6—5÷VæF–ær'ÒÃC’“°¢–b‚VçbåE$õ”4äõDT4…õtõ$´dÄõr—&WGW&â§6öâ‡¶W'&÷#¢'FV6†æ–6Å÷v÷&¶fÆ÷uöæ÷Eö6öæf–wW&VB'ÒÃS2“°¢6öç7B÷&–v–æÃÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"æ†VB†¦ö"ç6÷W&6Uö¶W’“°¢6öç7BæF—fU6†Ö÷&–v–æÃòæ6†V6·7V×3òç6†#Scö†W‚†÷&–v–æÂæ6†V6·7V×2ç6†#Sb“¦çVÆÃ°¢6öç7BÖWFFF6†Ö÷&–v–æÃòæ7W7FöÔÖWFFFòç6†#SgÇÆçVÆÃ°¢–b‚÷&–v–æÇÇÆ÷&–v–æÂç6—¦RÓÖ¦ö"ç6÷W&6Uö'—FW7ÇÀ¢‚†æF—fU6†ÇÆÖWFFF6†’ÓÖ¦ö"ç6÷W&6U÷6†#Sb’¢&WGW&â§6öâ‡¶W'&÷#¢&–Ö×WF&ÆUö÷&–v–æÅö–çFVw&—G•ô„ôÄB'ÒÃC’“°¢6öç7BÖ&³Öv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB†¶W’†–BÂ'&ö6W76–ær×7FFRæ§6öâ"’Ä¥4ôâç7G&–æv–g’‡°¢¦ö%ö–C¦–BÇ7FGW3¢%TUTTB"Ç7FvS¢&÷W&F÷%÷&WVW7FVE÷FV6†æ–6ÅöæÇ—6—2"À¢&öw&W73£ÆÖW76vS¢-	--íİ½r‚]}íıİò­í]­mò}ı=]İ²ıâİm-âíı]-íâ"À¢7F'FVEö'•ö÷W&F÷#§G'VRÆvVæW&F–öå÷7F'FVC¦fÇ6RÆC¦æWrFFR‚’çFô•4õ7G&–ær‚¢Ò’Ç¶öæÇ”–c¦æWr†VFW'2‡²$–bÔæöæRÔÖF6‚#¢"¢'Ò’Æ‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'×Ò“°¢–b‚Ö&²—&WGW&â§6öâ‡¶W'&÷#¢'FV6†æ–6Å÷7F'E÷&6Uö÷%öÇ&VG•÷VWVVB'ÒÃC’“°¢G'—°¢v—BVçbåE$õ”4äõDT4…õtõ$´dÄõræ7&VFR‡¶–BÇ&×3§¶¦ö%ö–C¦–G×Ò“°¢Ö6F6‚†W'&÷"—°¢v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB†¶W’†–BÂ'&ö6W76–ær×7FFRæ§6öâ"’Ä¥4ôâç7G&–æv–g’‡°¢¦ö%ö–C¦–BÇ7FGW3¢$d”ÄTB"Ç7FvS¢&÷W&F÷%÷7F'Eöf–ÆVB"À¢W'&÷#¥7G&–ær†W'&÷#òæÖW76vWÇÆW'&÷"’ç6Æ–6RƒÃ#’À¢ÖW76vS¢-	}ı=¢íí-}­İRıíM--]mMÒâ	]íMİ¢í]İÒâ"ÆvVæW&F–öå÷7F'FVC¦fÇ6P¢Ò’Ç¶‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'×Ò“°¢&WGW&â§6öâ‡¶W'&÷#¢'FV6†æ–6Å÷v÷&¶fÆ÷uöF—7F6…öf–ÆVB"Ç6÷W&6U÷&W6W'fVC§G'VWÒÃS2“°¢Ğ¢&WGW&â§6öâ‡¶ö³§G'VRÆ¦ö%ö–C¦–BÇ7FGW3¢%TUTTB"Ç7FvS¢'FV6†æ–6ÅöæÇ—6—5÷VWVVB"À¢vVæW&F–öå÷7F'FVC¦fÇ6RÇ6÷W&6U÷&W6W'fVC§G'VWÒÃ#"“°¢Ğ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"÷6÷W&6R"bfÖWF†öCÓÓÒ$tUB"—°¢–b†¦ö"æÖ–ÖSÓÓÒ&Æ–6F–öâ÷‚Ö6ÖW&×&r"ÇÂçòç6÷W&6Uö¶–æCÓÓÒ$4ÔU$õ$r"—°¢òò&Wf–WrÖöæÇ’W‡G&7F–öâ—2f–Æ&ÆR$Tdõ$RFV6†æ–6ÂÖ7FW"æBà¢6öç7B6ö×ÆWFVCÒçòç6÷W&6U÷&Wf–Wu÷6†#Sc°¢6öç7BFƒÖ6ö×ÆWFVCò'FV6†æ–6Â÷6÷W&6R×&Wf–Wræ§r#¢'&Wf–Wr÷6÷W&6R×&Wf–Wræ§r#°¢6öç7BW‡V7FVE6†Ö6ö×ÆWFVCöçç6÷W&6U÷&Wf–Wu÷6†#Sc¦ç&Wf–Wu7FFSòç&Wf–Wu÷6†#Sc°¢6öç7BW‡V7FVE6—¦SÖ6ö×ÆWFVCöçç6÷W&6U÷&Wf–Wuö'—FW3¦ç&Wf–Wu7FFSòç&Wf–Wuö'—FW3°¢–b‚6ö×ÆWFVBbbç&Wf–Wu&VG’¢&WGW&â§6öâ‡¶W'&÷#¢%$u÷6÷W&6U÷&Wf–Wuöæ÷E÷&VG’"Ç7FGW3¦ç&Wf–Wu7FFSòç7FGW7ÇÂ%$U$”är'ÒÃC’“°¢6öç7B&Wf–WsÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¶W’†–BÇF‚’“°¢–b‚&Wf–WwÇÇ&Wf–Wrç6—¦RÓÖW‡V7FVE6—¦WÇÀ¢&Wf–Wræ‡GGÖWFFFòæ6öçFVçEG—RÓÒ&–ÖvRö§Vr'ÇÀ¢&Wf–Wræ7W7FöÔÖWFFFòç6†#SbÓÖW‡V7FVE6†ÇÀ¢&Wf–Wræ6†V6·7V×3òç6†#SgÇÆ†W‚‡&Wf–Wræ6†V6·7V×2ç6†#Sb’ÓÖW‡V7FVE6†¢&WGW&â§6öâ‡¶W'&÷#¢%$u÷6÷W&6U÷&Wf–Wuö–çFVw&—G•ô„ôÄB'ÒÃC’“°¢&WGW&âæWr&W7öç6R‡&Wf–Wræ&öG’Ç¶†VFW'3§²&6öçFVçB×G—R#¢&–ÖvRö§Vr"Â&66†RÖ6öçG&öÂ#¢'&—fFRÆæò×7F÷&R"À¢'‚Ö6öçFVçB×G—RÖ÷F–öç2#¢&æ÷6æ–fb"Â'‚ÖÖsF²×6÷W&6R×&W&W6VçFF–öâ# ¢6ö×ÆWFVCò%$uôäUUE$Åõ$Ud”Ur#¢%$uô4ÔU$õ$Ud”UuõTä4õ%$T5DTB"À¢'‚ÖÖsF²Ö÷&–v–æÂ×6÷W&6R×6†#Sb#¦¦ö"ç6÷W&6U÷6†#Sg×Ò“°¢Ğ¢6öç7B7&3Öv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¦ö"ç6÷W&6Uö¶W’“°¢6öç7BæF—fU6†×7&3òæ6†V6·7V×3òç6†#Scö†W‚‡7&2æ6†V6·7V×2ç6†#Sb“¦çVÆÃ°¢6öç7BÖWFFF6†×7&3òæ7W7FöÔÖWFFFòç6†#SgÇÆçVÆÃ°¢–b‚7&7ÇÇ7&2ç6—¦RÓÖ¦ö"ç6÷W&6Uö'—FW7ÇÀ¢‚†æF—fU6†ÇÆÖWFFF6†’ÓÖ¦ö"ç6÷W&6U÷6†#Sb—ÇÀ¢²&–ÖvRö§Vr"Â&–ÖvR÷ær"Â&–ÖvR÷vV'%Òæ–æ6ÇVFW2‡7&2æ‡GGÖWFFFòæ6öçFVçEG—R’¢&WGW&â§6öâ‡¶W'&÷#¢'6÷W&6Uö–çFVw&—G•ô„ôÄB'ÒÃC’“°¢&WGW&âæWr&W7öç6R‡7&2æ&öG’Ç¶†VFW'3§²&6öçFVçB×G—R#¦¦ö"æÖ–ÖRÂ&66†RÖ6öçG&öÂ#¢'&—fFRÆæò×7F÷&R"À¢'‚Ö6öçFVçB×G—RÖ÷F–öç2#¢&æ÷6æ–fb"Â'‚ÖÖsF²×6÷W&6R×&W&W6VçFF–öâ#¢$õ$”t”äÅõ$5DU"'×Ò“°¢Ğ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"öWFòÖvVöÖWG'’"bfÖWF†öCÓÓÒ%õ5B"—°¢òòæöâÖFW7G'V7F—fRÂæò6öçG&öÂö–çG2÷"&V¦V7F–öâöbF†RW†—7F–ærcà¢òò7&VFRöæR–æFWVæFVçFÇ’&Wf–WvVB6†–ÆBg&öÒF†R–Ö×WF&ÆR6÷W&6Rà¢–b‚6ävVöÖWG'•&WG'’†¦ö"Æ’¢&WGW&â§6öâ‡¶W'&÷#¢&WFõövVöÖWG'•÷&WG'•öæ÷EöVÆ–v–&ÆR"ÆÖW76vS¢-	M½òMíİ-½Íİí=â­Mıí½Í}=-Rı-½]İRı]ı]­--²â'ÒÃC’“°¢–b‚†¦ö"ç&Wf—6–öåöçV×ÇÃ“ãÓ"—&WGW&â§6öâ‡¶W'&÷#¢'&Wf—6–öåöÆ–Ö—E÷&V6†VB'ÒÃC’“°¢–b‚VçbåE$õ”4äõDT4…õtõ$´dÄõr—&WGW&â§6öâ‡¶W'&÷#¢'FV6†æ–6Å÷v÷&¶fÆ÷uöÖ—76–ær'ÒÃS2“°¢6öç7BfW'6–öãÒ†¦ö"ç&Wf—6–öåöçV×ÇÃ’³°¢6öç7B6†–ÆCÖv—B7&VFTVF—F÷&–Ä–çF¶T¦ö"†VçbÇ¶–C¦¦ö"æ÷væW%÷6W76–öåö–GÒÇ°¢f–ÆVæÖS¦¦ö"æf–ÆVæÖRÆÖ–ÖS¦¦ö"æÖ–ÖRÇ6÷W&6Uö¶W“¦¦ö"ç6÷W&6Uö¶W’À¢6÷W&6U÷6†#Sc¦¦ö"ç6÷W&6U÷6†#SbÆ'—FW3¦¦ö"ç6÷W&6Uö'—FW2À¢&VçEö¦ö%ö–C¦–BÇ&ö÷Eö¦ö%ö–C¦¦ö"ç&ö÷Eö¦ö%ö–GÇÆ–BÇ&Wf—6–öåöçVÓ§fW'6–öâÀ¢–æ†W&—Eö66W75ö†6ƒ¦¦ö"æ66W75ö†6‚Æ6÷'&V7F–öå÷Æã¦çVÆÂÀ¢vVöÖWG'•÷&WG'•÷&VfW&Væ6U÷6†#Sc¦çòæÖ7FW%÷6†#SgÇÆ¦ö"æ6÷'&V7F–öå÷Æãòç&VçEöÖ7FW%÷6†#SgÇÆ¦ö"ævVöÖWG'•÷&WG'•÷&VfW&Væ6U÷6†#SgÇÆçVÆÀ¢Ò“°¢6öç7BÆ–æ³×°¢66†VÖ£"ÇG—S¢$UDõôtTôÔUE%•õ$U$ô4U55õc"À¢¦ö%ö–C¦6†–ÆBæ¦ö%ö–BÇ&Wf—6–öåöçVÓ§fW'6–öâÀ¢6÷W&6U÷6†#Sc¦¦ö"ç6÷W&6U÷6†#SbÇ6÷W&6U÷Væ6†ævVC§G'VRÀ¢÷&–v–æÅöÖ7FW%÷6†#Sc¦çòæÖ7FW%÷6†#SgÇÆ¦ö"æ6÷'&V7F–öå÷Æãòç&VçEöÖ7FW%÷6†#SgÇÆçVÆÂÀ¢&VçEöFV6—6–öåö×WFFVC¦fÇ6RÀ¢âââ‡&WG'•6VÆV7F–öã÷·&WG'•÷6VÆV7F–öã§&WG'•6VÆV7F–öçÓ§·Ò’À¢7&VFVEöC¦æWrFFR‚’çFô•4õ7G&–ær‚¢Ó°¢6öç7B&W7VÇCÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB€¢¶W’†–BÂ'&Wv÷&²÷&Wf—6–öâæ§6öâ"’Ä¥4ôâç7G&–æv–g’†Æ–æ²’Ç°¢öæÇ”–c¦æWr†VFW'2‡²$–bÔæöæRÔÖF6‚#¢"¢'Ò’À¢‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'Ğ¢Ò“°¢–b‚&W7VÇB—°¢v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"æFVÆWFR†¶W’†6†–ÆBæ¦ö%ö–BÂ&¦ö"æ§6öâ"’“°¢6öç7BW†—7F–æsÖv—B&Wf—6–öäÆ–æ²†VçbÆ–B“°¢&WGW&â§6öâ‡¶W'&÷#¢&WFõövVöÖWG'•÷&Wf—6–öåö6öæfÆ–7B"Æ¦ö%ö–C¦W†—7F–æsòæ¦ö%ö–GÇÆçVÆÇÒÃC’“°¢Ğ¢ÆWB7F'FVCÖfÇ6RÆW'&÷#ÖçVÆÃ°¢G'—°¢v—BVçbåE$õ”4äõDT4…õtõ$´dÄõræ7&VFR‡¶–C¦6†–ÆBæ¦ö%ö–BÇ&×3§¶¦ö%ö–C¦6†–ÆBæ¦ö%ö–G×Ò“°¢7F'FVC×G'VS°¢Ö6F6‚†W'"—°¢W'&÷#Õ7G&–ær†W'#òæÖW76vWÇÆW'"’ç6Æ–6RƒÃ#S“°¢v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB†¶W’†6†–ÆBæ¦ö%ö–BÂ'&ö6W76–ær×7FFRæ§6öâ"’À¢¥4ôâç7G&–æv–g’‡¶¦ö%ö–C¦6†–ÆBæ¦ö%ö–BÇ7FGW3¢$„ôÄB"Ç7FvS¢&WFõövVöÖWG'•öF—7F6…ö†öÆB"À¢&öw&W73¦çVÆÂÆW'&÷"ÆÖW76vS¢-	--í­í]­mòİR}ı=]İâ	]íMİ¢‚cí]İ]İ²â'Ò’À¢¶‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'×Ò“°¢Ğ¢&WGW&â§6öâ‡¶ö³§G'VRÆ¦ö%ö–C¦6†–ÆBæ¦ö%ö–BÇ&VçEö¦ö%ö–C¦–BÀ¢&Wf—6–öåöçVÓ§fW'6–öâÇ6÷W&6U÷Væ6†ævVC§G'VRÀ¢&VçEöFV6—6–öåö×WFFVC¦fÇ6RÇ7FGW3§7F'FVCò%TUTTB#¢$„ôÄB"À¢v÷&¶fÆ÷u÷7F'FVC§7F'FVBÆvVæW&F–öå÷7F'FVC¦fÇ6RÆW'&÷'ÒÃ#“°¢Ğ ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"÷&Wv÷&²övVöÖWG'’"bfÖWF†öCÓÓÒ%õ5B"—°¢6öç7Bf—'7DvVöÖWG'•&WGW&ãÒæBbbç°¢6öç7B&Wf–÷W6Ç•&WGW&æVCÖæCòæFV6—6–öãÓÓÒ%$Utõ$µõ$UTU5DTB"b`¢æBæ6FVv÷&–W3òæÆVæwFƒÓÓÓbfæBæ6FVv÷&–W5³ÓÓÓÒ&vVöÖWG'’#°¢–b‚çÇÂ‚f—'7DvVöÖWG'•&WGW&âbb&Wf–÷W6Ç•&WGW&æVB’¢&WGW&â§6öâ‡¶W'&÷#¢&vVöÖWG'•öÖ7FW%öæ÷E÷&VG•ö÷%öÇ&VG•öFV6–FVB'ÒÃC’“°¢–b†ç&Wf—6–öâ—&WGW&â§6öâ‡¶W'&÷#¢'&Wf—6–öåöÇ&VG•ö7&VFVB"Æ¦ö%ö–C¦ç&Wf—6–öâæ¦ö%ö–GÒÃC’“°¢ÆWB–çWC·G'—¶–çWCÖv—B&WVW7Bæ§6öâ‚—Ö6F6‡·&WGW&â§6öâ‡¶W'&÷#¢&–çfÆ–EövVöÖWG'•ö–çWB'ÒÃC—Ğ¢6öç7BWFöÖF–3Ö–çWCòææ6†÷%öÖöFSÓÓÒ$UDõôe$ôåB#°¢–b†WFöÖF–2bfVffV7F—fTvVöÖWG'”–çFVçB†ç’ÓÒ$e$ôåEô4äD”DDR"bf–çWBæFöÖ–æçEöf6FUö6öæf—&ÖVBÓ×G'VR—&WGW&â§6öâ‡¶W'&÷#¢&g&öçFÆ—G•öæ÷Eö6öæf—&ÖVB"ÆÖW76vS¢-
+Míİ-½Íİòı½í­í-ÂİRıíM--]mM]İâ	ıí½Í}=-Rıí--íİ=â­í]­mâí]İ]İ]Â­=â'ÒÃC’“°¢–b†WFöÖF–3ö–çWBæg&öçFÆ—G•÷&WVW7FVBÓ×G'VS¦–çWCòæf6FUö77V×F–öåö6öæf—&ÖVBÓ×G'VR¢&WGW&â§6öâ‡¶W'&÷#¦WFöÖF–3ò&W‡Æ–6—Eög&öçFÆ—G•÷&WVW7E÷&WV—&VB#¢'&V7FæwVÆ%÷Ææ%öf6FUö6öæf—&ÖF–öå÷&WV—&VB'ÒÃC#"“°¢–b†f—'7DvVöÖWG'•&WGW&âbb€¢–çWBæ6öÖÖ—E÷&VçE÷&WGW&âÓ×G'VWÇÀ¢–çWBæÖ7FW%÷6†#SbÓÖçæÖ7FW%÷6†#SgÇÀ¢G—Vöb–çWBææ÷FRÓÒ'7G&–ær'ÇÀ¢–çWBææ÷FRçG&–Ò‚’æÆVæwFƒÃ'ÇÆ–çWBææ÷FRçG&–Ò‚’æÆVæwFƒã#’¢&WGW&â§6öâ‡¶W'&÷#¢&W‡Æ–6—EövVöÖWG'•÷&WGW&åö6öæf—&ÖF–öåöæEöÖ7FW%ö†6…÷&WV—&VB'ÒÃC#"“°¢6öç7BG3Ö–çWCòç6÷W&6U÷VEöæ÷&Ó°¢–b‚WFöÖF–2—°¢–b‚'&’æ—4'&’‡G2—ÇÇG2æÆVæwF‚ÓÓGÇÀ¢G2æWfW'’‡Óä'&’æ—4'&’‡’bgæÆVæwFƒÓÓÓ"bgæWfW'’†ãÓà¢G—VöbãÓÓÒ&çVÖ&W""bdçVÖ&W"æ—4f–æ—FR†â’bfããÒãRbfãÃÒã“ƒR’’¢&WGW&â§6öâ‡¶W'&÷#¢&f÷W%÷fÆ–Eöæ÷&ÖÆ—¦VEöf6FUö6÷&æW'5÷&WV—&VB'ÒÃC#"“°¢6öç7B·FÂÇG"Æ'"Æ&ÅÓ×G3°¢6öç7B7&÷73Ò†Æ"Æ2“Óâ†%³ÒÖ³Ò’¢†5³ÒÖ%³Ò’Ò†%³ÒÖ³Ò’¢†5³ÒÖ%³Ò“°¢–b‚‡FÅ³ÓÇG%³Òbf&Å³ÓÆ'%³ÒbgFÅ³ÓÆ&Å³ÒbgG%³ÓÆ'%³Ò—ÇÀ¢G2ç6öÖR‚‡Æ’“Óæ7&÷72‡ÇG5²†’³’SEÒÇG5²†’³"’SEÒ“ÃÒã#R’¢&WGW&â§6öâ‡¶W'&÷#¢&–çfÆ–E÷VEö÷&FW%ö÷%öæöæ6öçfW…övVöÖWG'’'ÒÃC#"“°¢6öç7BÇƒÒ‡FÅ³Ò¶&Å³Ò’ó"Ç'ƒÒ‡G%³Ò¶'%³Ò’ó#°¢6öç7BG“Ò‡FÅ³Ò·G%³Ò’ó"Æ'“Ò†&Å³Ò¶'%³Ò’ó#°¢6öç7B&VÔÖF‚æ'2‡G2ç&VGV6R‚‡¢ÇÆ’“Óç¢°¢³Ò§G5²†’³’SEÕ³Ò×³Ò§G5²†’³’SEÕ³ÒÃ’ó"“°¢–b†&VÂã3WÇÆ&Vâãs‡ÇÇ'‚ÖÇƒÂã#'ÇÆ'’×G“Âã‡ÇÀ¢ÖF‚æÖ‚„ÖF‚æ'2‡FÅ³ÒÖ&Å³Ò’ÄÖF‚æ'2‡G%³ÒÖ'%³Ò’À¢ÖF‚æ'2‡FÅ³Ò×G%³Ò’ÄÖF‚æ'2†&Å³ÒÖ'%³Ò’“âãr¢&WGW&â§6öâ‡¶W'&÷#¢&f6FU÷VEö÷WG6–FU÷6fUöÆ–Ö—G2'ÒÃC#"“°¢Ğ¢–b‚VçbåE$õ”4äõDT4…õtõ$´dÄõr—&WGW&â§6öâ‡¶W'&÷#¢'FV6†æ–6Å÷v÷&¶fÆ÷uöÖ—76–ær'ÒÃS2“°¢6öç7BcÒ†¦ö"ç&Wf—6–öåöçV×ÇÃ’³°¢–b‡cã"—&WGW&â§6öâ‡¶W'&÷#¢'&Wf—6–öåöÆ–Ö—E÷&V6†VB'ÒÃC’“°¢6öç7Bæ÷FSÖf—'7DvVöÖWG'•&WGW&ãö–çWBææ÷FRçG&–Ò‚“¦æBææ÷FS°¢6öç7Bæ÷FT†6ƒÖv—B†6‚†æWrFW‡DVæ6öFW"‚’æVæ6öFR†æ÷FR’“°¢ÆWB&WGW&å&V6÷&CÖæC°¢–b†f—'7DvVöÖWG'•&WGW&â—°¢&WGW&å&V6÷&C×°¢66†VÖ£Æ¦ö%ö–C¦–BÆFV6—6–öã¢%$Utõ$µõ$UTU5DTB"À¢6÷W&6U÷6†#Sc¦¦ö"ç6÷W&6U÷6†#SbÆÖ7FW%÷6†#Sc¦çæÖ7FW%÷6†#SbÀ¢C¦æWrFFR‚’çFô•4õ7G&–ær‚’Æ÷væW%÷6W76–öåö–C¦÷væW"ç6W76–öâæ–BÀ¢f—7VÅ÷ö6†V6·3¦çVÆÂÆ6FVv÷&–W3¥²&vVöÖWG'’%ÒÆæ÷FRÀ¢&Wf—6–öåöçVÓ¦¦ö"ç&Wf—6–öåöçV×ÇÃÀ¢g&öçFÅ÷&Wf–Wuö6öçFW‡C¦çæf–æÅög&öçFÅ÷&Wf–Ws÷·&ö÷Eö¦ö%ö–C¦¦ö"ç&ö÷Eö¦ö%ö–GÇÆ–BÇFV6†æ–6Å÷fW'6–öã¦ççFV6†æ–6Å÷fW'6–öâÇ&Wf–Ws¦çæf–æÅög&öçFÅ÷&Wf–WwÓ¦çVÆÀ¢Ó°¢6öç7B6fVCÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB€¢¶W’†–BÂ'FV6†æ–6ÂöFV6—6–öâæ§6öâ"’Ä¥4ôâç7G&–æv–g’‡&WGW&å&V6÷&B’Ç°¢öæÇ”–c¦æWr†VFW'2‡²$–bÔæöæRÔÖF6‚#¢"¢'Ò’À¢‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'Ğ¢Ò“°¢–b‚6fVB—&WGW&â§6öâ‡¶W'&÷#¢&vVöÖWG'•÷&WGW&åö6öæfÆ–7E÷&WG'’'ÒÃC’“°¢Ğ¢6öç7BfVVF&6³ÖWFöÖF–3öv—BvVöÖWG'”fVVF&6²†VçbÆ¦ö"“¦çVÆÃ°¢6öç7BÆã×·66†VÖ£ÇG—S¢$tTôÔUE%•ôd4DUõTEõc"Ç&VçEö¦ö%ö–C¦–BÀ¢âââ†fVVF&6³÷¶g&öçFÅ÷&Wf–Wuöfö7W3¢%UU%ôäEôÄõtU%ô„õ$•¤ôåDÅ2'Ó§·Ò’À¢&VçEöÖ7FW%÷6†#Sc§&WGW&å&V6÷&BæÖ7FW%÷6†#SbÇ&VÖ&·5÷6†#Sc¦æ÷FT†6‚À¢6FVv÷&–W3¥²&vVöÖWG'’%ÒÄ„E%öÆÆ÷vVC¦fÇ6RÀ¢vVöÖWG'•÷G&ç6f÷&Ó¢$4ôåE$ôÄÄTEõ$ô¤T5D•dUõt%"À¢ÆÆ÷vVEöÆv÷&—F†Ó¦WFöÖF–3ò$UDõô”ädU%$TEôd4DUô„ôÔôu$…’#¢$…TÔåôä4„õ$TEôd4DUô„ôÔôu$…’"À¢âââ†WFöÖF–3÷¶æ6†÷%öÖöFS¢$UDõôe$ôåB"Æg&öçFÆ—G•÷&WVW7FVC§G'VRÆFöÖ–æçEöf6FUö6öæf—&ÖVC¦–çWBæFöÖ–æçEöf6FUö6öæf—&ÖVCÓÓ×G'VWÓ§·6÷W&6U÷VEöæ÷&Ó§G2æÖ‡ÓçæÖ‡ƒÓäÖF‚ç&÷VæB‡‚£Sr’óSr’’Æf6FUö77V×F–öåö6öæf—&ÖVC§G'VWÒ’À¢æõö÷WG–çF–æs§G'VRÆ‡VÖåö&÷fÅ÷&WV—&VC§G'VRÀ¢6÷W&6UöF–ÖVç6–öç3¥¶ççv–GF‚Æçæ†V–v‡E×Ó°¢6öç7B6†–ÆCÖv—B7&VFTVF—F÷&–Ä–çF¶T¦ö"†VçbÇ¶–C¦¦ö"æ÷væW%÷6W76–öåö–GÒÇ°¢f–ÆVæÖS¦¦ö"æf–ÆVæÖRÆÖ–ÖS¦¦ö"æÖ–ÖRÇ6÷W&6Uö¶W“¦¦ö"ç6÷W&6Uö¶W’À¢6÷W&6U÷6†#Sc¦¦ö"ç6÷W&6U÷6†#SbÆ'—FW3¦¦ö"ç6÷W&6Uö'—FW2À¢&VçEö¦ö%ö–C¦–BÇ&ö÷Eö¦ö%ö–C¦¦ö"ç&ö÷Eö¦ö%ö–GÇÆ–BÇ&Wf—6–öåöçVÓ§bÀ¢–æ†W&—Eö66W75ö†6ƒ¦¦ö"æ66W75ö†6‚Æ6÷'&V7F–öå÷Æã§Æà¢Ò“°¢6öç7BÆ–æ³×·66†VÖ£"Æ¦ö%ö–C¦6†–ÆBæ¦ö%ö–BÇ&Wf—6–öåöçVÓ§bÀ¢6÷W&6U÷6†#Sc¦¦ö"ç6÷W&6U÷6†#SbÇ6÷W&6U÷Væ6†ævVC§G'VRÀ¢6÷'&V7F–öå÷G—S§ÆâçG—RÆæ6†÷%öÖöFS¦WFöÖF–3ò$UDõôe$ôåB#¢$…TÔâ"Ç6÷W&6U÷VEöæ÷&Ó§Æâç6÷W&6U÷VEöæ÷&ÒÀ¢&VçEöÖ7FW%÷6†#Sc§&WGW&å&V6÷&BæÖ7FW%÷6†#SbÇ&VÖ&·5÷6†#Sc¦æ÷FT†6‚À¢&Wv÷&µöFV6—6–öåöC§&WGW&å&V6÷&BæBÂâââ‡&WG'•6VÆV7F–öã÷·&WG'•÷6VÆV7F–öã§&WG'•6VÆV7F–öçÓ§·Ò’Æ7&VFVEöC¦æWrFFR‚’çFô•4õ7G&–ær‚—Ó°¢6öç7Bw&—GFVãÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB€¢¶W’†–BÂ'&Wv÷&²÷&Wf—6–öâæ§6öâ"’Ä¥4ôâç7G&–æv–g’†Æ–æ²’Ç°¢öæÇ”–c¦æWr†VFW'2‡²$–bÔæöæRÔÖF6‚#¢"¢'Ò’À¢‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'Ğ¢Ò“°¢–b‚w&—GFVâ—°¢v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"æFVÆWFR†¶W’†6†–ÆBæ¦ö%ö–BÂ&¦ö"æ§6öâ"’“°¢6öç7BW†—7F–æsÖv—B&Wf—6–öäÆ–æ²†VçbÆ–B“°¢&WGW&â§6öâ‡¶W'&÷#¢'&Wf—6–öå÷&6Uö6öæfÆ–7B"Æ¦ö%ö–C¦W†—7F–æsòæ¦ö%ö–GÇÆçVÆÇÒÃC’“°¢Ğ¢ÆWB7F'FVCÖfÇ6RÆW'&÷#ÖçVÆÃ°¢G'—°¢v—BVçbåE$õ”4äõDT4…õtõ$´dÄõræ7&VFR‡¶–C¦6†–ÆBæ¦ö%ö–BÇ&×3§¶¦ö%ö–C¦6†–ÆBæ¦ö%ö–G×Ò“°¢7F'FVC×G'VS°¢Ö6F6‚†W'"—°¢W'&÷#Õ7G&–ær†W'#òæÖW76vWÇÆW'"’ç6Æ–6RƒÃ#S“°¢v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB†¶W’†6†–ÆBæ¦ö%ö–BÂ'&ö6W76–ær×7FFRæ§6öâ"’À¢¥4ôâç7G&–æv–g’‡¶¦ö%ö–C¦6†–ÆBæ¦ö%ö–BÇ7FGW3¢$„ôÄB"Ç7FvS¢&vVöÖWG'•öF—7F6…ö†öÆB"À¢&öw&W73¦çVÆÂÆW'&÷"ÆÖW76vS¢-	­í]­mò=]íÍ]-‚İR}ı=]İâ	]íMİ¢í]İÒâ'Ò’À¢¶‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'×Ò“°¢Ğ¢&WGW&â§6öâ‡¶ö³§G'VRÆ¦ö%ö–C¦6†–ÆBæ¦ö%ö–BÇ&VçEö¦ö%ö–C¦–BÇ&Wf—6–öåöçVÓ§bÀ¢7FGW3§7F'FVCò%TUTTB#¢$„ôÄB"Çv÷&¶fÆ÷u÷7F'FVC§7F'FVBÀ¢6÷'&V7F–öå÷G—S§ÆâçG—RÇ6÷W&6U÷Væ6†ævVC§G'VRÀ¢6÷'&V7FVEöÖ7FW%÷&VG“¦fÇ6RÆvVæW&F–öå÷7F'FVC¦fÇ6RÆW'&÷'ÒÃ#“°¢Ğ ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"÷&Wv÷&²öWFò"bfÖWF†öCÓÓÒ%õ5B"—°¢–b†æCòæFV6—6–öâÓÒ%$Utõ$µõ$UTU5DTB'ÇÂç¢&WGW&â§6öâ‡¶W'&÷#¢'&Wv÷&µöFV6—6–öåöæE÷fW&–f–VEöÖ7FW%÷&WV—&VB'ÒÃC’“°¢–b†ç&Wf—6–öâ—&WGW&â§6öâ‡¶W'&÷#¢'&Wf—6–öåöÇ&VG•ö7&VFVB"Æ¦ö%ö–C¦ç&Wf—6–öâæ¦ö%ö–GÒÃC’“°¢–b‚'&’æ—4'&’†æBæ6FVv÷&–W2—ÇÂæBæ6FVv÷&–W2æÆVæwF‚¢&WGW&â§6öâ‡¶W'&÷#¢&–çfÆ–E÷&Wv÷&µ÷&VÖ&·2'ÒÃC’“°¢6öç7BVç7W÷'FVCÖæBæ6FVv÷&–W2æf–ÇFW"†3Óæ2ÓÒ&W‡÷7W&R"bf2ÓÒ&6öÆ÷""“°¢–b‡Vç7W÷'FVBæÆVæwF‚¢&WGW&â§6öâ‡¶ö³¦fÇ6RÇ7FGW3¢$„ôÄB"ÆW'&÷#¢'fW&–f–VEövVöÖWG'•ö÷%öFWF–Å÷&VfW&Væ6W5÷&WV—&VB"À¢6FVv÷&–W3§Vç7W÷'FVBÇ&V6öã¢-	İ=mİ²Mí-í-]İ½Ríıíİ½R=]íÍ]-}]­R-í}­‚ı­½í-­½‚í-ı]m½-â"°¢-	]rİR--íÍ-}]­ò­í]­mòİ-R}Í]}İ’}ı]]İâ	]íMİ¢‚cí]İ]İ²â"À¢vVæW&F–öå÷7F'FVC¦fÇ6WÒÃC’“°¢–b‚VçbåE$õ”4äõDT4…õtõ$´dÄõr¢&WGW&â§6öâ‡¶W'&÷#¢&g&VU÷FV6†æ–6Å÷v÷&¶fÆ÷uöÖ—76–ær'ÒÃS2“°¢6öç7BfW'6–öãÒ†¦ö"ç&Wf—6–öåöçV×ÇÃ’³°¢–b‡fW'6–öãã"—&WGW&â§6öâ‡¶W'&÷#¢'&Wf—6–öåöÆ–Ö—E÷&V6†VB'ÒÃC’“°¢ÆWB–çWC·G'—¶–çWCÖv—B&WVW7Bæ§6öâ‚—Ö6F6‡·&WGW&â§6öâ‡¶W'&÷#¢&–çfÆ–Eö§6öâ'ÒÃC—Ğ¢6öç7B&×3Ö–çWCòç†÷FöÖWG&–5÷&ÖWFW'2Æ6G3ÖæBæ6FVv÷&–W3°¢6öç7BfÆ–CÒ‡‚ÆÆòÆ†’“ÓçG—VöbƒÓÓÒ&çVÖ&W""bdçVÖ&W"æ—4f–æ—FR‡‚’bgƒãÖÆòbgƒÃÖ†“°¢–b‚&×7ÇÇG—Vöb&×2ÓÒ&ö&¦V7B'ÇÄ'&’æ—4'&’‡&×2—ÇÄö&¦V7Bæ¶W—2‡&×2’æÆVæwF‚ÓÖ6G2æÆVæwF‡ÇÀ¢ö&¦V7Bæ¶W—2‡&×2’ç6öÖR†³Óâ6G2æ–æ6ÇVFW2†²’—ÇÀ¢†6G2æ–æ6ÇVFW2‚&W‡÷7W&R"’bb‚fÆ–B‡&×2æW‡÷7W&RÂÒãcRÂãcR—ÇÄÖF‚æ'2‡&×2æW‡÷7W&R“ÂãR’—ÇÀ¢†6G2æ–æ6ÇVFW2‚&6öÆ÷""’bb‚'&’æ—4'&’‡&×2æ6öÆ÷"—ÇÇ&×2æ6öÆ÷"æÆVæwF‚ÓÓ7ÇÂ&×2æ6öÆ÷"æWfW'’‡ƒÓçfÆ–B‡‚Âã“"Ãã‚’—ÇÄÖF‚æÖ‚‚ââç&×2æ6öÆ÷"æÖ‡ƒÓäÖF‚æ'2‡‚Ó’’“Âã“““’’’¢&WGW&â§6öâ‡¶W'&÷#¢&W‡Æ–6—E÷†÷FöÖWG&–5÷&ÖWFW'5÷&WV—&VB"ÆÖW76vS¢-
+=­m-Rİ]İ=½]-=âİ­ıí­í]­mâ"ı]M]½R+ÃcRUb‚ı½‚­íİMMm]İ-²$t"Ã“.(	3Ã‚â'ÒÃC#"“°¢6öç7B&VçCÖç°¢–b†ÖV7W&VDvVöÖWG'”†öÆB‡&VçB’—&WGW&â§6öâ‡¶W'&÷#¢&vVöÖWG'•÷&Wf–Wu÷&WV—&VEöf—'7B"ÆÖW76vS¢-
+İ}½ı-Í-R=]íÍ]-âÍ-]â'ÒÃC’“°¢6öç7B6öçFW‡C×·6÷W&6Uö¶–æC§&VçBç6÷W&6Uö¶–æBÇ6÷W&6U÷6–væÅö&—G3§&VçBç6÷W&6U÷6–væÅö&—G2À¢v–GFƒ§&VçBçv–GF‚Æ†V–v‡C§&VçBæ†V–v‡BÆvVöÖWG'“§&VçBævVöÖWG'’À¢&uöFV6öFW#§&VçBç&uöFV6öFW'ÇÆçVÆÂÇ&uö6ÖW&÷v†—FUö&Ææ6S§&VçBç&uö6ÖW&÷v†—FUö&Ææ6WÇÆçVÆÂÀ¢&6Uö6öÆ÷%öÖævVÖVçC§&VçBæ&6Uö6öÆ÷%öÖævVÖVçGÇÆçVÆÂÀ¢6÷W&6U÷&Wf–Wu÷6†#Sc§&VçBç6÷W&6U÷&Wf–Wu÷6†#SgÇÆçVÆÂÇ6÷W&6U÷&Wf–Wuö'—FW3§&VçBç6÷W&6U÷&Wf–Wuö'—FW7ÇÆçVÆÂÀ¢F—7Æ•÷v†—FS§&VçBæF—7Æ•÷v†—FWÇÆçVÆÇÓ°¢6öç7Bæ÷FT†6ƒÖv—B†6‚†æWrFW‡DVæ6öFW"‚’æVæ6öFR†æBææ÷FR’“°¢6öç7BÆã×·66†VÖ£ÇG—S¢$DUDU$Ô”ä•5D”5õDT4…õ$Utõ$²"À¢&VçEö¦ö%ö–C¦–BÇ&VçEöÖ7FW%÷6†#Sc¦æBæÖ7FW%÷6†#SbÀ¢&VÖ&·5÷6†#Sc¦æ÷FT†6‚Æ6FVv÷&–W3¥²ââææBæ6FVv÷&–W5ÒÀ¢„E%öÆÆ÷vVC¦fÇ6RÆvVöÖWG'•÷G&ç6f÷&Ó¢$”DTåD•E’"À¢ÆÆ÷vVEöÆv÷&—F†Ó¢$$õTäDTEôtÄô$Åõ„õDôÔUE%’"Æ‡VÖåö&÷fÅ÷&WV—&VC§G'VRÀ¢†÷FöÖWG&–5÷öÆ–7“¢$U…Ä”4•Eõ$TåEôÔ5DU%õc""Ç†÷FöÖWG&–5÷&ÖWFW'3§&×2À¢&VçEö6öçFW‡C¦6öçFW‡BÇ&VçEöÖ7FW%ö'—FW3§&VçBæÖ7FW%ö'—FW2Æ÷&–v–æÅ÷6÷W&6U÷6†#Sc¦¦ö"ç6÷W&6U÷6†#SgÓ°¢òòF†RfW&–f–VB&VçBD”db—2F†R—†VÂ–çWC²&WF–â–Ö×WF&ÆR÷&–v–æÂÆ–æVvRà¢6öç7B6†–ÆCÖv—B7&VFTVF—F÷&–Ä–çF¶T¦ö"†VçbÇ¶–C¦¦ö"æ÷væW%÷6W76–öåö–GÒÇ°¢f–ÆVæÖS¦¦ö"æf–ÆVæÖRÆÖ–ÖS¦¦ö"æÖ–ÖRÇ6÷W&6Uö¶W“¦¦ö"ç6÷W&6Uö¶W’À¢6÷W&6U÷6†#Sc¦¦ö"ç6÷W&6U÷6†#SbÆ'—FW3¦¦ö"ç6÷W&6Uö'—FW2À¢&VçEö¦ö%ö–C¦–BÇ&ö÷Eö¦ö%ö–C¦¦ö"ç&ö÷Eö¦ö%ö–GÇÆ–BÇ&Wf—6–öåöçVÓ§fW'6–öâÀ¢–æ†W&—Eö66W75ö†6ƒ¦¦ö"æ66W75ö†6‚Æ6÷'&V7F–öå÷Æã§Æà¢Ò“°¢6öç7BÆ–æ³×·66†VÖ£"Æ¦ö%ö–C¦6†–ÆBæ¦ö%ö–BÇ&Wf—6–öåöçVÓ§fW'6–öâÀ¢6÷W&6U÷6†#Sc¦¦ö"ç6÷W&6U÷6†#SbÇ6÷W&6U÷Væ6†ævVC§G'VRÀ¢6÷'&V7F–öå÷G—S§ÆâçG—RÆ6÷'&V7F–öåö6FVv÷&–W3§Æâæ6FVv÷&–W2À¢&VÖ&·5÷6†#Sc¦æ÷FT†6‚Ç&VçEöÖ7FW%÷6†#Sc¦æBæÖ7FW%÷6†#SbÀ¢&Wv÷&µöFV6—6–öåöC¦æBæBÂâââ‡&WG'•6VÆV7F–öã÷·&WG'•÷6VÆV7F–öã§&WG'•6VÆV7F–öçÓ§·Ò’Æ7&VFVEöC¦æWrFFR‚’çFô•4õ7G&–ær‚—Ó°¢6öç7Bw&—GFVãÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB€¢¶W’†–BÂ'&Wv÷&²÷&Wf—6–öâæ§6öâ"’Ä¥4ôâç7G&–æv–g’†Æ–æ²’Ç°¢öæÇ”–c¦æWr†VFW'2‡²$–bÔæöæRÔÖF6‚#¢"¢'Ò’À¢‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'×Ò“°¢–b‚w&—GFVâ—°¢v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"æFVÆWFR†¶W’†6†–ÆBæ¦ö%ö–BÂ&¦ö"æ§6öâ"’“°¢6öç7Bv–ææW#Öv—B&Wf—6–öäÆ–æ²†VçbÆ–B“°¢&WGW&â§6öâ‡¶W'&÷#¢'&Wf—6–öå÷&6Uö6öæfÆ–7B"Æ¦ö%ö–C§v–ææW#òæ¦ö%ö–GÇÆçVÆÇÒÃC’“°¢Ğ¢ÆWB7F'FVCÖfÇ6RÆW'&÷#ÖçVÆÃ°¢G'—°¢v—BVçbåE$õ”4äõDT4…õtõ$´dÄõræ7&VFR‡¶–C¦6†–ÆBæ¦ö%ö–BÇ&×3§¶¦ö%ö–C¦6†–ÆBæ¦ö%ö–G×Ò“°¢7F'FVC×G'VS°¢Ö6F6‚†W'"—°¢W'&÷#Õ7G&–ær†W'#òæÖW76vWÇÆW'"’ç6Æ–6RƒÃ#S“°¢v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB†¶W’†6†–ÆBæ¦ö%ö–BÂ'&ö6W76–ær×7FFRæ§6öâ"’À¢¥4ôâç7G&–æv–g’‡¶¦ö%ö–C¦6†–ÆBæ¦ö%ö–BÇ7FGW3¢$„ôÄB"À¢7FvS¢&6÷'&V7F–öåöF—7F6…ö†öÆB"Ç&öw&W73¦çVÆÂÆW'&÷"À¢ÖW76vS¢-
+-]]İ}]­’ıím]íİR}ı=]Òâ	=]İ]--İ½R­]M-²İR]íM=í-òâ'Ò’À¢¶‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'×Ò“°¢Ğ¢&WGW&â§6öâ‡¶ö³§G'VRÆ¦ö%ö–C¦6†–ÆBæ¦ö%ö–BÇ&VçEö¦ö%ö–C¦–BÀ¢&Wf—6–öåöçVÓ§fW'6–öâÇ7FGW3§7F'FVCò%TUTTB#¢$„ôÄB"À¢v÷&¶fÆ÷u÷7F'FVC§7F'FVBÇ6÷W&6U÷Væ6†ævVC§G'VRÀ¢6÷'&V7F–öå÷G—S¢$DUDU$Ô”ä•5D”5ôtÄô$Åõ„õDôÔUE%’"À¢6÷'&V7FVEöÖ7FW%÷&VG“¦fÇ6RÆvVæW&F–öå÷7F'FVC¦fÇ6RÆW'&÷'ÒÃ#“°¢Ğ ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"÷&Wf—6–öâ"bfÖWF†öCÓÓÒ%õ5B"—°¢–b†æCòæFV6—6–öâÓÒ%$Utõ$µõ$UTU5DTB"bbæWFô†öÆB¢&WGW&â§6öâ‡¶W'&÷#¢'&Wv÷&µöFV6—6–öåö÷%öWFõö†öÆE÷&WV—&VB'ÒÃC’“°¢–b†ç&Wf—6–öâ—&WGW&â§6öâ‡¶W'&÷#¢'&Wf—6–öåöÇ&VG•ö7&VFVB"Æ¦ö%ö–C¦ç&Wf—6–öâæ¦ö%ö–GÒÃC’“°¢ÆWBf÷&Ó·G'—¶f÷&ÓÖv—B&WVW7Bæf÷&ÔFF‚—Ö6F6‡·&WGW&â§6öâ‡¶W'&÷#¢&–çfÆ–E÷&Wf—6–öåöf÷&Ò'ÒÃC—Ğ¢6öç7Bf–ÆSÖf÷&ÒævWB‚&f–ÆR"“°¢–b‚f–ÆWÇÇG—Vöbf–ÆRæ'&”'VffW"ÓÒ&gVæ7F–öâ'ÇÆf–ÆRç6—¦SÃÇÆf–ÆRç6—¦SäÔ…õUÄôGÇÀ¢²&–ÖvRö§Vr"Â&–ÖvR÷ær"Â&–ÖvR÷vV'%Òæ–æ6ÇVFW2†f–ÆRçG—R’¢&WGW&â§6öâ‡¶W'&÷#¢'fÆ–E÷&Wf—6–öåö–ÖvU÷&WV—&VEöÖ…ó†Ö"'ÒÃC“°¢6öç7B'—FW3Öv—Bf–ÆRæ'&”'VffW"‚’ÆæWu6†Öv—B†6‚†'—FW2“°¢–b†æWu6†ÓÓÖ¦ö"ç6÷W&6U÷6†#Sb—&WGW&â§6öâ‡¶W'&÷#¢'&Wf—6–öå÷6÷W&6U÷Væ6†ævVB'ÒÃC’“°¢6öç7BfW'6–öãÒ†¦ö"ç&Wf—6–öåöçV×ÇÃ’³°¢–b‡fW'6–öãã"—&WGW&â§6öâ‡¶W'&÷#¢'&Wf—6–öåöÆ–Ö—E÷&V6†VB'ÒÃC’“°¢6öç7B6÷W&6T¶W“Ò'G&÷–6æ×&²öVF—F÷&–Â×&Wf—6–öç2ò"¶–B²"ò"¶7'—Fòç&æFöÕUT”B‚’°¢†f–ÆRçG—SÓÓÒ&–ÖvR÷ær#ò"çær#¦f–ÆRçG—SÓÓÒ&–ÖvR÷vV'#ò"çvV'#¢"æ§r"“°¢v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB‡6÷W&6T¶W’Æ'—FW2Ç°¢‡GGÖWFFF§¶6öçFVçEG—S¦f–ÆRçG—WÒÆ7W7FöÔÖWFFF§·6†#Sc¦æWu6†Ç&VçEö¦ö%ö–C¦–GĞ¢Ò“°¢6öç7B6†–ÆCÖv—B7&VFTVF—F÷&–Ä–çF¶T¦ö"†VçbÇ¶–C¦¦ö"æ÷væW%÷6W76–öåö–GÒÇ°¢f–ÆVæÖS¦f–ÆRææÖRÆÖ–ÖS¦f–ÆRçG—RÇ6÷W&6Uö¶W“§6÷W&6T¶W’Ç6÷W&6U÷6†#Sc¦æWu6†Æ'—FW3¦'—FW2æ'—FTÆVæwF‚À¢&VçEö¦ö%ö–C¦–BÇ&ö÷Eö¦ö%ö–C¦¦ö"ç&ö÷Eö¦ö%ö–GÇÆ–BÇ&Wf—6–öåöçVÓ§fW'6–öâÀ¢–æ†W&—Eö66W75ö†6ƒ¦¦ö"æ66W75ö†6€¢Ò“°¢6öç7BÆ–æ³×·66†VÖ£Æ¦ö%ö–C¦6†–ÆBæ¦ö%ö–BÇ&Wf—6–öåöçVÓ§fW'6–öâÇ6÷W&6U÷6†#Sc¦æWu6†À¢&VçEöÖ7FW%÷6†#Sc¦æCòæÖ7FW%÷6†#SgÇÆ¦ö"æ6÷'&V7F–öå÷Æãòç&VçEöÖ7FW%÷6†#SbÀ¢&Wv÷&µöFV6—6–öåöC¦æCòæGÇÆçVÆÂÀ¢fÆÆ&6µög&öÕöWFõö†öÆC¦æWFô†öÆBÀ¢7&VFVEöC¦æWrFFR‚’çFô•4õ7G&–ær‚—Ó°¢6öç7Bw&—GFVãÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB†¶W’†–BÂ'&Wv÷&²÷&Wf—6–öâæ§6öâ"’Ä¥4ôâç7G&–æv–g’†Æ–æ²’Ç°¢öæÇ”–c¦æWr†VFW'2‡²$–bÔæöæRÔÖF6‚#¢"¢'Ò’Æ‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'Ğ¢Ò“°¢–b‚w&—GFVâ—°¢òòöæÇ’F†R7V66W76gVÂ6öæF—F–öæÂw&—FW"÷vç2F†RæWr&Wf—6–öââF†P¢òòÆ÷6–ær&WVW7B†2æ÷BÆVæ6†VBv÷&¶fÆ÷rÂ6òFVÆWFR—G2VæÆ–æ¶VB–çWBà¢v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"æFVÆWFR…·6÷W&6T¶W’Æ¶W’†6†–ÆBæ¦ö%ö–BÂ&¦ö"æ§6öâ"•Ò“°¢6öç7Bv–ææW#Öv—B&Wf—6–öäÆ–æ²†VçbÆ–B“°¢&WGW&â§6öâ‡¶W'&÷#¢'&Wf—6–öå÷&6Uö6öæfÆ–7B"Æ¦ö%ö–C§v–ææW#òæ¦ö%ö–GÇÆçVÆÇÒÃC’“°¢Ğ¢ÆWB7F'FVCÖfÇ6RÆW'&÷#ÖçVÆÃ°¢G'—°¢–b‚VçbåE$õ”4äõDT4…õtõ$´dÄõr—F‡&÷rW'&÷"‚'FV6†æ–6Å÷v÷&¶fÆ÷uöÖ—76–ær"“°¢v—BVçbåE$õ”4äõDT4…õtõ$´dÄõræ7&VFR‡¶–C¦6†–ÆBæ¦ö%ö–BÇ&×3§¶¦ö%ö–C¦6†–ÆBæ¦ö%ö–G×Ò“°¢7F'FVC×G'VS°¢Ö6F6‚†W'"—°¢W'&÷#Õ7G&–ær†W'#òæÖW76vWÇÆW'"’ç6Æ–6RƒÃƒ“°¢v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB†¶W’†6†–ÆBæ¦ö%ö–BÂ'&ö6W76–ær×7FFRæ§6öâ"’À¢¥4ôâç7G&–æv–g’‡¶¦ö%ö–C¦6†–ÆBæ¦ö%ö–BÇ7FGW3¢$d”ÄTB"Ç7FvS¢'v÷&¶fÆ÷uöF—7F6…öf–ÆVB"À¢&öw&W73¦çVÆÂÆW'&÷"ÆÖW76vS¢-
+-]]İ}]­òíí-­b"·fW'6–öâ²"İR}ı=]İâ'Ò’À¢¶‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'×Ò“°¢Ğ¢&WGW&â§6öâ‡¶ö³§G'VRÆ¦ö%ö–C¦6†–ÆBæ¦ö%ö–BÇ&VçEö¦ö%ö–C¦–BÇ&ö÷Eö¦ö%ö–C¦¦ö"ç&ö÷Eö¦ö%ö–GÇÆ–BÀ¢&Wf—6–öåöçVÓ§fW'6–öâÇ6÷W&6U÷6†#Sc¦æWu6†À¢7FGW3§7F'FVCò%TUTTB#¢$d”ÄTB"Çv÷&¶fÆ÷u÷7F'FVC§7F'FVBÆW'&÷"ÆvVæW&F–öå÷7F'FVC¦fÇ6WÒÃ#“°¢Ğ ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"÷&V¦V7FVB×&Wf–Wr"bfÖWF†öCÓÓÒ$tUB"—°¢–b†çÇÆç&ö6W76–æsòç7FGW2ÓÒ$d”ÄTB"—&WGW&â§6öâ‡¶W'&÷#¢'&V¦V7FVE÷&Wf–Wuöæ÷Eöf–Æ&ÆR'ÒÃC’“°¢6öç7Bö&£Öv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¶W’†–BÂ&F–væ÷7F–72÷&V¦V7FVB×&Wf–Wræ§r"’“°¢–b‚&V¦V7FVE&Wf–WufW&–f–VB†ö&¢Æ¦ö"’—&WGW&â§6öâ‡¶W'&÷#¢'&V¦V7FVE÷&Wf–Wuö–çFVw&—G•ô„ôÄB'ÒÃC’“°¢&WGW&âæWr&W7öç6R†ö&¢æ&öG’Ç¶†VFW'3§²&6öçFVçB×G—R#¢&–ÖvRö§Vr"Â&66†RÖ6öçG&öÂ#¢'&—fFRÆæò×7F÷&R"Â'‚Ö6öçFVçB×G—RÖ÷F–öç2#¢&æ÷6æ–fb'×Ò“°¢Ğ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"÷&Wf–Wr"bfÖWF†öCÓÓÒ$tUB"—°¢–b‚ç—&WGW&â§6öâ‡¶W'&÷#¢'FV6†æ–6Å÷&Wf–Wuöæ÷E÷&VG’'ÒÃC’“°¢6öç7Bö&£Öv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¶W’†–BÂ'FV6†æ–6ÂögVÆÇ&W2×&Wf–Wræ§r"’“°¢–b‚ö&§ÇÆö&¢æ‡GGÖWFFFòæ6öçFVçEG—RÓÒ&–ÖvRö§Vr'ÇÀ¢ö&¢ç6—¦RÓÖçç&Wf–Wuö'—FW7ÇÆö&¢æ7W7FöÔÖWFFFòç6†#SbÓÖçç&Wf–Wu÷6†#SgÇÀ¢ö&¢æ6†V6·7V×3òç6†#SgÇÆ†W‚†ö&¢æ6†V6·7V×2ç6†#Sb’ÓÖçç&Wf–Wu÷6†#Sb¢&WGW&â§6öâ‡¶W'&÷#¢'FV6†æ–6Å÷&Wf–Wuö–çFVw&—G•ô„ôÄB'ÒÃC’“°¢&WGW&âæWr&W7öç6R†ö&¢æ&öG’Ç¶†VFW'3§²&6öçFVçB×G—R#¢&–ÖvRö§Vr"À¢&66†RÖ6öçG&öÂ#¢'&—fFRÆæò×7F÷&R"Â'‚Ö6öçFVçB×G—RÖ÷F–öç2#¢&æ÷6æ–fb'×Ò“°¢Ğ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"ö–×÷'B×&Wf–Wr"bfÖWF†öCÓÓÒ$tUB"—°¢–b‚æ–×÷'FVGÇÂæ÷WGWB—&WGW&â§6öâ‡¶W'&÷#¢&ÖsFµö–×÷'Eöæ÷E÷&VG’'ÒÃC’“°¢6öç7BÖæ÷WGWBÆóÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB‡ç&Wf–Wuö¶W’“°¢–b‚÷ÇÆòç6—¦RÓ×ç&Wf–Wuö'—FW7ÇÆòæ‡GGÖWFFFòæ6öçFVçEG—RÓÒ&–ÖvRö§Vr'ÇÆ†W‚†òæ6†V6·7V×3òç6†#SgÇÆæWr'&”'VffW"ƒ’’Ó×ç&Wf–Wu÷6†#Sb¢&WGW&â§6öâ‡¶W'&÷#¢&VF—F÷&–Åö–×÷'E÷&Wf–WuöÆ–æVvUô„ôÄB'ÒÃC’“°¢&WGW&âæWr&W7öç6R†òæ&öG’Ç¶†VFW'3§²&6öçFVçB×G—R#¢&–ÖvRö§Vr"Â&66†RÖ6öçG&öÂ#¢'&—fFRÆæò×7F÷&R"Â'‚Ö6öçFVçB×G—RÖ÷F–öç2#¢&æ÷6æ–fb"Â'‚ÖVF—F÷&–ÂÖÖ7FW"×6†#Sb#§æÖ7FW%÷6†#Sg×Ò“°¢Ğ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"ö–×÷'B×7FGW2"bfÖWF†öCÓÓÒ$tUB"’°¢–b‚æ–×÷'FVB—&WGW&â§6öâ‡¶W'&÷#¢&ÖsFµö–×÷'Eöæ÷E÷&VG’'ÒÃC’“°¢6öç7BÓÖæ–×÷'FVC°¢&WGW&â§6öâ‡¶ö³§G'VRÆ¦ö%ö–C¦–BÇ&ö¦V7C¦¦ö"ç&ö¦V7BÆf–ÆVæÖS¦¦ö"æf–ÆVæÖRÀ¢7FvS¢$ÔsDµôÔ5DU%ô”Õõ%DTB"Ç6÷W&6U÷6†#Sc¦¦ö"ç6÷W&6U÷6†#SbÀ¢Ö7FW%÷6†#Sc¦ÒæÖ7FW%÷6†#SbÆÖ7FW%ö'—FW3¦ÒæÖ7FW%ö'—FW2À¢Ö7FW%ö&—EöFWFƒ¦ÒæÖ7FW%ö&—EöFWF‚ÆÆö6¶VC§G'VRÆ÷WGWEö¶–æC¦æ÷WGWBæ÷WGWEö¶–æBÆ6çf5÷'Våö–C¦æ÷WGWBæ6çf5÷'Våö–GÇÆçVÆÂÀ¢Æö6·3¦ÒæÆö6·2ÆÖsFµöÆö6·3¦ÒæÖsFµöÆö6·2À¢‡VÖåõöC¦ÒåæBÆvVæW&F–öå÷7F'FVC¦fÇ6RÀ¢ÖW76vS¢-
+M²"]İ½RÔrD²â
+]=Mím]--]İİò=]İ]mòİR}ı=­½Ââ'Ò“°¢Ğ ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"öFV6—6–öâ"bfÖWF†öCÓÓÒ%õ5B"’°¢ÆWB–çWC·G'—¶–çWCÖv—B&WVW7Bæ§6öâ‚—Ö6F6‡·&WGW&â§6öâ‡¶W'&÷#¢&–çfÆ–Eö§6öâ'ÒÃC—Ğ¢–b‚²$$õdTB"Â%$Utõ$µõ$UTU5DTB%Òæ–æ6ÇVFW2†–çWCòæFV6—6–öâ’—&WGW&â§6öâ‡¶W'&÷#¢&–çfÆ–EöFV6—6–öâ'ÒÃC“°¢6öç7B6FVv÷&–W3Ö–çWCòæ6FVv÷&–W3°¢–b†–çWBæFV6—6–öãÓÓÒ%$Utõ$µõ$UTU5DTB"b`¢‚'&’æ—4'&’†6FVv÷&–W2—ÇÂ6FVv÷&–W2æÆVæwF‡ÇÆ6FVv÷&–W2æÆVæwFƒäDTdT5EõE•U2æÆVæwF‡ÇÀ¢æWr6WB†6FVv÷&–W2’ç6—¦RÓÖ6FVv÷&–W2æÆVæwF‡ÇÂ6FVv÷&–W2æWfW'’‡ƒÓäDTdT5EõE•U2æ–æ6ÇVFW2‡‚’—ÇÀ¢G—Vöb–çWBææ÷FRÓÒ'7G&–ær'ÇÆ–çWBææ÷FRçG&–Ò‚’æÆVæwFƒÃ'ÇÆ–çWBææ÷FRçG&–Ò‚’æÆVæwFƒã#’¢&WGW&â§6öâ‡¶W'&÷#¢'7G'V7GW&VE÷&Wv÷&µ÷&VÖ&·5÷&WV—&VB'ÒÃC“°¢–b†–çWBæFV6—6–öãÓÓÒ$$õdTB"b`¢²'&Wf–Wu÷&Wf–WvVB"Â&vVöÖWG'’"Â&ÖFW&–Ç2"Â&æõö†G"%ÒæWfW'’†³Óæ–çWBæ6†V6·3òå¶µÓÓÓ×G'VR’¢&WGW&â§6öâ‡¶W'&÷#¢'f—7VÅõö6†V6¶Æ—7E÷&WV—&VB'ÒÃC“°¢–b†æB—&WGW&â§6öâ†æBæFV6—6–öãÓÓÖ–çWBæFV6—6–öã÷¶ö³§G'VRÆ–FV×÷FVçC§G'VRÆFV6—6–öã¦æBæFV6—6–öçÓ§¶W'&÷#¢&FV6—6–öåöÇ&VG•÷&V6÷&FVB'ÒÆæBæFV6—6–öãÓÓÖ–çWBæFV6—6–öãó#£C’“°¢–b‚ç—&WGW&â§6öâ‡¶W'&÷#¢'FV6†æ–6ÅöÖ7FW%öæ÷E÷&VG•ö÷%öf–ÆVEõ'ÒÃC’“°¢–b†–çWBæÖ7FW%÷6†#SbÓÖçæÖ7FW%÷6†#Sb—&WGW&â§6öâ‡¶W'&÷#¢&Ö7FW%ö†6…öÖ—6ÖF6‚'ÒÃC’“°¢6öç7BvVöÖWG'”÷fW'&–FSÖ–çWBæFV6—6–öãÓÓÒ$$õdTB"bfÖV7W&VDvVöÖWG'”†öÆB†ç“°¢–b†vVöÖWG'”÷fW'&–FR—°¢–b†–çWBæ÷W&F÷%övVöÖWG'•ö÷fW'&–FRÓ×G'VWÇÆ–çWBç&Wf–Wu÷6†#SbÓÖçç&Wf–Wu÷6†#Sb¢&WGW&â§6öâ‡¶W'&÷#¢&vVöÖWG'•ö6÷'&V7F–öåô„ôÄB'ÒÃC’“°¢6öç7B&Wf–WsÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"æ†VB†¶W’†–BÂ'FV6†æ–6ÂögVÆÇ&W2×&Wf–Wræ§r"’“°¢–b‚&Wf–WwÇÇ&Wf–Wrç6—¦RÓÖçç&Wf–Wuö'—FW7ÇÇ&Wf–Wræ‡GGÖWFFFòæ6öçFVçEG—RÓÒ&–ÖvRö§Vr'ÇÀ¢&Wf–Wræ7W7FöÔÖWFFFòç6†#SbÓÖçç&Wf–Wu÷6†#SgÇÂ&Wf–Wræ6†V6·7V×3òç6†#SgÇÆ†W‚‡&Wf–Wræ6†V6·7V×2ç6†#Sb’ÓÖçç&Wf–Wu÷6†#Sb¢&WGW&â§6öâ‡¶W'&÷#¢'FV6†æ–6Å÷&Wf–Wuö–çFVw&—G•ô„ôÄB'ÒÃC’“°¢Ğ¢6öç7BC×·66†VÖ£Æ¦ö%ö–C¦–BÆFV6—6–öã¦–çWBæFV6—6–öâÇ6÷W&6U÷6†#Sc¦¦ö"ç6÷W&6U÷6†#SbÀ¢Ö7FW%÷6†#Sc¦çæÖ7FW%÷6†#SbÆC¦æWrFFR‚’çFô•4õ7G&–ær‚’Æ÷væW%÷6W76–öåö–C¦÷væW"ç6W76–öâæ–BÀ¢f—7VÅ÷ö6†V6·3¦–çWBæFV6—6–öãÓÓÒ$$õdTB#ö–çWBæ6†V6·3¦çVÆÂÀ¢WFõö6çf5÷–Eö6öæf—&ÖVC¦–çWBæFV6—6–öãÓÓÒ$$õdTB"bf–çWBæWFõö6çf5÷–Eö6öæf—&ÖVCÓÓ×G'VRÀ¢÷W&F÷%övVöÖWG'•ö÷fW'&–FS¦vVöÖWG'”÷fW'&–FS÷¶FV6—6–öã¢%U4U%ô44UDTB"ÆWFöÖF–5÷fW&F–7C¢$„ôÄB"Ç&V6öã¦vVöÖWG'”†öÆE&V6öâ†ç’Ç&Wf–Wu÷6†#Sc¦çç&Wf–Wu÷6†#SgÓ¦çVÆÂÀ¢6FVv÷&–W3¦–çWBæFV6—6–öãÓÓÒ%$Utõ$µõ$UTU5DTB#ö6FVv÷&–W3¦çVÆÂÀ¢æ÷FS¦–çWBæFV6—6–öãÓÓÒ%$Utõ$µõ$UTU5DTB#ö–çWBææ÷FRçG&–Ò‚“¦çVÆÂÀ¢&Wf—6–öåöçVÓ¦¦ö"ç&Wf—6–öåöçV×ÇÃÀ¢g&öçFÅ÷&Wf–Wuö6öçFW‡C¦çæf–æÅög&öçFÅ÷&Wf–Ws÷·&ö÷Eö¦ö%ö–C¦¦ö"ç&ö÷Eö¦ö%ö–GÇÆ–BÇFV6†æ–6Å÷fW'6–öã¦ççFV6†æ–6Å÷fW'6–öâÇ&Wf–Ws¦çæf–æÅög&öçFÅ÷&Wf–WwÓ¦çVÆÇÓ°¢6öç7B&W7VÇCÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB†¶W’†–BÂ'FV6†æ–6ÂöFV6—6–öâæ§6öâ"’Ä¥4ôâç7G&–æv–g’†B’Ç°¢öæÇ”–c¦æWr†VFW'2‡²$–bÔæöæRÔÖF6‚#¢"¢'Ò’Æ‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'Ğ¢Ò“°¢–b‚&W7VÇB—&WGW&â§6öâ‡¶W'&÷#¢&FV6—6–öå÷&6U÷&WG'•÷7FGW2'ÒÃC’“°¢òòöæÇ’F†RæWvÇ’&V6÷&FVBÂW‡Æ–6—FÇ’WF†÷&—¦VBFV6—6–öâ6âF—7F6€¢òòâWFöÖF–2vVæW&F–öââ7FGW2&VG2Â&VÆöG2æBGWÆ–6FRFV6—6–öç0¢òòæWfW"–æ—F–FR–Bv÷&²âæòÖ—76–ær6çf2ÖVç2æò&÷f–FW"6ÆÂà¢–b†BæWFõö6çf5÷–Eö6öæf—&ÖVBbf6çf5Æâ†çÆ¦ö"’—°¢ÆWB6çf5÷7F'C°¢G'—°¢6öç7B&W7öç6SÖv—BF—7F6„6çf4f–ÆÂ†VçbÆ–BÆ¦ö"Ç²ââæÆBÆ&÷fVC§G'VWÒÇ¶Ö7FW%÷6†#Sc¦BæÖ7FW%÷6†#SbÇ–Eö6öæf—&ÖVC§G'VWÒ“°¢6çf5÷7F'C×²âââ†v—B&W7öç6Ræ§6öâ‚’’Æ‡GG÷7FGW3§&W7öç6Rç7FGW7Ó°¢Ö6F6‚†W'&÷"—¶6çf5÷7F'C×¶ö³¦fÇ6RÆW'&÷#¢&6çf5öWFõöF—7F6…öf–ÆVB"Æ‡GG÷7FGW3£S7Ó·Ğ¢&WGW&â§6öâ‡¶ö³§G'VRÆFV6—6–öã¦BæFV6—6–öâÆC¦BæBÆ¦ö%ö–C¦–BÆ6çf5÷7F'GÒ“°¢Ğ¢6öç7B÷WGWCÖBæFV6—6–öãÓÓÒ$$õdTB#öf–æÄÖ7FW"†¦ö"ÆçÆæ6çf2“¦çVÆÃ°¢6öç7B&ö¦V7E÷6fSÖ÷WGWCöv—BG'•6fU&ö¦V7E&W7VÇB†VçbÆ¦ö"Æ÷WGWB“¦çVÆÃ°¢&WGW&â§6öâ‡¶ö³§G'VRÆFV6—6–öã¦BæFV6—6–öâÆC¦BæBÆ¦ö%ö–C¦–BÇ&ö¦V7E÷6fWÒ“°¢Ğ ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"övVöÖWG'’ÖfVVF&6²"bfÖWF†öCÓÓÒ%õ5B"—°¢ÆWB–çWC·G'—¶–çWCÖv—B&WVW7Bæ§6öâ‚—Ö6F6‡·&WGW&â§6öâ‡¶W'&÷#¢&–çfÆ–Eö§6öâ'ÒÃC—Ğ¢–b‚e$ôåEôdTTD$4²æ†2†–çWCòæÆ&VÂ’—&WGW&â§6öâ‡¶W'&÷#¢&–çfÆ–EövVöÖWG'•öfVVF&6²'ÒÃC#"“°¢6öç7BG&gCÖv—BG&gDÖ7FW"†VçbÆ¦ö"Æ“°¢–b‚G&gGÇÆ–çWBæÖ7FW%÷6†#SbÓÖG&gBçæÖ7FW%÷6†#Sb—&WGW&â§6öâ‡¶W'&÷#¢&G&gE÷fW'6–öåöÖ—6ÖF6‚'ÒÃC’“°¢6öç7BfÇVS×·66†VÖ£Ç6÷W&6U÷6†#Sc¦¦ö"ç6÷W&6U÷6†#SbÆ÷væW%÷6W76–öåö–C¦¦ö"æ÷væW%÷6W76–öåö–BÀ¢¦ö%ö–C¦–BÇ&Wf–WvVEö¦ö%ö–C¦G&gBæ¦ö"æ¦ö%ö–BÆÖ7FW%÷6†#Sc¦G&gBçæÖ7FW%÷6†#SbÆÆ&VÃ¦–çWBæÆ&VÂÆC¦æWrFFR‚’çFô•4õ7G&–ær‚—Ó°¢òò&W6W'fRV6‚ö'6W'fF–öâÂWfVâF†÷Vv‚F†RÆFW7BÆ&VÂ&VÖ–ç2f–Æ&ÆRf÷"ÆVv7’&Wv÷&²T’à¢v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB†¶W’†–BÂ&F–væ÷7F–72övVöÖWG'’ÖfVVF&6²Ö†—7F÷'’ò"¶7'—Fòç&æFöÕUT”B‚’²"æ§6öâ"’Ä¥4ôâç7G&–æv–g’‡fÇVR’Ç¶öæÇ”–c¦æWr†VFW'2‡²$–bÔæöæRÔÖF6‚#¢"¢'Ò’Æ‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'×Ò“°¢v—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB†vVöÖWG'”fVVF&6´¶W’†¦ö"’Ä¥4ôâç7G&–æv–g’‡fÇVR’Ç¶‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'×Ò“°¢&WGW&â§6öâ‡¶ö³§G'VRÆÆ&VÃ§fÇVRæÆ&VÇÒ“°¢Ğ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"öG&gBÖF÷væÆöB"bfÖWF†öCÓÓÒ$tUB"—°¢6öç7BG&gCÖv—BG&gDÖ7FW"†VçbÆ¦ö"Æ“°¢–b‚G&gB—&WGW&â§6öâ‡¶W'&÷#¢'fW&–f–VEöG&gEöæ÷Eöf–Æ&ÆR'ÒÃC’“°¢6öç7B·ÓÖG&gC°¢6öç7BÖ7FW#Öv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB‡æÖ7FW%ö¶W’“°¢–b‚Ö7FW'ÇÆÖ7FW"ç6—¦RÓ×æÖ7FW%ö'—FW7ÇÆÖ7FW"æ‡GGÖWFFFòæ6öçFVçEG—RÓÒ&–ÖvR÷F–fb'ÇÀ¢Ö7FW"æ6†V6·7V×3òç6†#SgÇÆ†W‚†Ö7FW"æ6†V6·7V×2ç6†#Sb’Ó×æÖ7FW%÷6†#Sb¢&WGW&â§6öâ‡¶W'&÷#¢&G&gEö–çFVw&—G•ô„ôÄB'ÒÃC’“°¢&WGW&âæWr&W7öç6R†Ö7FW"æ&öG’Ç¶†VFW'3§°¢&6öçFVçB×G—R#¢&–ÖvR÷F–fb"Â&6öçFVçBÖÆVæwF‚#¥7G&–ær†Ö7FW"ç6—¦R’À¢&6öçFVçBÖF—7÷6—F–öâ#¢vGF6†ÖVçC²f–ÆVæÖSÒ$ÔsDµôE$eEõTä$õdTEòr¶G&gBæ¦ö"æ¦ö%ö–B²rçF–b"rÀ¢'‚ÖVF—F÷&–Â×&Wf–Wr#¢$E$eEôtTôÔUE%•ôäõEô$õdTB"À¢&66†RÖ6öçG&öÂ#¢'&—fFRÆæò×7F÷&R"Â'‚Ö6öçFVçB×G—RÖ÷F–öç2#¢&æ÷6æ–fb ¢×Ò“°¢Ğ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"öF÷væÆöB"bfÖWF†öCÓÓÒ$tUB"’°¢–b‚æ&÷fVB—&WGW&â§6öâ‡¶W'&÷#¢&‡VÖåõö&÷fÅ÷&WV—&VB'ÒÃC’“°¢6öç7BÖ7FW#Öv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†çæÖ7FW%ö¶W’“°¢–b‚Ö7FW'ÇÆÖ7FW"ç6—¦RÓÖçæÖ7FW%ö'—FW2—&WGW&â§6öâ‡¶W'&÷#¢&Ö7FW%öÖ—76–ær'ÒÃC’“°¢&WGW&âæWr&W7öç6R†Ö7FW"æ&öG’Ç¶†VFW'3§°¢&6öçFVçB×G—R#¢&–ÖvR÷F–fb"Â&6öçFVçBÖÆVæwF‚#¥7G&–ær†Ö7FW"ç6—¦R’À¢&6öçFVçBÖF—7÷6—F–öâ#¢vGF6†ÖVçC²f–ÆVæÖSÒ$ÔsDµõDT4…ôÔ5DU%òr¶–B²rçF–b"rÀ¢&66†RÖ6öçG&öÂ#¢'&—fFRÂæò×7F÷&R"Â'‚Ö6öçFVçB×G—RÖ÷F–öç2#¢&æ÷6æ–fb ¢×Ò“°¢Ğ ¢–b‡FƒÓÓÒ"ö’öVF—F÷&–Âö¦ö"ö†æFöfb"bfÖWF†öCÓÓÒ%õ5B"’°¢ÆWB†æFöfd–çWC×·Ó°¢–b‡&WVW7Bæ&öG’—°¢G'—¶†æFöfd–çWCÖv—B&WVW7Bæ§6öâ‚—Ö6F6‡·&WGW&â§6öâ‡¶W'&÷#¢&–çfÆ–Eö†æFöfeö§6öâ'ÒÃC—Ğ¢Ğ¢6öç7BF&vWCÕ7G&–ær††æFöfd–çWCòçF&vWEö–GÇÂ&Ö&–ç2ÖÖsF²"“°¢–b‡F&vWBÓÒ&Ö&–ç2ÖÖsF²"¢&WGW&â§6öâ‡¶W'&÷#¢'&V6V—fW%öæ÷Eö–çFVw&FVEöf÷%óf&—EõD”db"À¢&WVW7FVE÷F&vWC§F&vWBÆf–Æ&ÆU÷F&vWC¢&Ö&–ç2ÖÖsF²'ÒÃC’“°¢–b‚æ&÷fVB—&WGW&â§6öâ‡¶W'&÷#¢&‡VÖåõö&÷fÅ÷&WV—&VB'ÒÃC’“°¢6öç7B÷WGWCÖæ÷WGWC°¢–b‚÷WGWB—&WGW&â§6öâ‡¶W'&÷#¢&6çf5÷f—7VÅ÷&Wf–Wu÷&WV—&VEö&Vf÷&Uö†æFöfb'ÒÃC’“°¢òò'&÷w6W"ÖÆö6Â7F–Â&V6V—B—2Wf–FVæ6RöæÇ’â&Vv—7G&F–öâæ@¢òò&÷fÂ&R6W&FR–Ö×WF&ÆR6W'fW"&V6÷&G2à¢6öç7B7F–ÄvFS×7F–Ä†æFöfdvFR‡¶¦ö"ÇFV6ƒ¦çÆFV6—6–öã¦æBÆ÷WGWBÀ¢6æF–FFS¦ç7F–Ä6æF–FFRÆ6æF–FFU&V6÷&E6†¦ç7F–Ä6æF–FFU6†Æ&÷fÃ¦ç7F–Ä&÷fÇÒ“°¢–b‚7F–ÄvFRæÆÆ÷vVB—&WGW&â§6öâ‡°¢W'&÷#§7F–ÄvFRæ6öFRÇ7F–Åö†æFöfe÷&WV—&VC§7F–ÄvFRç&WV—&VBÀ¢ÖW76vS¢%7F–Âİ­İMM"-]=]"í-M]½Íİí=â]-]İí=â6÷W&6RÖ&÷VæB=--]mM]İòâ ¢ÒÃC’“°¢6öç7B6fVCÖv—BG'•6fU&ö¦V7E&W7VÇB†VçbÆ¦ö"Æ÷WGWB“°¢–b‚6fVBæö²—&WGW&â§6öâ‡¶W'&÷#§6fVBæW'&÷'ÒÃC’“°¢6öç7BG&ç6fW#Öv—B–×÷'D–çFôÖsF²†VçbÆ¦ö"Æ÷WGWB“°¢–b‡G&ç6fW"æW'&÷"—&WGW&â§6öâ‡¶W'&÷#§G&ç6fW"æW'&÷'ÒÇG&ç6fW"æ6öFR“°¢6öç7BÖæ–fW7C×°¢66†VÖ£"ÇG—S¢$ÔsDµõDT4„ä”4Åô„äDôdb"Æ¦ö%ö–C¦–BÇ&ö¦V7C¦¦ö"ç&ö¦V7BÀ¢6÷W&6Uö¶W“¦¦ö"ç6÷W&6Uö¶W’Ç6÷W&6U÷6†#Sc¦¦ö"ç6÷W&6U÷6†#SbÀ¢Ö7FW%ö¶W“¦÷WGWBæÖ7FW%ö¶W’ÆÖ7FW%÷6†#Sc¦÷WGWBæÖ7FW%÷6†#SbÀ¢Ö7FW%ö'—FW3¦÷WGWBæÖ7FW%ö'—FW2ÆÖ7FW%ö&—EöFWFƒ£bÆ÷WGWEö¶–æC¦÷WGWBæ÷WGWEö¶–æBÇ&ö¦V7E÷&W7VÇEö¶W“§6fVBæ¶W’À¢&VçEöÖ7FW%÷6†#Sc¦÷WGWBç&VçEöÖ7FW%÷6†#SgÇÆçVÆÂÆ6çf5÷'Våö–C¦÷WGWBæ6çf5÷'Våö–GÇÆçVÆÂÀ¢§¶FV6—6–öã¢$$õdTB"ÆC¦æBæBÇ6÷W&6U÷6†#Sc¦æBç6÷W&6U÷6†#SbÆÖ7FW%÷6†#Sc¦æBæÖ7FW%÷6†#SgÒÀ¢Æö6·3¤Äô4µ2ÆÖsFµöÆö6·3§¶6ÖW&¢&†&B"Æ6ö×÷6—F–öã¢&†&B"ÆvVöÖWG'“¢&†&B"Æ&6†—FV7GW&S¢&†&B"Æf6FUöFWF–Ç3¢&†&B"ÇFW‡GW&W3¢&†&B"ÇFW‡E÷6–vævS¢&†&B"Æ–çFW&–÷#¢&†&B"ÆgW&æ—GW&S¢&†&B'ÒÀ¢ÖsFµöÖ7FW%ö¶W“§G&ç6fW"æFW7BÆÖsFµöÖ7FW%ö'—FW3§G&ç6fW"ç6—¦RÀ¢7F–Åö&÷fÃ§7F–ÄvFRç&WV—&VC÷°¢66†VÖ§7F–ÄvFRæ&÷fÂç66†VÖÆ6æF–FFU÷6†#Sc§7F–ÄvFRæ&÷fÂæ6æF–FFU6†À¢&÷fVEöC§7F–ÄvFRæ&÷fÂæ&÷fVDBÀ¢66VæU÷6†#Sc§7F–ÄvFRæ&÷fÂç66VæU6†Ç÷6U÷&V6V—E÷6†#Sc§7F–ÄvFRæ&÷fÂç÷6U&V6V—E6†À¢Væ¶æ÷våöÖ6µ÷6†#Sc§7F–ÄvFRæ&÷fÂçVæ¶æ÷väÖ6µ6†À¢&÷FV7F–öåöÖ6µ÷6†#Sc§7F–ÄvFRæ&÷fÂç&÷FV7F–öäÖ6µ6†À¢&÷FV7F–öå÷&V6V—E÷6†#Sc§7F–ÄvFRæ&÷fÂç&÷FV7F–öå&V6V—E6†À¢Væ6W'F–çG•÷6†#Sc§7F–ÄvFRæ&÷fÂçVæ6W'F–çG•6†À¢Væ¶æ÷vå÷—†VÇ3§7F–ÄvFRæ&÷fÂçVæ¶æ÷vå—†VÇ2À¢Væ¶æ÷vå÷—†VÇ5÷öÆ–7“§7F–ÄvFRæ&÷fÂçVæ¶æ÷vå—†VÇ5öÆ–7’À¢†–FFVåövVöÖWG'•÷fW&–f–VC¦fÇ6P¢Ó¦çVÆÂÀ¢vVæW&F–öåöWF†÷&—¦VC¦fÇ6RÇ7FvS¢$ÔsDµôÔ5DU%ô”Õõ%DTB ¢Ó°¢6öç7B&W7VÇCÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"çWB†¶W’†–BÆ÷WGWBæ†æFöfe÷&V6÷&B’Ä¥4ôâç7G&–æv–g’†Öæ–fW7B’Ç°¢öæÇ”–c¦æWr†VFW'2‡²$–bÔæöæRÔÖF6‚#¢"¢'Ò’Æ‡GGÖWFFF§¶6öçFVçEG—S¢&Æ–6F–öâö§6öâ'Ğ¢Ò“°¢òò7FvW2â–Ö×WF&ÆRÖæ–fW7C²FöW2æ÷B7&VFR÷"ÆVæ6‚âW‡Vç6—fRÔsD²¦ö"à¢–b‚&W7VÇB’°¢6öç7BöÆCÖv—BVçbåE$õ”4äôTD•Dõ$”Åõ#"ævWB†¶W’†–BÆ÷WGWBæ†æFöfe÷&V6÷&B’“°¢–b‚öÆB—&WGW&â§6öâ‡¶W'&÷#¢&†æFöfeö6öæfÆ–7B'ÒÃC’“°¢6öç7BW†—7F–æsÖv—BöÆBæ§6öâ‚“°¢–b†W†—7F–æræÖ7FW%÷6†#SbÓÖÖæ–fW7BæÖ7FW%÷6†#Sb—&WGW&â§6öâ‡¶W'&÷#¢&†æFöfeö†6…ö6öæfÆ–7B'ÒÃC’“°¢Ğ¢&WGW&â§6öâ‡¶ö³§G'VRÆ¦ö%ö–C¦–BÇ7FvS¢$ÔsDµôÔ5DU%ô”Õõ%DTB"À¢&ö¦V7E÷&W7VÇEö¶W“§6fVBæ¶W’ÆÖsFµö–×÷'E÷W&Ã¢"óöVF—F÷&–Åö–×÷'CÒ"¶Væ6öFUU$”6ö×öæVçB†–B’À¢ÖW76vS¢-
+=--]mMİİ½’D”dbı]]İ]Ò"]İ½RÔrD³²]=Mím]--]İİò=]İ]mòİR}ı=­½Ââ"À¢vVæW&F–öå÷7F'FVC¦fÇ6WÒ“°¢Ğ¢&WGW&â§6öâ‡¶W'&÷#¢&¦ö%ö•öæ÷Eöf÷VæB'ÒÃCB“°§Ğ 

@@ -3,6 +3,7 @@ const safeInt=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
 const DESCRIPTORS=Object.freeze({
  scene:{field:"scene",contentType:"application/json",max:128*1024*1024},
  pose:{field:"poseReceipt",contentType:"application/json",max:2*1024*1024},
+ unknownMask:{field:"unknownMask",contentType:"application/octet-stream",max:512*512},
  protectionMask:{field:"protectionMask",contentType:"application/octet-stream",max:50_000_000},
  protection:{field:"protectionReceipt",contentType:"application/json",max:2*1024*1024},
  uncertainty:{field:"uncertainty",contentType:"application/octet-stream",max:50_000_000}
@@ -44,6 +45,8 @@ export function validateSpatialReceiptSemantics(input,receipts,context){
    pose.jobSourceSha!==context.sourceSha||pose.contextMasterSha!==context.masterSha||
    pose.sceneSourceKind!=="TECH_MASTER"||pose.sceneSourceSha!==context.masterSha||
    pose.contextMasterApproved!==true||pose.sceneSha!==input.scene.sha256||
+   !safeInt(pose.width,1,512)||!safeInt(pose.height,1,512)||pose.pixelCounts?.total!==pose.width*pose.height||
+   input.unknownMask.bytes!==pose.width*pose.height||pose.bufferSha?.unknown!==input.unknownMask.sha256||
    pose.sourceProtectionSha!==input.protectionMask.sha256||
    pose.masterMaskReceiptSha!==input.protectionReceipt.sha256||
    pose.sourceUncertaintySha!==input.uncertainty.sha256||
@@ -95,14 +98,16 @@ export const validateNativeProtectionMaskStream=(body,context,protection)=>
  validateNativeBinaryMaskStream(body,context?.width*context?.height,protection?.foregroundPixels);
 export const validateNativeUncertaintyMaskStream=(body,context,protection)=>
  validateNativeBinaryMaskStream(body,context?.width*context?.height,protection?.uncertainPixels);
+export const validatePoseUnknownMaskStream=(body,pose)=>
+ validateNativeBinaryMaskStream(body,pose?.width*pose?.height,pose?.pixelCounts?.unknown);
 
 export function buildSpatialCandidate(input,context,at){
  return {schema:"mg4k-spatial-candidate-v1",status:"REVIEW_ONLY_UNVERIFIED",handoffEligible:false,
   jobId:context.jobId,revision:context.revision,sourceSha:context.sourceSha,
   techMasterSha:context.techMasterSha,masterSha:context.masterSha,
-  sceneSha:input.scene.sha256,poseReceiptSha:input.poseReceipt.sha256,
+  sceneSha:input.scene.sha256,poseReceiptSha:input.poseReceipt.sha256,unknownMaskSha:input.unknownMask.sha256,
   protectionMaskSha:input.protectionMask.sha256,protectionReceiptSha:input.protectionReceipt.sha256,uncertaintySha:input.uncertainty.sha256,
-  artifacts:{scene:input.scene.key,poseReceipt:input.poseReceipt.key,
+  artifacts:{scene:input.scene.key,poseReceipt:input.poseReceipt.key,unknownMask:input.unknownMask.key,
    protectionMask:input.protectionMask.key,protectionReceipt:input.protectionReceipt.key,uncertainty:input.uncertainty.key},
   unknownPixels:input.unknownPixels,hiddenGeometryVerified:false,metricScaleVerified:false,
   opticsVerified:false,registeredAt:at};
@@ -121,7 +126,7 @@ export function buildSpatialApproval(input,candidate,context,at){
   identityVerified:true,identityMethod:"AUTHENTICATED_EDITORIAL_SESSION",reviewerSessionSha:context.reviewerSessionSha,
   candidateSha:context.candidateSha,jobId:context.jobId,revision:context.revision,
   sourceSha:context.sourceSha,techMasterSha:context.techMasterSha,masterSha:context.masterSha,sceneSha:candidate.sceneSha,
-  poseReceiptSha:candidate.poseReceiptSha,protectionMaskSha:candidate.protectionMaskSha,protectionReceiptSha:candidate.protectionReceiptSha,
+  poseReceiptSha:candidate.poseReceiptSha,unknownMaskSha:candidate.unknownMaskSha,protectionMaskSha:candidate.protectionMaskSha,protectionReceiptSha:candidate.protectionReceiptSha,
   uncertaintySha:candidate.uncertaintySha,semanticProtectionVerified:true,
   visibleContourCoverageVerified:true,backgroundExclusionVerified:true,
   unknownPixelsPolicy:"RETAIN_UNVERIFIED",unknownPixels:candidate.unknownPixels,

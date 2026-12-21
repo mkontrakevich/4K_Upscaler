@@ -7,6 +7,7 @@ export const SPATIAL_UPLOAD_TTL_MS=15*60*1000;
 export const SPATIAL_UPLOAD_ARTIFACTS=Object.freeze({
   scene:{field:"scene",contentType:"application/json",max:128*1024*1024,ext:"json"},
   pose:{field:"poseReceipt",contentType:"application/json",max:2*1024*1024,ext:"json"},
+  unknownMask:{field:"unknownMask",contentType:"application/octet-stream",max:512*512,ext:"bin"},
   protectionMask:{field:"protectionMask",contentType:"application/octet-stream",max:50_000_000,ext:"bin"},
   protection:{field:"protectionReceipt",contentType:"application/json",max:2*1024*1024,ext:"json"},
   uncertainty:{field:"uncertainty",contentType:"application/octet-stream",max:50_000_000,ext:"bin"}

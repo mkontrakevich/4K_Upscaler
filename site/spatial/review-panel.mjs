@@ -1,5 +1,6 @@
 import {spatialContext,contextKey,makeSpatialReceipt,summarizeRisk} from "./review-contract.mjs";
 import {buildLocalStagingBundle} from "./staging-bundle.mjs";
+import {buildLocalStagingArchive} from "./staging-archive.mjs";
 const root=document.getElementById("spatial-review");
 if(root){
  const q=x=>root.querySelector(x);
@@ -133,8 +134,8 @@ if(root){
    const pack=await buildLocalStagingBundle({context:ctx,binding:bind,frame,poseReceipt:proof,
     sceneFile:file("spatial-scene"),protectionMaskFile:file("spatial-mask"),protectionReceiptFile:file("spatial-master-receipt"),uncertaintyFile:file("spatial-uncertainty")});
    if(active!==session||frame!==latest||busy||pending)return;
-   const url=URL.createObjectURL(new Blob([JSON.stringify(pack,null,2)],{type:"application/json"}));
-   const link=document.createElement("a");link.href=url;link.download="mg4k-spatial-local-staging-bundle.json";
+   const url=URL.createObjectURL(buildLocalStagingArchive(pack,frame.unknownMask));
+   const link=document.createElement("a");link.href=url;link.download="mg4k-spatial-local-staging-bundle.zip";
    document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
    status.textContent="Локальный staging bundle подготовлен. Файлы не загружены; утверждение и handoff не выполнены.";
   }catch(e){if(active===session)status.textContent="HOLD: "+String(e.message||e);}

@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {SPATIAL_UPLOAD_POLICY,validateSpatialUploadIntentRequest,buildSpatialUploadIntent,spatialUploadDescriptor,constantTimeHexEqual} from '../src/spatial_artifact_upload.mjs';
 
-const a='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64),d='d'.repeat(64),e='e'.repeat(64),f='f'.repeat(64);
+const a='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64),d='d'.repeat(64),e='e'.repeat(64),f='f'.repeat(64),g='1'.repeat(64);
 const id='123e4567-e89b-42d3-a456-426614174000';
 const context={jobId:id,revision:3,sourceSha:a,techMasterSha:b,masterSha:c,width:200,height:100,
  artifactPrefix:`tropicana-park/editorial-jobs/${id}/spatial/artifacts/`};
 const artifact=(kind,sha,bytes,type,ext)=>({key:`${context.artifactPrefix}${kind}-${sha}.${ext}`,sha256:sha,bytes,contentType:type});
 const registration={schema:'mg4k-spatial-registration-request-v1',scene:artifact('scene',d,1000,'application/json','json'),
  poseReceipt:artifact('pose',e,500,'application/json','json'),protectionReceipt:artifact('protection',f,600,'application/json','json'),
+ unknownMask:artifact('unknownMask',g,20000,'application/octet-stream','bin'),
  protectionMask:artifact('protectionMask',b,20000,'application/octet-stream','bin'),
  uncertainty:artifact('uncertainty',a,20000,'application/octet-stream','bin'),unknownPixels:700};
 const bundle={schema:'mg4k-spatial-local-staging-v1',status:'LOCAL_ONLY_NOT_UPLOADED',uploadAuthorized:false,
