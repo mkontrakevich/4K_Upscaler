@@ -239,6 +239,7 @@ def run(files,browser_executable,private_screenshot=None,real=False,master_bundl
                     assert not staging["uploadAuthorized"] and not staging["handoffEligible"] and not staging["approvalRequested"]
                     assert staging["jobId"]==job_id and staging["revision"]==revision
                     assert staging["registrationRequest"]["scene"]["sha256"]==sha(scene.read_bytes())
+                    assert staging["registrationRequest"]["protectionMask"]["sha256"]==sha(mask.read_bytes())
                     assert staging["registrationRequest"]["protectionReceipt"]["sha256"]==sha(proof.read_bytes())
                     assert staging["registrationRequest"]["uncertainty"]["sha256"]==sha(uncertainty.read_bytes())
                     assert staging["registrationRequest"]["unknownPixels"]==pose_receipt["pixelCounts"]["unknown"]

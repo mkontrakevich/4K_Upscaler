@@ -3,6 +3,7 @@ const safeInt=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
 const DESCRIPTORS=Object.freeze({
  scene:{field:"scene",contentType:"application/json",max:128*1024*1024},
  pose:{field:"poseReceipt",contentType:"application/json",max:2*1024*1024},
+ protectionMask:{field:"protectionMask",contentType:"application/octet-stream",max:50_000_000},
  protection:{field:"protectionReceipt",contentType:"application/json",max:2*1024*1024},
  uncertainty:{field:"uncertainty",contentType:"application/octet-stream",max:50_000_000}
 });
@@ -43,6 +44,7 @@ export function validateSpatialReceiptSemantics(input,receipts,context){
    pose.jobSourceSha!==context.sourceSha||pose.contextMasterSha!==context.masterSha||
    pose.sceneSourceKind!=="TECH_MASTER"||pose.sceneSourceSha!==context.masterSha||
    pose.contextMasterApproved!==true||pose.sceneSha!==input.scene.sha256||
+   pose.sourceProtectionSha!==input.protectionMask.sha256||
    pose.masterMaskReceiptSha!==input.protectionReceipt.sha256||
    pose.sourceUncertaintySha!==input.uncertainty.sha256||
    !boundedCount(pose.pixelCounts?.unknown,max)||pose.pixelCounts.unknown!==input.unknownPixels)
@@ -55,12 +57,12 @@ export function validateSpatialReceiptSemantics(input,receipts,context){
    boundedCount(protection.foregroundPixels,max)&&boundedCount(protection.uncertainPixels,max);
  if(!common)return false;
  if(protection.schema==="mg4k-master-direct-mask-v1"){
-  return protection.jobSourceSha===context.sourceSha&&protection.maskSha===pose.sourceProtectionSha&&
+  return protection.jobSourceSha===context.sourceSha&&protection.maskSha===input.protectionMask.sha256&&protection.maskSha===pose.sourceProtectionSha&&
    SHA.test(String(protection.maskSha||""))&&pose.uncertaintyKind==="DIRECT_CONTOUR"&&
    protection.method==="DIRECT_GUIDED_MASTER_GRID"&&protection.fullRasterExactReplay===false;
  }
  if(protection.schema==="mg4k-master-mask-replay-v1"){
-  return protection.sourceSha===context.sourceSha&&protection.masterMaskSha===pose.sourceProtectionSha&&
+  return protection.sourceSha===context.sourceSha&&protection.masterMaskSha===input.protectionMask.sha256&&protection.masterMaskSha===pose.sourceProtectionSha&&
    SHA.test(String(protection.masterMaskSha||""))&&pose.uncertaintyKind==="TECH_REPLAY_MIXED_OR_PADDING"&&
    protection.fullRasterExactReplay===true&&SHA.test(String(protection.sourceMaskSha||""))&&
    SHA.test(String(protection.validSha||""))&&boundedCount(protection.unknownPixels,max)&&
@@ -69,14 +71,39 @@ export function validateSpatialReceiptSemantics(input,receipts,context){
  return false;
 }
 
+// Validates the exact native TECH-grid mask without buffering it. Foreground
+// polarity is canonical: 255 means protected, 0 means background. Counts are
+// checked against the independently parsed receipt before registration.
+async function validateNativeBinaryMaskStream(body,expected,claimed){
+ if(!safeInt(expected,1,50_000_000)||!safeInt(claimed,0,expected)||!body?.getReader)return false;
+ const reader=body.getReader();let total=0,foreground=0,valid=true;
+ try{
+  while(true){
+   const {done,value}=await reader.read();if(done)break;
+   const chunk=value instanceof Uint8Array?value:new Uint8Array(value||0);total+=chunk.byteLength;
+   if(total>expected){valid=false;break}
+   for(const byte of chunk){if(byte===255)foreground++;else if(byte!==0){valid=false;break}}
+   if(!valid)break;
+  }
+ }catch{valid=false}
+ if(!valid)try{await reader.cancel()}catch{}
+ try{reader.releaseLock()}catch{}
+ return valid&&total===expected&&foreground===claimed;
+}
+
+export const validateNativeProtectionMaskStream=(body,context,protection)=>
+ validateNativeBinaryMaskStream(body,context?.width*context?.height,protection?.foregroundPixels);
+export const validateNativeUncertaintyMaskStream=(body,context,protection)=>
+ validateNativeBinaryMaskStream(body,context?.width*context?.height,protection?.uncertainPixels);
+
 export function buildSpatialCandidate(input,context,at){
  return {schema:"mg4k-spatial-candidate-v1",status:"REVIEW_ONLY_UNVERIFIED",handoffEligible:false,
   jobId:context.jobId,revision:context.revision,sourceSha:context.sourceSha,
   techMasterSha:context.techMasterSha,masterSha:context.masterSha,
   sceneSha:input.scene.sha256,poseReceiptSha:input.poseReceipt.sha256,
-  protectionReceiptSha:input.protectionReceipt.sha256,uncertaintySha:input.uncertainty.sha256,
+  protectionMaskSha:input.protectionMask.sha256,protectionReceiptSha:input.protectionReceipt.sha256,uncertaintySha:input.uncertainty.sha256,
   artifacts:{scene:input.scene.key,poseReceipt:input.poseReceipt.key,
-   protectionReceipt:input.protectionReceipt.key,uncertainty:input.uncertainty.key},
+   protectionMask:input.protectionMask.key,protectionReceipt:input.protectionReceipt.key,uncertainty:input.uncertainty.key},
   unknownPixels:input.unknownPixels,hiddenGeometryVerified:false,metricScaleVerified:false,
   opticsVerified:false,registeredAt:at};
 }
@@ -94,7 +121,7 @@ export function buildSpatialApproval(input,candidate,context,at){
   identityVerified:true,identityMethod:"AUTHENTICATED_EDITORIAL_SESSION",reviewerSessionSha:context.reviewerSessionSha,
   candidateSha:context.candidateSha,jobId:context.jobId,revision:context.revision,
   sourceSha:context.sourceSha,techMasterSha:context.techMasterSha,masterSha:context.masterSha,sceneSha:candidate.sceneSha,
-  poseReceiptSha:candidate.poseReceiptSha,protectionReceiptSha:candidate.protectionReceiptSha,
+  poseReceiptSha:candidate.poseReceiptSha,protectionMaskSha:candidate.protectionMaskSha,protectionReceiptSha:candidate.protectionReceiptSha,
   uncertaintySha:candidate.uncertaintySha,semanticProtectionVerified:true,
   visibleContourCoverageVerified:true,backgroundExclusionVerified:true,
   unknownPixelsPolicy:"RETAIN_UNVERIFIED",unknownPixels:candidate.unknownPixels,

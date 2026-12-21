@@ -12,6 +12,7 @@ export function spatialHandoffGate({job,tech,decision,output,candidate,candidate
    !same(candidate.sourceSha,job?.source_sha256)||!same(candidate.techMasterSha,tech?.master_sha256)||
    !same(candidate.masterSha,output?.master_sha256)||!SHA.test(String(candidate.sceneSha||""))||
    !SHA.test(String(candidate.poseReceiptSha||""))||!SHA.test(String(candidate.protectionReceiptSha||""))||
+   !SHA.test(String(candidate.protectionMaskSha||""))||
    !SHA.test(String(candidate.uncertaintySha||""))||candidate.hiddenGeometryVerified!==false||
    candidate.metricScaleVerified!==false||candidate.opticsVerified!==false)
   return hold("SPATIAL_CANDIDATE_LINEAGE_HOLD");
@@ -23,6 +24,7 @@ export function spatialHandoffGate({job,tech,decision,output,candidate,candidate
    approval.revision!==job.revision_num||!same(approval.sourceSha,candidate.sourceSha)||
    !same(approval.techMasterSha,candidate.techMasterSha)||!same(approval.masterSha,candidate.masterSha)||!same(approval.sceneSha,candidate.sceneSha)||
    !same(approval.poseReceiptSha,candidate.poseReceiptSha)||
+   !same(approval.protectionMaskSha,candidate.protectionMaskSha)||
    !same(approval.protectionReceiptSha,candidate.protectionReceiptSha)||
    !same(approval.uncertaintySha,candidate.uncertaintySha)||
    approval.semanticProtectionVerified!==true||approval.visibleContourCoverageVerified!==true||

@@ -10,6 +10,7 @@ const context={jobId:id,revision:3,sourceSha:a,techMasterSha:b,masterSha:c,width
 const artifact=(kind,sha,bytes,type,ext)=>({key:`${context.artifactPrefix}${kind}-${sha}.${ext}`,sha256:sha,bytes,contentType:type});
 const registration={schema:'mg4k-spatial-registration-request-v1',scene:artifact('scene',d,1000,'application/json','json'),
  poseReceipt:artifact('pose',e,500,'application/json','json'),protectionReceipt:artifact('protection',f,600,'application/json','json'),
+ protectionMask:artifact('protectionMask',b,20000,'application/octet-stream','bin'),
  uncertainty:artifact('uncertainty',a,20000,'application/octet-stream','bin'),unknownPixels:700};
 const bundle={schema:'mg4k-spatial-local-staging-v1',status:'LOCAL_ONLY_NOT_UPLOADED',uploadAuthorized:false,
  approvalRequested:false,handoffEligible:false,jobId:id,revision:3,sourceSha:a,techMasterSha:b,masterSha:c,registrationRequest:registration};

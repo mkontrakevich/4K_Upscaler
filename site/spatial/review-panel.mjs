@@ -131,7 +131,7 @@ if(root){
   try{
    const proof=await makeSpatialReceipt(ctx,bind,frame);
    const pack=await buildLocalStagingBundle({context:ctx,binding:bind,frame,poseReceipt:proof,
-    sceneFile:file("spatial-scene"),protectionReceiptFile:file("spatial-master-receipt"),uncertaintyFile:file("spatial-uncertainty")});
+    sceneFile:file("spatial-scene"),protectionMaskFile:file("spatial-mask"),protectionReceiptFile:file("spatial-master-receipt"),uncertaintyFile:file("spatial-uncertainty")});
    if(active!==session||frame!==latest||busy||pending)return;
    const url=URL.createObjectURL(new Blob([JSON.stringify(pack,null,2)],{type:"application/json"}));
    const link=document.createElement("a");link.href=url;link.download="mg4k-spatial-local-staging-bundle.json";

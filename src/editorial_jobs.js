@@ -1,6 +1,6 @@
 import {readTechnicalCandidate,diagnosticStatus} from "./editorial_diagnostic_protocol.js";
 import {spatialHandoffGate} from "./spatial_handoff_gate.mjs";
-import {validateSpatialArtifactHeads,validateSpatialReceiptSemantics,buildSpatialCandidate,buildSpatialApproval} from "./spatial_candidate_transaction.mjs";
+import {validateSpatialArtifactHeads,validateSpatialReceiptSemantics,validateNativeProtectionMaskStream,validateNativeUncertaintyMaskStream,buildSpatialCandidate,buildSpatialApproval} from "./spatial_candidate_transaction.mjs";
 import {SPATIAL_UPLOAD_POLICY,SPATIAL_UPLOAD_TTL_MS,SPATIAL_UPLOAD_ARTIFACTS,validateSpatialUploadIntentRequest,buildSpatialUploadIntent,spatialUploadDescriptor,constantTimeHexEqual} from "./spatial_artifact_upload.mjs";
 import {geometryExperienceStatus,geometryExperiencePreview,recordGeometryExperienceFeedback,acceptGeometryCandidate,readCandidateReview} from "./editorial_geometry_experience.js";
 import {fullExtentProof} from "./editorial_full_extent_proof.js";
@@ -1049,7 +1049,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     if(owner.auth_mode!=="SESSION")return json({error:"authenticated_session_required"},403);
     if(!a.approved||!a.output||a.imported)return json({error:"approved_current_output_required"},409);
     let input;try{input=await request.json()}catch{return json({error:"invalid_json"},400)}
-    const fields=["scene","poseReceipt","protectionReceipt","uncertainty"];
+    const fields=["scene","poseReceipt","protectionMask","protectionReceipt","uncertainty"];
     const objects=await Promise.all(fields.map(name=>typeof input?.[name]?.key==="string"?
       env.TROPICANA_EDITORIAL_R2.head(input[name].key):null));
     const heads=Object.fromEntries(fields.map((name,i)=>[name==="poseReceipt"?"pose":name==="protectionReceipt"?"protection":name,
@@ -1074,6 +1074,12 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
     }catch{return json({error:"SPATIAL_RECEIPT_CONTENT_HOLD"},409)}
     if(!validateSpatialReceiptSemantics(input,receipts,context))
       return json({error:"SPATIAL_RECEIPT_SEMANTICS_HOLD"},409);
+    const [protectionMaskObject,uncertaintyObject]=await Promise.all([
+      env.TROPICANA_EDITORIAL_R2.get(input.protectionMask.key),env.TROPICANA_EDITORIAL_R2.get(input.uncertainty.key)]);
+    if(!protectionMaskObject||!uncertaintyObject||
+      !await validateNativeProtectionMaskStream(protectionMaskObject.body,context,receipts.protection)||
+      !await validateNativeUncertaintyMaskStream(uncertaintyObject.body,context,receipts.protection))
+      return json({error:"SPATIAL_NATIVE_MASK_CONTENT_HOLD"},409);
     const candidate=buildSpatialCandidate(input,context,new Date().toISOString());
     const raw=JSON.stringify(candidate),candidateSha=await hash(new TextEncoder().encode(raw));
     if(a.spatialCandidate){
@@ -1893,6 +1899,7 @@ export async function editorialJobApi(request,env,url,authorizeSession) {
         schema:spatialGate.approval.schema,candidate_sha256:spatialGate.approval.candidateSha,
         approved_at:spatialGate.approval.approvedAt,
         scene_sha256:spatialGate.approval.sceneSha,pose_receipt_sha256:spatialGate.approval.poseReceiptSha,
+        protection_mask_sha256:spatialGate.approval.protectionMaskSha,
         protection_receipt_sha256:spatialGate.approval.protectionReceiptSha,
         uncertainty_sha256:spatialGate.approval.uncertaintySha,
         unknown_pixels:spatialGate.approval.unknownPixels,

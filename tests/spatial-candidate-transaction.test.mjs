@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {validateSpatialArtifactHeads,validateSpatialReceiptSemantics,buildSpatialCandidate,buildSpatialApproval} from '../src/spatial_candidate_transaction.mjs';
+import {validateSpatialArtifactHeads,validateSpatialReceiptSemantics,validateNativeProtectionMaskStream,validateNativeUncertaintyMaskStream,buildSpatialCandidate,buildSpatialApproval} from '../src/spatial_candidate_transaction.mjs';
 
 const a='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64),d='d'.repeat(64),e='e'.repeat(64),f='f'.repeat(64),g='1'.repeat(64);
 const context={jobId:'one',revision:3,sourceSha:a,techMasterSha:'2'.repeat(64),masterSha:b,width:200,height:100,artifactPrefix:'tropicana-park/editorial-jobs/one/spatial/artifacts/'};
 const artifact=(name,sha,bytes,type)=>({key:context.artifactPrefix+name,sha256:sha,bytes,contentType:type});
-const input={schema:'mg4k-spatial-registration-request-v1',scene:artifact('scene.json',c,1000,'application/json'),poseReceipt:artifact('pose.json',d,500,'application/json'),protectionReceipt:artifact('protection.json',e,600,'application/json'),uncertainty:artifact('uncertainty.bin',f,20000,'application/octet-stream'),unknownPixels:700};
+const input={schema:'mg4k-spatial-registration-request-v1',scene:artifact('scene.json',c,1000,'application/json'),poseReceipt:artifact('pose.json',d,500,'application/json'),protectionMask:artifact('mask.bin',g,20000,'application/octet-stream'),protectionReceipt:artifact('protection.json',e,600,'application/json'),uncertainty:artifact('uncertainty.bin',f,20000,'application/octet-stream'),unknownPixels:700};
 const head=x=>({size:x.bytes,nativeSha256:x.sha256,httpMetadata:{contentType:x.contentType},customMetadata:{sha256:x.sha256,job_id:'one',revision:'3',source_sha256:a,tech_master_sha256:'2'.repeat(64),master_sha256:b}});
-const heads={scene:head(input.scene),pose:head(input.poseReceipt),protection:head(input.protectionReceipt),uncertainty:head(input.uncertainty)};
+const heads={scene:head(input.scene),pose:head(input.poseReceipt),protectionMask:head(input.protectionMask),protection:head(input.protectionReceipt),uncertainty:head(input.uncertainty)};
 const pose={schema:'mg4k-spatial-review-receipt-v2',status:'REVIEW_ONLY_UNVERIFIED',handoffEligible:false,
  metricScaleVerified:false,opticsVerified:false,jobId:'one',revision:3,jobSourceSha:a,contextMasterSha:b,
  sceneSourceKind:'TECH_MASTER',sceneSourceSha:b,sceneSha:c,sourceProtectionSha:g,sourceUncertaintySha:f,
@@ -51,6 +51,20 @@ test('exact replay receipt is accepted but cannot overclaim',()=>{
  assert.equal(validateSpatialReceiptSemantics(input,{pose:replayPose,protection:{...replay,protectedUncertaintyOverlap:20001}},context),false);
 });
 
+test('native protection bytes are streamed, binary, canonical 255 foreground and count-bound',async()=>{
+ const bytes=new Uint8Array(20000);bytes.set([255,0,255]);
+ const proof={foregroundPixels:2};
+ assert.equal(await validateNativeProtectionMaskStream(new Blob([bytes]).stream(),context,proof),true);
+ const badPolarity=bytes.slice();badPolarity[10]=1;
+ assert.equal(await validateNativeProtectionMaskStream(new Blob([badPolarity]).stream(),context,proof),false);
+ assert.equal(await validateNativeProtectionMaskStream(new Blob([bytes.subarray(1)]).stream(),context,proof),false);
+ assert.equal(await validateNativeProtectionMaskStream(new Blob([bytes]).stream(),context,{foregroundPixels:3}),false);
+ const uncertainty=new Uint8Array(20000);uncertainty.set([255,255,255]);
+ assert.equal(await validateNativeUncertaintyMaskStream(new Blob([uncertainty]).stream(),context,{uncertainPixels:3}),true);
+ uncertainty[4]=127;
+ assert.equal(await validateNativeUncertaintyMaskStream(new Blob([uncertainty]).stream(),context,{uncertainPixels:3}),false);
+});
+
 test('server buffers receipts only, never the Gaussian scene',()=>{
  const source=readFileSync(new URL('../src/editorial_jobs.js',import.meta.url),'utf8');
  const start=source.indexOf('path==="/api/editorial/job/spatial-candidate"');
@@ -58,13 +72,16 @@ test('server buffers receipts only, never the Gaussian scene',()=>{
  const route=source.slice(start,end);
  assert.match(route,/input\.poseReceipt,input\.protectionReceipt/);
  assert.match(route,/validateSpatialReceiptSemantics/);
+ assert.match(route,/R2\.get\(input\.protectionMask\.key\)/);
+ assert.match(route,/R2\.get\(input\.uncertainty\.key\)/);
  assert.doesNotMatch(route,/R2\.get\(input\.scene\.key\)/);
+ assert.doesNotMatch(route,/(protectionMaskObject|uncertaintyObject)\.arrayBuffer/);
 });
 
-test('candidate is review-only and binds all four artifacts',()=>{
+test('candidate is review-only and binds all five artifacts',()=>{
  const candidate=buildSpatialCandidate(input,context,'2026-12-20T15:00:00.000Z');
  assert.equal(candidate.handoffEligible,false);assert.equal(candidate.hiddenGeometryVerified,false);
- assert.deepEqual([candidate.sceneSha,candidate.poseReceiptSha,candidate.protectionReceiptSha,candidate.uncertaintySha],[c,d,e,f]);
+ assert.deepEqual([candidate.sceneSha,candidate.poseReceiptSha,candidate.protectionMaskSha,candidate.protectionReceiptSha,candidate.uncertaintySha],[c,d,g,e,f]);
 });
 
 test('manual approval is a separate exact candidate transaction',()=>{
