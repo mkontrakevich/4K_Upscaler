@@ -50,6 +50,39 @@ on:
       - 'site/editorial-compare.css'
       - 'scripts/editorial_fullres_review.py'
       - '.github/workflows/editorial-fullres-review.yml'
+      - 'src/gaussian_camera.mjs'
+      - 'src/gaussian_renderer.mjs'
+      - 'src/text_mask_transport.mjs'
+      - 'portrait_source_lock.py'
+      - 'tests/text-mask-transport.test.mjs'
+      - 'tests/text-mask-transport.py'
+      - 'spatial/**'
+      - 'site/spatial/**'
+      - 'tests/spatial-review-contract.test.mjs'
+      - 'tests/spatial-handoff-gate.test.mjs'
+      - 'tests/spatial-candidate-transaction.test.mjs'
+      - 'tests/spatial-artifact-upload.test.mjs'
+      - 'src/spatial_artifact_upload.mjs'
+      - 'tests/spatial-staging-bundle.test.mjs'
+      - 'tests/spatial-browser-smoke.py'
+      - 'tests/gaussian-camera.test.mjs'
+      - 'tests/gaussian-renderer.test.mjs'
+      - 'tests/spatial-reconstruct.py'
+      - 'tests/spatial-sign-mask.py'
+      - 'tests/spatial-sign-witness.py'
+      - 'tests/spatial-sign-contour.py'
+      - 'tests/spatial-sign-wire.py'
+      - 'tests/spatial-manual-geometry-review.py'
+      - 'tests/spatial-geometry-edge-track.py'
+      - 'tests/spatial-master-mask-replay.py'
+      - 'tests/spatial-master-mask-direct.py'
+      - 'tests/spatial-native-pose-audit.py'
+      - 'tests/spatial-pose-loss.py'
+      - 'tests/spatial-pose-multiscale.py'
+      - 'tests/spatial-pose-transition.py'
+      - 'tests/spatial-tiled-pose-audit.py'
+      - 'tests/studio-primary-route.test.mjs'
+      - 'site/unified-workflow.js'
       - 'site/index.html'
       - 'wrangler.jsonc'
       - '.github/workflows/editorial-photo-ci.yml'
@@ -70,6 +103,11 @@ jobs:
           python-version: '3.13'
       - name: Validate JS modules
         run: |
+          node --test tests/gaussian-camera.test.mjs tests/gaussian-renderer.test.mjs tests/studio-primary-route.test.mjs tests/text-mask-transport.test.mjs tests/spatial-review-contract.test.mjs tests/spatial-handoff-gate.test.mjs tests/spatial-candidate-transaction.test.mjs tests/spatial-artifact-upload.test.mjs tests/spatial-staging-bundle.test.mjs
+          node --check site/spatial/review-panel.mjs
+          node --check site/spatial/review-worker.mjs
+          node --check spatial/render-preview.mjs
+          python -m py_compile spatial/reconstruct.py spatial/reconstruction_uncertainty.py spatial/sign_mask.py spatial/source_raster.py spatial/master_mask_replay.py spatial/master_mask_direct.py spatial/native_pose_audit.py spatial/tiled_pose_audit.py spatial/sign_witness_audit.py spatial/sign_contour_patch.py spatial/manual_geometry_review.py spatial/geometry_edge_track.py spatial/pose_loss_diagnostic.py spatial/pose_multiscale_review.py
           node --check src/worker.js
           node --check src/editorial_photo.js
           node --check src/editorial_jobs.js
@@ -134,6 +172,22 @@ jobs:
       - name: Test generic raster Tech Master (no HDR, real TIFF)
         run: |
           python -m pip install --disable-pip-version-check -r requirements.txt
+          python tests/spatial-reconstruct.py
+          python tests/spatial-reconstruction-uncertainty.py
+          python tests/spatial-sign-mask.py
+          python tests/spatial-sign-witness.py
+          python tests/spatial-sign-contour.py
+          python tests/spatial-sign-wire.py
+          python tests/spatial-manual-geometry-review.py
+          python tests/spatial-geometry-edge-track.py
+          python tests/spatial-master-mask-replay.py
+          python tests/spatial-master-mask-direct.py
+          python tests/spatial-native-pose-audit.py
+          python tests/spatial-pose-loss.py
+          python tests/spatial-pose-multiscale.py
+          python tests/spatial-pose-transition.py
+          python tests/spatial-tiled-pose-audit.py
+          python tests/text-mask-transport.py
           python tests/editorial-raster-tech.py
           python tests/editorial-tech-runtime.py
           python tests/editorial-preview-only.py
@@ -145,6 +199,15 @@ jobs:
           python tests/editorial-auto-tech-master-v2.py
           python tests/editorial-plumb-line.py
           python tests/editorial-canvas-fill.py
+      - name: Local-only browser Spatial Studio smoke (synthetic)
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.62.0
+          if command -v google-chrome >/dev/null; then
+            python tests/spatial-browser-smoke.py --browser-executable "$(command -v google-chrome)"
+          else
+            python -m playwright install chromium
+            python tests/spatial-browser-smoke.py
+          fi
       - name: Validate geometry module
         run: |
           python -m py_compile editorial_geometry.py editorial_lens_profile.py
