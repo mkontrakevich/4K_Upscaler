@@ -34,4 +34,35 @@ class NativeSign(unittest.TestCase):
         self.assertFalse(mask[30].any());self.assertFalse(mask[18:23,55:76].any())
         self.assertFalse((mask.astype(bool)&u.astype(bool)).any())
         with self.assertRaisesRegex(ValueError,'SOURCE_HOLD'):guided_mask(im,guide,'b'*64)
+    def test_material_filter_keeps_source_glyph_and_flags_distractor(self):
+        image = Image.new('RGB', (100, 70), (230, 230, 230))
+        draw = ImageDraw.Draw(image)
+        # Both regions are dark and blue relative to the same facade.
+        draw.rectangle((15, 20, 35, 24), fill=(40, 65, 110))
+        draw.rectangle((48, 20, 75, 24), fill=(75, 55, 75))
+        region = {
+            'include': [[[10, 15], [82, 15], [82, 28], [10, 28]]],
+            'polarity': 'dark', 'contrast': 25, 'blueChroma': 0, 'radius': 6,
+        }
+        sha = 'a' * 64
+        guide = {'schema': 'mg4k-sign-guide-v1', 'sourceSha': sha,
+                 'size': [100, 70], 'regions': [region]}
+        baseline, _ = guided_mask(image, guide, sha)
+        self.assertEqual(baseline[22, 65], 255)
+        region['materials'] = {
+            'sign': [[[18, 21], [23, 21], [23, 23], [18, 23]]],
+            'background': [
+                [[55, 21], [60, 21], [60, 23], [55, 23]],
+                [[55, 30], [60, 30], [60, 33], [55, 33]],
+            ],
+        }
+        mask, uncertain = guided_mask(image, guide, sha)
+        self.assertTrue((mask[20:25, 15:36] == 255).all())
+        self.assertFalse(mask[20:25, 48:76].any())
+        self.assertEqual(uncertain[22, 65], 255)
+        region['materials']['sign'] = region['materials']['background']
+        mask, uncertain = guided_mask(image, guide, sha)
+        self.assertFalse(mask.any())
+        self.assertEqual(uncertain[22, 65], 255)
+
 if __name__=='__main__':unittest.main()

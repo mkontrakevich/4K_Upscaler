@@ -36,6 +36,46 @@ def polygons_mask(size, polygons):
         draw.polygon([tuple(p) for p in poly],fill=255)
     return np.asarray(im)>0
 
+def material_foreground(rgb, selected, materials):
+    """Match source pixels against annotated sign and surrounding materials."""
+    import cv2
+
+    if not isinstance(materials, dict) or set(materials) != {'sign', 'background'}:
+        raise ValueError('GUIDANCE_MATERIALS_HOLD')
+    height, width = selected.shape
+    palettes = {}
+    for kind, samples in materials.items():
+        if not isinstance(samples, list) or not 1 <= len(samples) <= 16:
+            raise ValueError('GUIDANCE_MATERIALS_HOLD')
+        colors = []
+        for sample in samples:
+            points = polygons_mask((width, height), [sample])
+            if np.count_nonzero(points) < 9:
+                raise ValueError('GUIDANCE_MATERIALS_HOLD')
+            colors.append(np.median(rgb[points], axis=0))
+        palettes[kind] = cv2.cvtColor(
+            np.asarray(colors, dtype=np.float32)[None] / 255, cv2.COLOR_RGB2LAB
+        )[0]
+
+    if not np.any(selected):
+        return selected
+    pixels = cv2.cvtColor(rgb[selected].reshape(-1, 1, 3) / 255, cv2.COLOR_RGB2LAB)[:, 0]
+    distances = {}
+    for kind, colors in palettes.items():
+        distance = np.full(len(pixels), np.inf, dtype=np.float32)
+        for color in colors:
+            np.minimum(distance, np.linalg.norm(pixels - color, axis=1), out=distance)
+        distances[kind] = distance
+
+    # A pixel must match an observed sign material and be distinctly closer
+    # to it than to each sampled facade, cable, or other distractor material.
+    foreground = selected.copy()
+    foreground[selected] = (distances['sign'] <= 18) & (
+        distances['sign'] + 6 < distances['background']
+    )
+    return foreground
+
+
 def guided_mask(im,guide,source_sha):
     import cv2
     if guide.get('schema')!='mg4k-sign-guide-v1' or guide.get('sourceSha')!=source_sha or guide.get('size')!=list(im.size):
@@ -64,6 +104,8 @@ def guided_mask(im,guide,source_sha):
             # Useful for coloured signage against neutral wires. Not applied to
             # neutral signs; wire/sign occlusion cannot be disambiguated here.
             selected &= rgb[:,:,2]-rgb[:,:,0]>=chroma
+        if 'materials' in region:
+            selected = material_foreground(rgb, selected, region['materials'])
         # Optional thick-core seed suppresses isolated one-pixel cables.
         # It also risks losing thin script; discarded samples remain uncertain.
         # No automatic claim of complete lettering.
