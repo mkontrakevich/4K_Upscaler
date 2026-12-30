@@ -277,7 +277,10 @@ test("selective text protection requires confirmed regions, keeps paid path, and
  assert.ok(main.includes('confirmTextRegions(source)'));
  assert.ok(main.includes('form.append("text_regions_confirmed","1")'));
  assert.ok(worker.includes('text_regions_confirmation_required'));
- assert.ok(worker.includes('requireSelective && health.selective_text_lock_version!==2'));
+ assert.ok(worker.includes('requireSelective && (health.selective_text_lock_version!==2||health.text_mask_transport!=="source-prefix-v1")'));
+ assert.ok(processor.includes('"text_mask_transport": "source-prefix-v1"'));
+ assert.ok(worker.includes('text_mask_artifact_lineage_failed'));
+ assert.ok(worker.includes('text_mask_source_mismatch'));
  assert.ok(worker.includes('const portrait=job.mode==="portrait_lock"||job.mode==="text_lock"'));
  assert.ok(processor.includes('TEXT_SELECTIVE_SCENE_QA_HOLD'));
  assert.ok(processor.includes('selective_text_master(source_path,candidate,protected,job["text_regions"],job["text_mask"])'));

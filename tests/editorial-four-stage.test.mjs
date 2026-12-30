@@ -52,9 +52,10 @@ async function fixture(raw=false){
  return {r2,env,job,started,call,sha,bytes};
 }
 
-test("four ordered steps exist in current RAW page and process button is a distinct action",()=>{
+test("six ordered technical and export steps exist in current RAW page; process remains a distinct action",()=>{
  const html=readFileSync("site/editorial-photo.html","utf8");
- assert.deepEqual([...html.matchAll(/data-raw-stage="(\d+)"/g)].map(x=>x[1]),["1","2","3","4"]);
+ assert.deepEqual([...html.matchAll(/data-raw-stage="(\d+)"/g)].map(x=>x[1]),["1","2","3","4","5","6"]);
+ assert.deepEqual([...html.matchAll(/data-raw-stage="\d+"[^>]*>\s*<b>\d+<\/b><span><strong>([^<]+)<\/strong>/g)].map(x=>x[1]),["Файл","Оптика","Свет","Геометрия","Среда","Экспорт"]);
  for(const id of ["intake-source-stage","intake-source-image","intake-process",
     "intake-visual-checks","intake-approve","intake-destination-panel",
     "intake-destination","intake-handoff"])assert.ok(html.includes('id="'+id+'"'),id);

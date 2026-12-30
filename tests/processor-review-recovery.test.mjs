@@ -32,6 +32,25 @@ test("distinguishes confirmed prestart fault from ambiguous paid dispatch, no id
   const d=dispatchFailureDiagnostic("processor_recycle_waiting_for_inflight_job:other-id:review:health_mismatch",false);
   assert.equal(d.code,"PROCESSOR_ACTIVE_JOB_HOLD");
   assert.equal(d.retryable,true);assert.ok(!d.summary.includes("other-id"));
-  assert.equal(dispatchFailureDiagnostic("network",true).retryable,false);
-  assert.equal(dispatchFailureDiagnostic("network",true).code,"CONTAINER_DISPATCH_UNCERTAIN");
+  const uncertain=dispatchFailureDiagnostic("container_dispatch_confirmation_http_503",true);
+  assert.equal(uncertain.retryable,false);assert.equal(uncertain.code,"CONTAINER_DISPATCH_UNCERTAIN");
+  assert.equal(uncertain.httpStatus,503);assert.equal(uncertain.evidence,"DISPATCH_INTENT_RECORDED");
 });
+test("classifies prestart phases with safe nonempty evidence and no raw detail",()=>{
+  const cases=[
+    ["Timed out waiting for ports on secret-host","PROCESSOR_PORT_READY_TIMEOUT","PORT_READY_TIMEOUT"],
+    ["healthz fetch failed: token=secret","PROCESSOR_HEALTH_UNAVAILABLE","HEALTH_REQUEST_FAILED"],
+    ["container_build_mismatch:expected=x:actual=y","PROCESSOR_HEALTH_MISMATCH","BUILD_OR_CAPABILITY_MISMATCH"],
+    ["Maximum number of running container instances exceeded","PROCESSOR_CAPACITY_HOLD","CONTAINER_CAPACITY_EXHAUSTED"],
+    ["PROCESSOR_SHARED_SECRET is not configured.","PROCESSOR_CONFIGURATION_HOLD","REQUIRED_BINDING_MISSING"],
+    ["source_integrity_mismatch","PROCESSOR_SOURCE_UNAVAILABLE","SOURCE_READ_OR_DIGEST_FAILED"],
+    ["vendor failure secret=never-expose","PROCESSOR_PRESTART_FAILED","PRESTART_UNCLASSIFIED"],
+  ];
+  for(const [raw,code,evidence] of cases){
+    const d=dispatchFailureDiagnostic(raw,false);
+    assert.equal(d.code,code);assert.equal(d.evidence,evidence);
+    assert.ok(d.summary&&d.action&&d.route);
+    assert.ok(!JSON.stringify(d).includes("never-expose")&&!JSON.stringify(d).includes("secret-host")&&!JSON.stringify(d).includes("token=secret"));
+  }
+});
+

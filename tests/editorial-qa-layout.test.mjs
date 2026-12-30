@@ -165,7 +165,15 @@ test("source UX separates upload, confirmed storage, readiness, and recoverable 
 
 test("source screen hides future QA and does not race concurrent preview requests",()=>{
  assert.match(html,/id="intake-qa-actions" hidden/);
- assert.match(html,/e\("intake-qa-actions"\).hidden=!\(data.can_approve\|\|data.can_rework\|\|data.can_rework_accepted_master\)/);
+ // Single-action dock replaced legacy QA buttons. Assert the legacy row stays
+ // hidden AND that the visible dock derives from the active job, not stale QA.
+ assert.match(html,/e\("intake-qa-actions"\).hidden=true/);
+ const target=between("function simpleReviewTarget(data){","function renderSimpleReview(data){");
+ const run=new Script(target+";simpleReviewTarget").runInNewContext({intakeId:"job",liveStageDisplayed:null,intakeStagePreviewFor:"job",intakePreviewReady:false});
+ assert.equal(run({job_id:"stale",can_approve:true}),null);
+ assert.equal(run({job_id:"job",can_start_processing:true}),null);
+ assert.equal(run({job_id:"job",technical_master_ready:true,can_approve:true}),null); // no decoded preview
+ assert.match(html,/panel.hidden=!target;panel.dataset.kind=target\?\.kind/);
  assert.match(html,/if\(sourcePreviewRequest\?\.id===id\)return sourcePreviewRequest.promise/);
  assert.match(html,/if\(sourcePreviewRequest===request\)sourcePreviewRequest=null/);
  assert.match(html,/AWAITING_TECH_PROCESSING:"Исходник сохранён"/);
@@ -192,10 +200,10 @@ test("geometry HOLD explains blocked approval and provides an eligible next acti
 
 test("scene UX displays the hypothesis and offers a non-provider fallback",()=>{
  const code=between("const SCENE_TYPE_NAMES=","async function requestSceneIntelligence(){");
- const nodes=new Map();const e=id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,disabled:false,classList:{toggle(){}}});return nodes.get(id)};
+ const nodes=new Map();const e=id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,disabled:false,parentElement:null,classList:{toggle(){}},append(child){child.parentElement=this;}});return nodes.get(id)};
  const run=new Script(code+";renderSceneIntelligence").runInNewContext({e,sceneAnalysisBusy:false,intakeBusy:false,intakeStagePreviewFor:"job"});
  const d={job_id:"job",can_start_processing:true,scene_vision_available:true};
- run(d);assert.equal(e("intake-scene-analyze").hidden,false);assert.equal(e("intake-process").textContent,"Коррекция без ИИ");
+ run(d);assert.equal(e("intake-scene-intelligence").parentElement,e("tech-legacy-controls"));assert.equal(e("intake-scene-analyze").hidden,false);assert.equal(e("intake-process").textContent,"Коррекция без ИИ");
  run({...d,scene_intelligence:{status:"PENDING"}});assert.equal(e("intake-process").disabled,true);
  run({...d,scene_intelligence:{status:"READY",scene:{type:"PSEUDO_FRONTAL",subject:"Фасад",reason:"Малая боковая перспектива"}}});
  assert.equal(e("intake-scene-title").textContent,"Тип кадра определён");assert.match(e("intake-scene-result").textContent,/Почти фронтальный/);assert.equal(e("intake-scene-analyze").hidden,true);

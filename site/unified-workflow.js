@@ -1,16 +1,16 @@
-/* Studio preview: separate browser state, existing approved TECH/MG4K engines. */
+/* Primary MG4K workflow: source-bound TECH preparation and approved MG4K processing. */
 (function(){
 "use strict";
-if(!/^\/studio\/?$/.test(location.pathname)&&new URLSearchParams(location.search).get("unified")!=="1")return;
+if(!(/^\/studio\/?$/.test(location.pathname)||new URLSearchParams(location.search).get("unified")==="1"||(location.pathname==="/"&&new URLSearchParams(location.search).get("mode")!=="generative"&&!new URLSearchParams(location.search).has("editorial_import"))))return;
 window.MG4KUnifiedActive=true;
 const shell=document.getElementById("mg4k-shell"),section=document.getElementById("unified-tech"),frame=document.getElementById("unified-tech-frame"),nav=shell.querySelector(".workflow-nav");
-document.title="MG4K Studio";
+document.title="MG4K Upscaler · TECH MASTER";
 shell.classList.add("mg4k-unified");
-shell.querySelector(".brand-copy strong").textContent="MG4K Studio";
+shell.querySelector(".brand-copy strong").textContent="MG4K Upscaler";
 shell.querySelector(".brand-copy span").hidden=true;
 shell.querySelector(".studio-tab")?.setAttribute("aria-current","page");
 const tabs=shell.querySelector(".top-actions"),old=document.createElement("a");
-old.href="/";old.className="studio-tab";old.textContent="4K Upscaler";tabs.prepend(old);
+old.href="/?mode=generative";old.className="studio-tab";old.textContent="Резервный режим";tabs.append(old);
 const labels=["ИСХОДНИК","КОРРЕКЦИЯ","ЗАЩИТА","MG4K","ПРОВЕРКА","ГОТОВО"];
 const hints=["Загрузите оригинальную фотографию.","Проверьте технический мастер и утвердите его.","Проверьте локеры и запустите обработку.","Дождитесь окончания обработки.","Сравните изображение и утвердите результат.","Скачайте готовую фотографию."];
 nav.replaceChildren(...labels.map((label,i)=>{
